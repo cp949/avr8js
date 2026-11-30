@@ -13,12 +13,9 @@ const timerHooks = new WeakMap<
 export function registerTimerInterrupts(
   cpu: CPU,
   interrupts: readonly [AVRInterruptConfig, ...AVRInterruptConfig[]],
-  {
-    clearOnly = [],
-    preserveExistingHooks = false,
-  }: { clearOnly?: readonly AVRInterruptConfig[]; preserveExistingHooks?: boolean } = {},
+  { preserveExistingHooks = false }: { preserveExistingHooks?: boolean } = {},
 ) {
-  registerHook(cpu, 'flagRegister', [...interrupts, ...clearOnly], preserveExistingHooks);
+  registerHook(cpu, 'flagRegister', [...interrupts], preserveExistingHooks);
   registerHook(cpu, 'enableRegister', [...interrupts], preserveExistingHooks);
 }
 

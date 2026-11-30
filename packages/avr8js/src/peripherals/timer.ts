@@ -434,9 +434,13 @@ export class AVRTimer {
         this.checkForceCompare(value);
       };
     }
-    registerTimerInterrupts(cpu, [this.OVF, this.OCFA, this.OCFB], {
-      clearOnly: [this.OCFC],
-    });
+    // 채널 C가 없는 타이머는 OCFC 설정이 0이라 등록하지 않는다.
+    registerTimerInterrupts(
+      cpu,
+      config.compCInterrupt
+        ? [this.OVF, this.OCFA, this.OCFB, this.OCFC]
+        : [this.OVF, this.OCFA, this.OCFB],
+    );
   }
 
   reset() {

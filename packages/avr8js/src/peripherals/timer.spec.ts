@@ -1111,7 +1111,7 @@ describe('timer', () => {
       expect(cpu.cycles).toEqual(2);
     });
 
-    it('채널 C는 TIMSK 쓰기로 재평가하지 않고 TIFR 쓰기로 지운다', () => {
+    it('채널 C 인터럽트는 TIMSK 쓰기로 활성화 상태를 반영하고 TIFR 쓰기로 지운다', () => {
       const cpu = new CPU(new Uint16Array(8));
       const channelC = {
         address: 0x24,
@@ -1128,12 +1128,17 @@ describe('timer', () => {
         OCIEC: channelC.enableMask,
       });
 
+      // 플래그가 먼저 선 상태에서 OCIEC를 켜면 대기 인터럽트가 된다.
       cpu.setInterruptFlag(channelC);
       cpu.writeData(TIMSK1, channelC.enableMask);
+      expect(cpu.nextInterrupt).toBe(channelC.address);
+
+      // OCIEC를 끄면 플래그는 남고 대기 인터럽트만 취소된다.
+      cpu.writeData(TIMSK1, 0);
+      expect(cpu.readData(TIFR1)).toBe(channelC.flagMask);
       expect(cpu.nextInterrupt).toBe(-1);
 
-      cpu.setInterruptFlag(channelC);
-      expect(cpu.nextInterrupt).toBe(channelC.address);
+      cpu.writeData(TIMSK1, channelC.enableMask);
       cpu.writeData(TIFR1, channelC.flagMask);
       expect(cpu.readData(TIFR1)).toBe(0);
       expect(cpu.nextInterrupt).toBe(-1);
