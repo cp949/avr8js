@@ -1007,6 +1007,22 @@ describe('avrInstruction', () => {
       expect(cpu.pc).toBe(1);
       expect(cpu.SP).toBe(0x80);
     });
+
+    // 다음 워드 주소도 플래시 크기에서 감긴다. 마지막 워드의 호출은 복귀 주소 0을 저장한다.
+    it.each([
+      { instruction: 'RCALL -6', at: 15 },
+      { instruction: 'ICALL', at: 15 },
+      { instruction: 'CALL 0', at: 14 },
+    ])('워드 $at 의 $instruction 명령은 복귀 주소 0을 저장한다', ({ instruction, at }) => {
+      const { bytes } = assemble(instruction);
+      cpu.progBytes.set(bytes, at * 2);
+      cpu.pc = at;
+      cpu.SP = 0x80;
+
+      avrInstruction(cpu);
+
+      expect((cpu.data[0x7f] << 8) | cpu.data[0x80]).toBe(0);
+    });
   });
 
   /**

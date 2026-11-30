@@ -7,6 +7,8 @@ import type { CPU } from './cpu';
 
 /** 프로그램 메모리 워드 주소를 스택에 저장한다. 호출 경로에서 저장 폭을 정한다. */
 export function pushReturnAddress(cpu: CPU, address: number, bytes: 2 | 3): void {
+  // 호출 명령의 다음 워드 주소도 PC처럼 플래시 크기에서 감긴다.
+  address %= cpu.progMem.length;
   const sp = cpu.dataView.getUint16(93, true);
   cpu.data[sp] = address & 0xff;
   cpu.data[sp - 1] = (address >> 8) & 0xff;
