@@ -15,6 +15,7 @@
 
 import { u16 } from '../types';
 import { CPU } from './cpu';
+import { popReturnAddress, pushReturnAddress } from './return-address-stack';
 
 function isTwoWordInstruction(opcode: u16) {
   return (
@@ -136,15 +137,8 @@ export function avrInstruction(cpu: CPU) {
   } else if ((opcode & 0xfe0e) === 0x940e) {
     /* CALL, 1001 010k kkkk 111k kkkk kkkk kkkk kkkk */
     const k = cpu.progMem[cpu.pc + 1] | ((opcode & 1) << 16) | ((opcode & 0x1f0) << 13);
-    const ret = cpu.pc + 2;
-    const sp = cpu.dataView.getUint16(93, true);
     const { pc22Bits } = cpu;
-    cpu.data[sp] = 255 & ret;
-    cpu.data[sp - 1] = (ret >> 8) & 255;
-    if (pc22Bits) {
-      cpu.data[sp - 2] = (ret >> 16) & 255;
-    }
-    cpu.dataView.setUint16(93, sp - (pc22Bits ? 3 : 2), true);
+    pushReturnAddress(cpu, cpu.pc + 2, pc22Bits ? 3 : 2);
     cpu.pc = k - 1;
     cpu.cycles += pc22Bits ? 4 : 3;
   } else if ((opcode & 0xff00) === 0x9800) {
@@ -223,13 +217,8 @@ export function avrInstruction(cpu: CPU) {
     cpu.data[95] = sreg;
   } else if (opcode === 0x9519) {
     /* EICALL, 1001 0101 0001 1001 */
-    const retAddr = cpu.pc + 1;
-    const sp = cpu.dataView.getUint16(93, true);
     const eind = cpu.data[0x5c];
-    cpu.data[sp] = retAddr & 255;
-    cpu.data[sp - 1] = (retAddr >> 8) & 255;
-    cpu.data[sp - 2] = (retAddr >> 16) & 255;
-    cpu.dataView.setUint16(93, sp - 3, true);
+    pushReturnAddress(cpu, cpu.pc + 1, 3);
     cpu.pc = ((eind << 16) | cpu.dataView.getUint16(30, true)) - 1;
     cpu.cycles += 3;
   } else if (opcode === 0x9419) {
@@ -293,15 +282,8 @@ export function avrInstruction(cpu: CPU) {
     cpu.cycles++;
   } else if (opcode === 0x9509) {
     /* ICALL, 1001 0101 0000 1001 */
-    const retAddr = cpu.pc + 1;
-    const sp = cpu.dataView.getUint16(93, true);
     const { pc22Bits } = cpu;
-    cpu.data[sp] = retAddr & 255;
-    cpu.data[sp - 1] = (retAddr >> 8) & 255;
-    if (pc22Bits) {
-      cpu.data[sp - 2] = (retAddr >> 16) & 255;
-    }
-    cpu.dataView.setUint16(93, sp - (pc22Bits ? 3 : 2), true);
+    pushReturnAddress(cpu, cpu.pc + 1, pc22Bits ? 3 : 2);
     cpu.pc = cpu.dataView.getUint16(30, true) - 1;
     cpu.cycles += pc22Bits ? 3 : 2;
   } else if (opcode === 0x9409) {
@@ -530,38 +512,19 @@ export function avrInstruction(cpu: CPU) {
   } else if ((opcode & 0xf000) === 0xd000) {
     /* RCALL, 1101 kkkk kkkk kkkk */
     const k = (opcode & 0x7ff) - (opcode & 0x800 ? 0x800 : 0);
-    const retAddr = cpu.pc + 1;
-    const sp = cpu.dataView.getUint16(93, true);
     const { pc22Bits } = cpu;
-    cpu.data[sp] = 255 & retAddr;
-    cpu.data[sp - 1] = (retAddr >> 8) & 255;
-    if (pc22Bits) {
-      cpu.data[sp - 2] = (retAddr >> 16) & 255;
-    }
-    cpu.dataView.setUint16(93, sp - (pc22Bits ? 3 : 2), true);
+    pushReturnAddress(cpu, cpu.pc + 1, pc22Bits ? 3 : 2);
     cpu.pc += k;
     cpu.cycles += pc22Bits ? 3 : 2;
   } else if (opcode === 0x9508) {
     /* RET, 1001 0101 0000 1000 */
     const { pc22Bits } = cpu;
-    const i = cpu.dataView.getUint16(93, true) + (pc22Bits ? 3 : 2);
-    cpu.dataView.setUint16(93, i, true);
-    let returnAddress = (cpu.data[i - 1] << 8) + cpu.data[i];
-    if (pc22Bits) {
-      returnAddress |= cpu.data[i - 2] << 16;
-    }
-    cpu.pc = returnAddress - 1;
+    cpu.pc = popReturnAddress(cpu, pc22Bits ? 3 : 2) - 1;
     cpu.cycles += pc22Bits ? 4 : 3;
   } else if (opcode === 0x9518) {
     /* RETI, 1001 0101 0001 1000 */
     const { pc22Bits } = cpu;
-    const i = cpu.dataView.getUint16(93, true) + (pc22Bits ? 3 : 2);
-    cpu.dataView.setUint16(93, i, true);
-    let returnAddress = (cpu.data[i - 1] << 8) + cpu.data[i];
-    if (pc22Bits) {
-      returnAddress |= cpu.data[i - 2] << 16;
-    }
-    cpu.pc = returnAddress - 1;
+    cpu.pc = popReturnAddress(cpu, pc22Bits ? 3 : 2) - 1;
     cpu.cycles += pc22Bits ? 4 : 3;
     cpu.data[95] |= 0x80; // Enable interrupts
   } else if ((opcode & 0xf000) === 0xc000) {

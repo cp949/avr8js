@@ -314,6 +314,20 @@ describe('avrInstruction', () => {
     expect(cpu.data[0x80]).toEqual(1); // Return address
   });
 
+  it('EICALL은 16비트 PC 모드에서도 복귀 주소를 3바이트로 저장한다', () => {
+    loadProgram('EICALL');
+    cpu.SP = 0x100;
+    cpu.data[0xfe] = 0xff;
+    cpu.dataView.setUint16(Z, 0x1234, true);
+
+    avrInstruction(cpu);
+
+    expect(cpu.pc).toBe(0x1234);
+    expect(cpu.SP).toBe(0xfd);
+    expect([...cpu.data.subarray(0xfe, 0x101)]).toEqual([0, 0, 1]);
+    expect(cpu.cycles).toBe(4);
+  });
+
   it('should execute `EIJMP` instruction', () => {
     cpu = new CPU(new Uint16Array(0x20000));
     loadProgram('EIJMP');
@@ -859,6 +873,7 @@ describe('avrInstruction', () => {
     expect(cpu.pc).toEqual(0x10016);
     expect(cpu.cycles).toEqual(5);
     expect(cpu.data[SP]).toEqual(0x93); // SP should increment by 3
+    expect(cpu.SREG).toBe(0);
   });
 
   it('should execute `RETI` instruction', () => {
@@ -888,21 +903,21 @@ describe('avrInstruction', () => {
   });
 
   it.each([
-    ['RET', SREG_C],
-    ['RETI', SREG_C | SREG_I],
-  ])('%s는 22비트 복귀 주소 0x10000을 복원한다', (instruction, expectedSreg) => {
+    ['RET', SREG_C | SREG_I],
+    ['RETI', SREG_C],
+  ])('%s는 22비트 복귀 주소 0x10000을 복원한다', (instruction, initialSreg) => {
     cpu = new CPU(new Uint16Array(0x20000));
     loadProgram(instruction);
     cpu.SP = 0x90;
     cpu.data.set([0x01, 0x00, 0x00], 0x91);
-    cpu.data[SREG] = SREG_C;
+    cpu.data[SREG] = initialSreg;
 
     avrInstruction(cpu);
 
     expect(cpu.pc).toBe(0x10000);
     expect(cpu.SP).toBe(0x93);
     expect(cpu.cycles).toBe(5);
-    expect(cpu.SREG).toBe(expectedSreg);
+    expect(cpu.SREG).toBe(SREG_C | SREG_I);
   });
 
   it('should execute `RJMP 2` instruction', () => {

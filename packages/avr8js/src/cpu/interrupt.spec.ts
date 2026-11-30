@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { CPU } from './cpu';
+import { avrInstruction } from './instruction';
 import { avrInterrupt } from './interrupt';
 
 describe('avrInterrupt', () => {
@@ -38,5 +39,23 @@ describe('avrInterrupt', () => {
     expect(cpu.data[0x7f]).toEqual(0x05); // Return addr high
     expect(cpu.data[0x7e]).toEqual(0x1); // Return addr extended
     expect(cpu.data[95]).toEqual(0b00000001); // SREG: -------C
+  });
+
+  it('RETI는 인터럽트가 저장한 22비트 복귀 주소와 SP를 복원한다', () => {
+    const program = new Uint16Array(0x20000);
+    const vector = 5;
+    program[vector] = 0x9518;
+    const cpu = new CPU(program);
+    cpu.pc = 0x10000;
+    cpu.SP = 0x100;
+    cpu.data[95] = 0b10000001;
+
+    avrInterrupt(cpu, vector);
+    avrInstruction(cpu);
+
+    expect(cpu.pc).toBe(0x10000);
+    expect(cpu.SP).toBe(0x100);
+    expect(cpu.SREG).toBe(0b10000001);
+    expect(cpu.cycles).toBe(7);
   });
 });

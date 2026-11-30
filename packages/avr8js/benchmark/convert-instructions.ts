@@ -8,6 +8,7 @@ let currentInstruction = '';
 let pattern = '';
 let output = `
 import { CPU } from '../src/cpu/cpu';
+import { popReturnAddress, pushReturnAddress } from '../src/cpu/return-address-stack';
 
 function isTwoWordInstruction(opcode: number) {
   return (
