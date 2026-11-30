@@ -570,5 +570,22 @@ describe('GPIO', () => {
       acceptInterrupt();
       expect(cpu.pc).toEqual(TINY_PCINT0_VECTOR);
     });
+
+    // GIFR도 INTF0(bit6)과 PCIF(bit5)를 함께 담아 PCIFR과 EIFR의 주소가 같다.
+    it('GIFR에 INTF0만 쓰면 INT0만 지우고 PCINT는 남긴다', () => {
+      const { cpu, port, acceptInterrupt } = createTinyPort();
+      cpu.writeData(MCUCR, 0x3); // 상승 에지
+      cpu.writeData(GIMSK, GIMSK_INT0 | GIMSK_PCIE);
+      cpu.writeData(TINY_PCMSK, 1 << 2);
+      port.setPin(2, true);
+
+      const INTF0 = 1 << 6;
+      const PCIF = 1 << 5;
+      cpu.writeData(GIFR, INTF0);
+
+      expect(cpu.data[GIFR]).toEqual(PCIF);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(TINY_PCINT0_VECTOR);
+    });
   });
 });
