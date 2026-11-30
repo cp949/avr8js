@@ -58,7 +58,8 @@ describe('TWI', () => {
     cpu.tick();
     expect(cpu.pc).toEqual(0x30); // 2-wire Serial Interface Vector
     expect(cpu.cycles).toEqual(2);
-    expect(cpu.data[TWCR] & TWINT).toEqual(0);
+    // 데이터시트 22.9.2 TWCR: TWINT는 인터럽트 벡터를 실행해도 지워지지 않는다.
+    expect(cpu.data[TWCR] & TWINT).toEqual(TWINT);
   });
 
   describe('Master mode', () => {
@@ -173,8 +174,11 @@ describe('TWI', () => {
         sbr r16, TWSTO
         sts TWCR, r16
 
-        ; Wait for TWINT Flag set. This indicates that the STOP condition has been sent
-        call wait_for_twint
+        ; 데이터시트 22.7: STOP을 보낸 뒤에는 TWINT가 서지 않는다. TWSTO가 지워지기를 기다린다.
+        call wait_for_stop
+        lds r16, TWCR
+        andi r16, TWINT
+        brne error
 
         ; Check value of TWI Status Register. The masked value should be 0xf8 once done
         lds r16, TWSR
@@ -193,6 +197,13 @@ describe('TWI', () => {
         lds r16, TWCR
         andi r16, TWINT
         breq wait_for_twint
+        ret
+
+        ; TWSTO가 지워질 때까지 기다린다
+        wait_for_stop:
+        lds r16, TWCR
+        andi r16, TWSTO
+        brne wait_for_stop
         ret
 
         ; In case of an error, toggle a breakpoint
@@ -342,8 +353,11 @@ describe('TWI', () => {
         sbr r16, TWSTO
         sts TWCR, r16
 
-        ; Wait for TWINT Flag set. This indicates that the STOP condition has been sent
-        call wait_for_twint
+        ; 데이터시트 22.7: STOP을 보낸 뒤에는 TWINT가 서지 않는다. TWSTO가 지워지기를 기다린다.
+        call wait_for_stop
+        lds r16, TWCR
+        andi r16, TWINT
+        brne error
 
         ; Check value of TWI Status Register. The masked value should be 0xf8 once done
         lds r16, TWSR
@@ -362,6 +376,13 @@ describe('TWI', () => {
         lds r16, TWCR
         andi r16, TWINT
         breq wait_for_twint
+        ret
+
+        ; TWSTO가 지워질 때까지 기다린다
+        wait_for_stop:
+        lds r16, TWCR
+        andi r16, TWSTO
+        brne wait_for_stop
         ret
 
         ; In case of an error, toggle a breakpoint
@@ -417,6 +438,118 @@ describe('TWI', () => {
       // Step 6: wait for the assembly code to indicate success by settings r17 to 0x42
       runner.runInstructions(16);
       expect(cpu.data[R17]).toEqual(0x42);
+    });
+  });
+
+  // 데이터시트 22.9.2 TWCR: TWINT는 소프트웨어가 1을 써서만 지운다. TWIE와 TWINT가 1인 동안 인터럽트를 요청한다.
+  describe('TWCR 쓰기와 TWINT', () => {
+    const TWI_VECTOR = 0x30;
+
+    function createTWI() {
+      const cpu = new CPU(new Uint16Array(1024));
+      const twi = new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+      // TWCR 쓰기로 예약한 버스 동작은 1사이클 뒤에 실행된다.
+      const runBusOperation = () => {
+        cpu.cycles++;
+        cpu.tick();
+      };
+      const acceptInterrupt = () => {
+        cpu.pc = 0;
+        cpu.data[SREG] = 0x80;
+        cpu.tick();
+      };
+      return { cpu, twi, runBusOperation, acceptInterrupt };
+    }
+
+    it('리셋 직후 TWCR은 0x00이고 TWSR은 0xf8이다', () => {
+      const { cpu } = createTWI();
+
+      expect(cpu.data[TWCR]).toEqual(0);
+      expect(cpu.data[TWSR]).toEqual(0xf8);
+    });
+
+    it('STOP이 끝나면 TWSTO를 지우고 TWINT를 세우지 않는다', () => {
+      const { cpu, runBusOperation, acceptInterrupt } = createTWI();
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN | TWIE);
+      runBusOperation();
+      expect(cpu.data[TWCR] & TWINT).toEqual(TWINT);
+
+      cpu.writeData(TWCR, TWINT | TWSTO | TWEN | TWIE);
+      runBusOperation();
+
+      expect(cpu.data[TWCR]).toEqual(TWEN | TWIE);
+      expect(cpu.data[TWSR] & 0xf8).toEqual(0xf8);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(0);
+    });
+
+    it('TWINT를 지우지 않고 ISR에서 돌아오면 다시 진입한다', () => {
+      const { cpu, twi, acceptInterrupt } = createTWI();
+      cpu.writeData(TWCR, TWIE);
+      twi.completeStart();
+
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(TWI_VECTOR);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(TWI_VECTOR);
+      expect(cpu.data[TWCR] & TWINT).toEqual(TWINT);
+    });
+
+    it('TWINT에 1을 쓰면 플래그와 대기 중인 인터럽트를 지운다', () => {
+      const { cpu, twi, acceptInterrupt } = createTWI();
+      cpu.writeData(TWCR, TWIE);
+      twi.completeStart();
+
+      cpu.writeData(TWCR, TWINT | TWEN | TWIE);
+
+      expect(cpu.data[TWCR] & TWINT).toEqual(0);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(0);
+    });
+
+    it('TWINT에 0을 쓰면 플래그를 유지하고, TWIE를 켜면 인터럽트가 발생한다', () => {
+      const { cpu, twi, acceptInterrupt } = createTWI();
+      twi.completeStart();
+
+      cpu.writeData(TWCR, TWEN | TWIE);
+
+      expect(cpu.data[TWCR]).toEqual(TWINT | TWEN | TWIE);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(TWI_VECTOR);
+    });
+
+    it('TWIE를 끄면 대기 중인 인터럽트를 취소하고 TWINT는 유지한다', () => {
+      const { cpu, twi, acceptInterrupt } = createTWI();
+      cpu.writeData(TWCR, TWIE);
+      twi.completeStart();
+
+      cpu.writeData(TWCR, TWEN);
+
+      expect(cpu.data[TWCR]).toEqual(TWINT | TWEN);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(0);
+    });
+
+    it('TWEN 없이 TWINT를 써도 지운 플래그가 되살아나지 않는다', () => {
+      const { cpu, twi, acceptInterrupt } = createTWI();
+      twi.completeStart();
+
+      cpu.writeData(TWCR, TWINT | TWIE);
+
+      expect(cpu.data[TWCR]).toEqual(TWIE);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(0);
+    });
+
+    it('버스 동작 중에 TWINT를 다시 써도 플래그가 서지 않는다', () => {
+      const { cpu, twi, runBusOperation } = createTWI();
+      twi.eventHandler.start = vi.fn(); // 완료를 알리지 않아 동작 중 상태가 유지된다
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN);
+      runBusOperation();
+
+      cpu.writeData(TWCR, TWINT | TWEN);
+
+      expect(cpu.data[TWCR]).toEqual(TWEN);
     });
   });
 });

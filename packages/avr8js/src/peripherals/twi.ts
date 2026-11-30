@@ -106,6 +106,8 @@ export class AVRTWI {
     flagMask: TWCR_TWINT,
     enableRegister: this.config.TWCR,
     enableMask: TWCR_TWIE,
+    // TWINT는 벡터를 실행해도 지워지지 않는다. 소프트웨어가 1을 써서 지울 때까지 요청이 유지된다.
+    constant: true,
   };
 
   constructor(
@@ -113,9 +115,10 @@ export class AVRTWI {
     private config: TWIConfig,
     private freqHz: number,
   ) {
-    this.updateStatus(STATUS_TWI_IDLE);
-    this.cpu.writeHooks[config.TWCR] = (value) => {
-      this.cpu.data[config.TWCR] = value;
+    this.setStatus(STATUS_TWI_IDLE);
+    this.cpu.writeHooks[config.TWCR] = (value, oldValue) => {
+      // TWINT는 이전 값을 유지하고 1을 쓸 때만 지운다.
+      this.cpu.data[config.TWCR] = (value & ~TWCR_TWINT) | (oldValue & TWCR_TWINT);
       const clearInt = value & TWCR_TWINT;
       this.cpu.clearInterruptByFlag(this.TWI, value);
       this.cpu.updateInterruptEnable(this.TWI, value);
@@ -141,8 +144,9 @@ export class AVRTWI {
             this.eventHandler.readByte(ack);
           }
         }, 0);
-        return true;
       }
+      // true가 아니면 writeData가 쓴 값을 그대로 저장해 지운 TWINT가 되살아난다.
+      return true;
     };
   }
 
@@ -173,7 +177,8 @@ export class AVRTWI {
   completeStop() {
     this.busy = false;
     this.cpu.data[this.config.TWCR] &= ~TWCR_TWSTO;
-    this.updateStatus(STATUS_TWI_IDLE);
+    // STOP을 보낸 뒤에는 TWINT를 세우지 않는다.
+    this.setStatus(STATUS_TWI_IDLE);
   }
 
   completeConnect(ack: boolean) {
@@ -201,9 +206,13 @@ export class AVRTWI {
     return this.cpu.data[this.config.TWSR] & TWSR_TWS_MASK;
   }
 
-  private updateStatus(value: u8) {
+  private setStatus(value: u8) {
     const { TWSR } = this.config;
     this.cpu.data[TWSR] = (this.cpu.data[TWSR] & ~TWSR_TWS_MASK) | value;
+  }
+
+  private updateStatus(value: u8) {
+    this.setStatus(value);
     this.cpu.setInterruptFlag(this.TWI);
   }
 }
