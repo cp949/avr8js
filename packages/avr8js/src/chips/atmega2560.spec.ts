@@ -72,6 +72,8 @@ describe('ATmega2560 설정 묶음', () => {
       flashBytes: 262144,
       dataBytes: 0x2200,
       eepromBytes: 4096,
+      // Table 29-13
+      boot: { bootSizeWords: [4096, 2048, 1024, 512], fuseByte: 'high' },
     });
     expect([cpu.SP, cpu.pc22Bits]).toEqual([0x21ff, true]);
     expect(atmega2560.eeprom.addressMask).toBe(0x0fff);

@@ -725,15 +725,22 @@ export function avrInstruction(cpu: CPU) {
     case Instruction.ELPM: {
       /* ELPM, 1001 0101 1101 1000 */
       const rampz = cpu.data[0x5b];
-      cpu.data[0] = cpu.progBytes[(rampz << 16) | cpu.dataView.getUint16(30, true)];
+      const z = cpu.dataView.getUint16(30, true);
+      cpu.data[0] =
+        cpu.cycles < cpu.lpmSpecialUntil
+          ? cpu.lpmSpecialRead!(z)
+          : cpu.progBytes[(rampz << 16) | z];
       cpu.cycles += 2;
       break;
     }
     case Instruction.ELPM_REG: {
       /* ELPM(REG), 1001 000d dddd 0110 */
       const rampz = cpu.data[0x5b];
+      const z = cpu.dataView.getUint16(30, true);
       cpu.data[(opcode & 0x1f0) >> 4] =
-        cpu.progBytes[(rampz << 16) | cpu.dataView.getUint16(30, true)];
+        cpu.cycles < cpu.lpmSpecialUntil
+          ? cpu.lpmSpecialRead!(z)
+          : cpu.progBytes[(rampz << 16) | z];
       cpu.cycles += 2;
       break;
     }
@@ -741,7 +748,10 @@ export function avrInstruction(cpu: CPU) {
       /* ELPM(INC), 1001 000d dddd 0111 */
       const rampz = cpu.data[0x5b];
       const i = cpu.dataView.getUint16(30, true);
-      cpu.data[(opcode & 0x1f0) >> 4] = cpu.progBytes[(rampz << 16) | i];
+      cpu.data[(opcode & 0x1f0) >> 4] =
+        cpu.cycles < cpu.lpmSpecialUntil
+          ? cpu.lpmSpecialRead!(i)
+          : cpu.progBytes[(rampz << 16) | i];
       cpu.dataView.setUint16(30, i + 1, true);
       if (i === 0xffff) {
         cpu.data[0x5b] = (rampz + 1) % (cpu.progBytes.length >> 16);
@@ -959,20 +969,24 @@ export function avrInstruction(cpu: CPU) {
     }
     case Instruction.LPM: {
       /* LPM, 1001 0101 1100 1000 */
-      cpu.data[0] = cpu.progBytes[cpu.dataView.getUint16(30, true)];
+      const z = cpu.dataView.getUint16(30, true);
+      cpu.data[0] = cpu.cycles < cpu.lpmSpecialUntil ? cpu.lpmSpecialRead!(z) : cpu.progBytes[z];
       cpu.cycles += 2;
       break;
     }
     case Instruction.LPM_REG: {
       /* LPM(REG), 1001 000d dddd 0100 */
-      cpu.data[(opcode & 0x1f0) >> 4] = cpu.progBytes[cpu.dataView.getUint16(30, true)];
+      const z = cpu.dataView.getUint16(30, true);
+      cpu.data[(opcode & 0x1f0) >> 4] =
+        cpu.cycles < cpu.lpmSpecialUntil ? cpu.lpmSpecialRead!(z) : cpu.progBytes[z];
       cpu.cycles += 2;
       break;
     }
     case Instruction.LPM_INC: {
       /* LPM(INC), 1001 000d dddd 0101 */
       const i = cpu.dataView.getUint16(30, true);
-      cpu.data[(opcode & 0x1f0) >> 4] = cpu.progBytes[i];
+      cpu.data[(opcode & 0x1f0) >> 4] =
+        cpu.cycles < cpu.lpmSpecialUntil ? cpu.lpmSpecialRead!(i) : cpu.progBytes[i];
       cpu.dataView.setUint16(30, i + 1, true);
       cpu.cycles += 2;
       break;
@@ -1263,7 +1277,10 @@ export function avrInstruction(cpu: CPU) {
     }
     case Instruction.SPM: {
       /* SPM, 1001 0101 1110 1000 */
-      /* not implemented */
+      // CPU를 멈추는 SPM은 PC를 SPM에 둔 채 아래의 PC 갱신을 거치지 않는다.
+      if (cpu.spmHandler?.()) {
+        return;
+      }
       break;
     }
     case Instruction.SPM_INC: {

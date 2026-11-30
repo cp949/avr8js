@@ -71,12 +71,13 @@ while (cpu.cycles < 1_600_000) {
 | `dataBytes`  | 데이터 공간 바이트 수(RAMEND + 1). 0x60보다 크고 0x10000 이하인 짝수다. 벗어나면 예외를 던진다. | `0x2100`      |
 | `flashBytes` | 칩의 플래시 바이트 수. `progMem`의 바이트 수와 다르면 예외를 던진다.                            | 검사하지 않음 |
 | `fuses`      | `low`, `high`, `extended`, `lock` 바이트. 일부만 줄 수 있다.                                    | 모두 `0xFF`   |
-| `boot`       | 부트 섹션 배치(`AVRBootLayout`)                                                                 | 없음          |
+| `boot`       | 부트 섹션 배치(`AVRBootLayout`). 섹션이 `progMem`보다 크면 예외를 던진다.                       | 없음          |
 
 - 칩 설정 묶음의 `memory`는 `options`로 그대로 넘길 수 있다.
 - `options`가 객체가 아니면 `TypeError`를 던진다.
 - `dataBytes`를 생략하면 스택 포인터 초기값이 `0x20FF`다. ATmega328P의 RAMEND(`0x8FF`)와 맞추려면 `atmega328p.memory`를 넘긴다.
-- `fuses`와 `boot`는 `cpu.fuses`, `cpu.boot`에 보관한다. 퓨즈 가운데 CKDIV8과 WDTON만 동작에 반영한다([퓨즈](#퓨즈)). 리셋 벡터는 `boot`와 상관없이 0이다.
+- `fuses`와 `boot`는 `cpu.fuses`, `cpu.boot`에 보관한다. 동작에 반영하는 퓨즈는 [퓨즈](#퓨즈)에 있다.
+- ATmega328P와 ATmega2560의 `memory`에는 `boot`가 있다. 생성할 때 `cpu.bootStartWord`(부트 섹션 시작)와 `cpu.resetVector`를 정한다.
 
 ## 실행 루프
 
@@ -111,6 +112,7 @@ while (cpu.cycles < 1_600_000) {
 | 워치독           | `AVRWatchdog`         | `watchdog`                        |
 | 리셋 원인        | `AVRResetController`  | `cpu.reset`                       |
 | 슬립             | `AVRSleepController`  | `sleep`                           |
+| 자기 프로그래밍  | `AVRSelfProgramming`  | `spm`                             |
 
 - `atmega2560`은 같은 필드에 `timers.timer0` ~ `timers.timer5`, `usarts.usart0` ~ `usarts.usart3`, `ports.portA` ~ `ports.portL`(`portI`는 없다)을 둔다.
 - 설정 인자에는 기본값이 없다. `AVRClock`과 `AVREEPROM`도 설정을 넘겨야 한다.
@@ -122,7 +124,7 @@ while (cpu.cycles < 1_600_000) {
 
 ## 리셋
 
-`cpu.reset(cause)`은 칩을 리셋한다. `cause`를 생략하면 `ResetCause.PowerOn`이다. 워치독 시스템 리셋은 `ResetCause.Watchdog`으로 같은 함수를 부른다.
+`cpu.reset(cause)`은 칩을 리셋한다. `cause`를 생략하면 `ResetCause.PowerOn`이다. 워치독 시스템 리셋은 `ResetCause.Watchdog`으로 같은 함수를 부른다. 리셋 뒤 PC는 `cpu.resetVector`다.
 
 ```js
 import { AVRResetController, CPU, ResetCause, atmega328p } from '@cp949/avr8js';
@@ -170,6 +172,14 @@ console.log(cpu.readData(watchdog.WDTCSR)); // WDE = 8
 ```
 
 CKDIV8은 `AVRClock`의 주파수와 워치독 만료에만 반영된다. `AVRUSART`, `AVRTWI`처럼 생성자에 주파수를 받는 주변장치에는 필요한 주파수를 직접 넘긴다.
+
+부트 섹션 퓨즈는 `boot.fuseByte` 바이트에 있다. ATmega328P와 ATmega2560은 `high`다.
+
+| 퓨즈      | 위치             | 동작                                                          | 필요한 것            |
+| --------- | ---------------- | ------------------------------------------------------------- | -------------------- |
+| BOOTRST   | bit 0            | 프로그램하면 리셋 PC가 부트 섹션 시작이다.                    | `boot` 옵션          |
+| BOOTSZ1:0 | bit 2:1          | 부트 섹션 크기를 정한다.                                      | `boot` 옵션          |
+| SELFPRGEN | `extended` bit 0 | ATtiny85에서 프로그램하면 SPM을 허용한다. 아니면 SPM은 NOP다. | `AVRSelfProgramming` |
 
 ## 직렬 통신
 
@@ -398,6 +408,93 @@ console.log('반복 10000번 미만:', steps < 10000);
 
 상태 전이와 깨움 순서는 [슬립과 CPU 정지](https://github.com/cp949/avr8js/blob/main/docs/design/10-sleep.md)에 있다.
 
+## 자기 프로그래밍(SPM)
+
+`new AVRSelfProgramming(cpu, chip.spm, freqHz)`를 만들면 SPM이 플래시를 지우고 쓴다. 만들지 않으면 SPM은 NOP다. 잠금 비트 쓰기, SPM Ready 인터럽트, LPM의 시그니처·퓨즈 읽기, MCUCR의 IVSEL 벡터 이동도 처리한다.
+
+ATmega328P가 BOOTRST로 부트 섹션에서 시작해 0번 페이지에 프로그램을 쓰고 그 프로그램으로 점프한다.
+
+```js
+import {
+  AVRIOPort,
+  AVRSelfProgramming,
+  CPU,
+  PinState,
+  atmega328p,
+  avrInstruction,
+} from '@cp949/avr8js';
+
+const { memory, ports, spm } = atmega328p;
+const program = new Uint16Array(memory.flashBytes / 2).fill(0xffff);
+// 부트 섹션(워드 0x3F00)에 두는 로더
+program.set(
+  [
+    0xe0e0, // ldi r30, 0        ; Z = 0번 페이지
+    0xe0f0, // ldi r31, 0
+    0xe013, // ldi r17, 0x03     ; PGERS | SPMEN
+    0xd016, // rcall spm_do
+    0xd018, // rcall wait
+    0xe285, // ldi r24, 0x25
+    0xe99a, // ldi r25, 0x9a     ; r25:r24 = sbi 0x04, 5
+    0xd00d, // rcall fill
+    0xe28d, // ldi r24, 0x2d     ; sbi 0x05, 5
+    0xd00b, // rcall fill
+    0xef8f, // ldi r24, 0xff
+    0xec9f, // ldi r25, 0xcf     ; rjmp .-2
+    0xd008, // rcall fill
+    0xe0e0, // ldi r30, 0
+    0xe015, // ldi r17, 0x05     ; PGWRT | SPMEN
+    0xd00a, // rcall spm_do
+    0xd00c, // rcall wait
+    0xe111, // ldi r17, 0x11     ; RWWSRE | SPMEN
+    0xd007, // rcall spm_do
+    0x940c,
+    0x0000, // jmp 0
+    0x010c, // fill: movw r0, r24
+    0xe011, // ldi r17, 0x01     ; SPMEN: 버퍼 채우기
+    0xd002, // rcall spm_do
+    0x9632, // adiw r30, 2
+    0x9508, // ret
+    0xbf17, // spm_do: out 0x37, r17
+    0x95e8, // spm
+    0x9508, // ret
+    0xb707, // wait: in r16, 0x37
+    0xfd00, // sbrc r16, 0       ; SPMEN
+    0xcffd, // rjmp wait
+    0x9508, // ret
+  ],
+  0x3f00,
+);
+
+// high 퓨즈 0xDE: BOOTRST, 부트 섹션 256워드
+const cpu = new CPU(program, { ...memory, fuses: { high: 0xde } });
+const selfProgramming = new AVRSelfProgramming(cpu, spm, 16e6);
+selfProgramming.onPageWrite = (page) => console.log('쓴 페이지:', page);
+const portB = new AVRIOPort(cpu, ports.portB);
+
+console.log('시작 PC:', '0x' + cpu.pc.toString(16));
+while (cpu.cycles < 1_000_000 && portB.pinState(5) !== PinState.High) {
+  avrInstruction(cpu);
+  cpu.tick();
+}
+console.log('PB5 HIGH:', portB.pinState(5) === PinState.High);
+console.log('9ms 이상:', cpu.cycles > 144_000);
+```
+
+- SPM은 `progMem`을 직접 바꾼다. 생성자에 넘긴 배열을 원본으로 다시 쓰려면 복사본을 넘긴다. 바뀐 페이지는 `onPageErase`, `onPageWrite`로 받는다.
+- 지우기, 쓰기, 잠금 비트 쓰기는 4.5ms가 걸린다. `{ ...atmega328p.spm, programmingTimeUs: 3700 }`처럼 바꾼다.
+- NRWW 섹션(ATtiny85는 전체)을 지우거나 쓰면 CPU가 멈춘다. `cpu.pc`는 SPM에 머물고 `avrInstruction` 한 번은 `cpu.maxStallSkipCycles` 이하로 시간을 옮긴다.
+- `boot` 방식 칩(ATmega328P, ATmega2560)은 `CPU`에 `boot`가 없으면 예외를 던진다. `chip.memory`를 넘기면 들어 있다.
+- `boot` 방식 칩의 SPM은 부트 섹션에서만 동작한다. 부트 잠금 비트 BLB01·BLB11이 0이면 그 섹션의 지우기와 쓰기를 막는다.
+- EEPROM을 쓰는 동안에는 SPMCSR 쓰기를 무시하고, 플래시를 쓰는 동안에는 EEPROM 쓰기를 무시한다. ATmega328P와 ATtiny85는 EEPROM을 쓰면 채우던 페이지 버퍼를 잃는다.
+- 에뮬레이션하지 않는 것은 다음과 같다.
+  - RWW 섹션을 쓰는 동안의 RWW 읽기 차단. 명령 인출과 LPM은 새 내용을 읽는다.
+  - 부트 잠금 비트의 LPM 읽기 금지와 섹션별 인터럽트 금지. Arduino Uno의 잠금 바이트 `0x0F`에서 실물은 IVSEL=0이면 부트 로더를 실행하는 동안 인터럽트를 막는다.
+  - `SPM Z+`. 이 칩들에 없는 명령이라 NOP다.
+- RC 발진기 보정 바이트는 `0xFF`로 읽힌다. 바꾸려면 `signatureRow`를 바꾼 설정을 넘긴다.
+
+명령 창, 정지, 정책은 [자기 프로그래밍](https://github.com/cp949/avr8js/blob/main/docs/design/11-self-programming.md)에 있다.
+
 ## 핀 출력 덮어쓰기
 
 타이머의 출력 비교와 USI의 데이터 출력은 PORT 레지스터를 바꾸지 않고 핀 출력을 대신한다. 덮어쓰기는 주변장치별로 따로 기록하므로 한 주변장치가 출력을 꺼도 다른 주변장치의 출력은 남는다. 덮어쓰기를 직접 거는 API는 공개하지 않는다.
@@ -522,6 +619,7 @@ while (cpu.cycles < 100) {
 
 - Timer1은 `AVRTimer`가 아니라 `ATtinyTimer1`로 만든다.
 - USI는 설정 객체가 없다. `new AVRUSI(cpu, portB, ports.portB.PIN, dataPin, clockPin)`으로 만든다.
+- 자기 프로그래밍은 SELFPRGEN 퓨즈(`extended` bit 0)를 프로그램해야 동작한다([자기 프로그래밍](#자기-프로그래밍spm)).
 - `eeprom`의 쓰기·지우기 시간은 8MHz 기준의 사이클 수다. 다른 주파수로 실행하면 `eraseCycles`와 `writeCycles`를 바꾼다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
   - Idle 밖의 슬립 모드의 클록 정지와 기동 시간, PRR([슬립](#슬립)).

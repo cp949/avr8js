@@ -49,6 +49,13 @@ export type {
 } from './peripherals/gpio';
 export { AVRResetController } from './peripherals/reset';
 export type { ResetConfig } from './peripherals/reset';
+export { AVRSelfProgramming } from './peripherals/self-programming';
+export type {
+  AVRBootSelfProgrammingConfig,
+  AVRSelfProgrammingCommonConfig,
+  AVRSelfProgrammingConfig,
+  AVRTinySelfProgrammingConfig,
+} from './peripherals/self-programming';
 export { AVRSleepController, SleepMode } from './peripherals/sleep';
 export type { SleepConfig } from './peripherals/sleep';
 export { AVRSPI } from './peripherals/spi';

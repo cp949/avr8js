@@ -13,6 +13,7 @@ import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type { AVRPortConfig } from '../peripherals/gpio';
+import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
 import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { AVRTimerConfig } from '../peripherals/timer';
 import type { ATtinyTimer1Config } from '../peripherals/timer-attiny';
@@ -151,6 +152,17 @@ const sleep: SleepConfig = {
   modes: [SleepMode.Idle, SleepMode.ADCNoiseReduction, SleepMode.PowerDown, null],
 };
 
+/** SPMCSR(19.9.1), 페이지 크기(Table 20-8), SELFPRGEN(Table 20-3) */
+const spm: AVRSelfProgrammingConfig = {
+  variant: 'tiny',
+  SPMCSR: 0x57,
+  pageWords: 32,
+  SELFPRGEN: { fuseByte: 'extended', mask: 0x01 },
+  // Table 20-6, 20-7. 색인 1과 3은 8MHz와 6.4MHz의 보정 바이트이고 칩마다 달라 0xFF다.
+  signatureRow: [0x1e, 0xff, 0x93, 0xff, 0x0b],
+  eepromWriteClearsBuffer: true,
+};
+
 const eeprom: AVREEPROMConfig = {
   eepromReadyInterrupt: 0x06,
   EECR: 0x3c,
@@ -283,4 +295,5 @@ export const attiny85 = {
   watchdog,
   clock,
   sleep,
+  spm,
 } as const satisfies AVRChipConfig;

@@ -16,6 +16,7 @@ import type {
   AVRPinChangeInterrupt,
   AVRPortConfig,
 } from '../peripherals/gpio';
+import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
 import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { SPIConfig } from '../peripherals/spi';
 import type { AVRTimerConfig, TimerDividers } from '../peripherals/timer';
@@ -431,6 +432,20 @@ const sleep: SleepConfig = {
   ],
 };
 
+/** SPMCSR(29.7.1), 페이지 크기(Table 30-7), NRWW 시작(Table 29-14), SPM Ready 벡터(Table 14-1) */
+const spm: AVRSelfProgrammingConfig = {
+  variant: 'boot',
+  SPMCSR: 0x57,
+  MCUCR: 0x55,
+  pageWords: 128,
+  // Table 30-6의 서명. 보정 바이트는 칩마다 달라 0xFF다.
+  signatureRow: [0x1e, 0xff, 0x98, 0xff, 0x01],
+  eepromWriteClearsBuffer: false,
+  nrwwStartWord: 0x1f000,
+  spmReadyInterrupt: 0x50,
+  RAMPZ: 0x5b,
+};
+
 const eeprom: AVREEPROMConfig = {
   eepromReadyInterrupt: 0x3c,
   EECR: 0x3f,
@@ -497,7 +512,13 @@ const cpu: AVRCPUConfig = {
 /** ATmega2560 설정 묶음 */
 export const atmega2560 = {
   name: 'ATmega2560',
-  memory: { flashBytes: 0x40000, dataBytes: 0x2200, eepromBytes: 4096 },
+  memory: {
+    flashBytes: 0x40000,
+    dataBytes: 0x2200,
+    eepromBytes: 4096,
+    // Table 29-13: BOOTSZ 값 0~3 순서
+    boot: { bootSizeWords: [4096, 2048, 1024, 512], fuseByte: 'high' },
+  },
   cpu,
   timers: { timer0, timer1, timer2, timer3, timer4, timer5 },
   ports,
@@ -515,4 +536,5 @@ export const atmega2560 = {
   watchdog,
   clock,
   sleep,
+  spm,
 } as const satisfies AVRChipConfig;

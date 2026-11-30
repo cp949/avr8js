@@ -14,3 +14,4 @@
 | [08-adc.md](docs/design/08-adc.md)                                                     | ADC의 변환 일정, 채널 고정, 자동 트리거와 플래그 감시, 데이터 레지스터 잠금     |
 | [09-analog-comparator.md](docs/design/09-analog-comparator.md)                         | 아날로그 비교기의 입력 선택, ACO 동기화, 인터럽트, 입력 캡처 연결               |
 | [10-sleep.md](docs/design/10-sleep.md)                                                 | SLEEP의 상태 전이, `tick()` 안의 깨움 순서, CPU 정지 기구                       |
+| [11-self-programming.md](docs/design/11-self-programming.md)                           | SPMCSR 명령 창, SPM의 플래시 쓰기와 CPU 정지, 부트 섹션, IVSEL, EEPROM과의 관계 |

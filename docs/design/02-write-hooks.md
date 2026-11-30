@@ -24,7 +24,7 @@ cpu.addWriteHook(addr, mask, hook);
 
 두 번째 등록 때 분배 함수를 만든다. `writeData`의 훅 조회는 한 번이다.
 
-1. 등록 순서대로 모든 훅을 호출한다. 이번 쓰기가 그 훅의 비트를 건드리지 않아도 호출한다.
+1. 등록 순서대로 모든 훅을 호출한다. 이번 쓰기가 그 훅의 비트를 건드리지 않아도 호출한다. "알리는 훅"은 등록 순서와 상관없이 마지막이다.
 2. 모든 훅이 같은 인자 `(value, oldValue, addr, mask)`를 받는다. `oldValue`는 첫 훅을 호출하기 전의 값이다. 인자의 `mask`는 이번 쓰기의 대상 비트이고 등록한 소유 비트가 아니다.
 3. 훅의 결과는 그 훅이 소유한 비트에만 적용한다.
    - `true`를 돌려준 훅은 `cpu.data[addr]`에 남긴 값에서 소유 비트를 가져온다. 저장하지 않았으면 이전 값이 남는다.
@@ -33,6 +33,15 @@ cpu.addWriteHook(addr, mask, hook);
 5. 소유자 없는 비트는 반환값에 따라 정한다.
    - 모든 훅이 `true`를 돌려주면 이전 값을 유지한다. ATtiny85 TIFR의 예약 비트가 이 경우다.
    - 하나라도 그 밖의 값을 돌려주면 `value`를 저장한다.
+
+## 알리는 훅
+
+저장한 뒤 호스트 콜백을 부르는 훅이다. `CPU` 내부 API `addNotifyingWriteHook`으로 등록한다. 지금은 MCUCR의 PUD 훅이다.
+
+- 분배할 때 마지막에 호출한다. 다른 소유자는 콜백보다 먼저 이번 쓰기를 처리한다.
+- 받는 값은 다른 소유자가 확정한 비트에 나머지 비트의 쓴 값을 합친 것이다. 콜백은 확정한 값을 읽는다.
+- 콜백이 같은 주소에 `writeData`로 다시 쓰면 분배 함수는 바깥 쓰기의 저장을 버린다. 안쪽 쓰기가 확정한 값이 남는다.
+- 알리는 훅은 콜백 뒤에 레지스터를 바꾸지 않는다.
 
 ## 훅을 작성할 때
 
@@ -54,6 +63,7 @@ cpu.addWriteHook(addr, mask, hook);
 | GTCCR(ATtiny85)           | `ATtinyTimer1`이 PWM1B, COM1B1:0, FOC1B, FOC1A, PSR1을 가진다.                                                                                                 |
 | EICRx(ATtiny85는 MCUCR)   | `AVRIOPort`가 설정에 있는 외부 인터럽트의 ISC 비트를 가진다. 훅은 `true`를 돌려주지 않는다.                                                                    |
 | MCUCR의 PUD               | `AVRIOPort`의 훅 하나가 PUD 비트를 가지고 모든 포트에 알린다. CPU마다 한 번만 등록한다. 알림 중에 리스너가 같은 레지스터를 다시 쓴 경우에만 `true`를 돌려준다. |
+| MCUCR의 IVSEL, IVCE       | `boot` 방식의 `AVRSelfProgramming`이 가진다. 훅은 `true`를 돌려주고 나머지 비트도 저장한다.                                                                    |
 | PCICR, PCIFR, EIMSK, EIFR | `AVRIOPort`의 훅 하나가 레지스터 전체를 가지고 모든 포트를 처리한다. CPU마다 한 번만 등록한다.                                                                 |
 
 ATtiny85 MCUCR의 SE와 SM에는 훅이 없다. `AVRSleepController`는 SLEEP을 실행할 때 값을 읽는다.

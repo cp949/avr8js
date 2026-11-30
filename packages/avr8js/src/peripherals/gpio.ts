@@ -494,7 +494,7 @@ export class AVRIOPort {
       return;
     }
     sharedPullUpDisableRegisters.set(cpu, attached.add(register));
-    cpu.addWriteHook(register, mask, (value, oldValue) => {
+    cpu.addNotifyingWriteHook(register, mask, (value, oldValue) => {
       // 리스너가 새 pinState를 읽도록 먼저 저장한다.
       cpu.data[register] = value;
       if ((value ^ oldValue) & mask) {
@@ -503,7 +503,7 @@ export class AVRIOPort {
         }
       }
       // ATtiny85 MCUCR처럼 다른 모듈의 비트가 함께 있어 기본 저장을 막지 않는다.
-      // 리스너가 이 레지스터를 다시 썼으면 그 값을 남긴다. 소유자가 여럿이면 분배 함수가 다시 합친다.
+      // 리스너가 이 레지스터를 다시 썼으면 그 값을 남긴다. 소유자가 여럿이면 분배 함수도 그 값을 둔다.
       return cpu.data[register] !== value;
     });
   }

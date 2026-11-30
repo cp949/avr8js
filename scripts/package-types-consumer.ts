@@ -11,6 +11,7 @@ import {
   AVRAnalogInputs,
   AVRIOPort,
   AVRResetController,
+  AVRSelfProgramming,
   AVRSleepController,
   AVRSPI,
   AVRTimer,
@@ -28,6 +29,7 @@ import type {
   AnalogComparatorPin,
   AVRAnalogComparatorConfig,
   AVRBootLayout,
+  AVRBootSelfProgrammingConfig,
   AVRChipConfig,
   AVRChipMemory,
   AVRClockEventCallback,
@@ -39,6 +41,8 @@ import type {
   AVRPinOverrideRules,
   AVRPortConfig,
   AVRPullUpDisable,
+  AVRSelfProgrammingConfig,
+  AVRTinySelfProgrammingConfig,
   CPUMemoryHook,
   CPUMemoryReadHook,
   CPUMemoryReadHooks,
@@ -253,6 +257,46 @@ export function connectSleep(cpu: CPU) {
   // @ts-expect-error 개별 설정 export는 없다.
   void avr8js.sleepConfig;
   return { mode, approximated, sleeping, port, custom, mega: atmega2560.sleep };
+}
+
+export function connectSelfProgramming() {
+  const cpu = new CPU(new Uint16Array(atmega328p.memory.flashBytes / 2), atmega328p.memory);
+  const start: number = cpu.bootStartWord;
+  const vector: number = cpu.resetVector;
+  const chip: AVRChipConfig = atmega328p;
+  const config: AVRSelfProgrammingConfig = chip.spm ?? atmega328p.spm;
+  const selfProgramming = new AVRSelfProgramming(cpu, config, 16e6);
+  selfProgramming.onPageErase = (page: number) => void page;
+  selfProgramming.onPageWrite = (page: number, words: Uint16Array) => void [page, words];
+  const mega: AVRBootSelfProgrammingConfig = { ...atmega2560.spm, programmingTimeUs: 3700 };
+  const tiny: AVRTinySelfProgrammingConfig = attiny85.spm;
+  const boot: AVRBootLayout | undefined = atmega328p.memory.boot;
+  // @ts-expect-error 읽기 전용
+  cpu.bootStartWord = 0;
+  // @ts-expect-error 읽기 전용
+  cpu.resetVector = 0;
+  // 자기 프로그래밍과 벡터 이동의 연결은 라이브러리 내부 API라 배포 타입에 없다.
+  // @ts-expect-error 내부 API
+  cpu.spmHandler = null;
+  // @ts-expect-error 내부 API
+  cpu.lpmSpecialUntil = 0;
+  // @ts-expect-error 내부 API
+  void cpu.lpmSpecialRead;
+  // @ts-expect-error 내부 API
+  cpu.interruptVectorBase = 0;
+  // @ts-expect-error 내부 API
+  cpu.interruptInhibitUntil = 0;
+  // @ts-expect-error 내부 API
+  cpu.flashBusyUntil = 0;
+  // @ts-expect-error 내부 API
+  cpu.eepromBusyUntil = 0;
+  // @ts-expect-error 내부 API
+  void cpu.eepromWriteListeners;
+  // @ts-expect-error 내부 API
+  cpu.addNotifyingWriteHook(0x55, 0x10, () => false);
+  // @ts-expect-error 칩별 설정은 묶음으로만 공개한다.
+  void avr8js.atmega328pSelfProgrammingConfig;
+  return { start, vector, mega, tiny, boot };
 }
 
 export function connectTiny(cpu: CPU) {

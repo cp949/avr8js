@@ -18,5 +18,5 @@ export function avrInterrupt(cpu: CPU, addr: number) {
   // 데이터시트 Interrupt Response Time: 16비트 PC는 4사이클, 22비트 PC는 5사이클이다.
   // 벡터의 JMP·RJMP 사이클은 그 명령을 실행할 때 따로 더한다.
   cpu.cycles += cpu.pc22Bits ? 5 : 4;
-  cpu.pc = addr;
+  cpu.pc = cpu.interruptVectorBase + addr;
 }

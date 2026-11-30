@@ -134,6 +134,10 @@ export class AVREEPROM {
         if (this.cpu.cycles >= this.writeEnabledCycles) {
           return true;
         }
+        // CPU가 플래시를 쓰는 동안에는 EEPROM을 쓸 수 없다.
+        if (this.cpu.cycles < this.cpu.flashBusyUntil) {
+          return true;
+        }
 
         const eedr = this.cpu.data[EEDR];
         this.writeModeBits = eecr & (EEPM0 | EEPM1);
@@ -152,6 +156,10 @@ export class AVREEPROM {
         }
 
         this.cpu.data[EECR] |= EEPE;
+        this.cpu.eepromBusyUntil = this.writeCompleteCycles;
+        for (const listener of this.cpu.eepromWriteListeners) {
+          listener();
+        }
         // 쓰기 중에는 ready 인터럽트를 요청하지 않는다. 쓰기 전에 대기 중이던 요청도 거둔다.
         this.cpu.clearInterrupt(this.EER, false);
 
@@ -184,6 +192,7 @@ export class AVREEPROM {
       this.scheduleWriteComplete();
     } else {
       this.writeCompleteCycles = 0;
+      this.cpu.eepromBusyUntil = 0;
     }
   }
 

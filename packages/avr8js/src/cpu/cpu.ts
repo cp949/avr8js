@@ -41,6 +41,8 @@ export type CPUMemoryHook = (value: u8, oldValue: u8, addr: u16, mask: u8) => bo
 interface WriteHookOwner {
   mask: u8;
   hook: CPUMemoryHook;
+  // 훅 안에서 값을 저장하고 호스트 콜백을 부른다. 분배할 때 마지막에 호출한다.
+  notifies: boolean;
 }
 
 export type CPUMemoryReadHook = (addr: u16) => u8;
@@ -110,6 +112,11 @@ export function isFuseProgrammed(cpu: CPU, bit: AVRFuseBit | undefined): boolean
   return !!bit && !(cpu.fuses[bit.fuseByte] & bit.mask);
 }
 
+// BOOTRST와 BOOTSZ1:0은 boot.fuseByte가 가리키는 바이트의 bit 0과 bit 2:1이다(ATmega328P Table 28-8).
+const BOOTRST = 0x01;
+const BOOTSZ_SHIFT = 1;
+const BOOTSZ_MASK = 0x3;
+
 /** 부트 섹션 배치 */
 export interface AVRBootLayout {
   /** BOOTSZ 값 0~3 순서의 부트 섹션 워드 수 */
@@ -131,12 +138,16 @@ export interface CPUOptions {
   flashBytes?: number;
 
   /**
-   * 퓨즈 값. 생략한 바이트는 0xFF다. CPU는 값을 보관만 한다.
-   * `AVRClock`은 CKDIV8을, `AVRWatchdog`은 WDTON을 생성할 때 읽는다.
+   * 퓨즈 값. 생략한 바이트는 0xFF다. CPU는 `boot`가 있으면 BOOTRST와 BOOTSZ를 생성할 때 읽는다.
+   * `AVRClock`은 CKDIV8을, `AVRWatchdog`은 WDTON을, `AVRSelfProgramming`은 SELFPRGEN을
+   * 생성할 때 읽는다. 잠금 바이트는 `AVRSelfProgramming`이 읽고 쓴다.
    */
   fuses?: Partial<AVRFuses>;
 
-  /** 부트 섹션 배치. CPU는 값을 보관만 하고 동작에 반영하지 않는다. */
+  /**
+   * 부트 섹션 배치. 생성할 때 BOOTSZ와 BOOTRST 퓨즈를 읽어 `CPU.bootStartWord`와
+   * `CPU.resetVector`를 정한다. 섹션이 `progMem`보다 크면 생성자가 `RangeError`를 던진다.
+   */
   boot?: AVRBootLayout;
 }
 
@@ -167,6 +178,21 @@ function checkOptions(progMem: Uint16Array, options: CPUOptions): number {
     throw new RangeError(`progMem is ${progMem.byteLength} bytes, but flashBytes is ${flashBytes}`);
   }
   return dataBytes;
+}
+
+function findBootStart(
+  flashWords: number,
+  boot: AVRBootLayout | undefined,
+  fuses: AVRFuses,
+): number {
+  if (!boot) {
+    return flashWords;
+  }
+  const bootWords = boot.bootSizeWords[(fuses[boot.fuseByte] >> BOOTSZ_SHIFT) & BOOTSZ_MASK];
+  if (!(bootWords <= flashWords)) {
+    throw new RangeError(`Boot section of ${bootWords} words does not fit in ${flashWords} words`);
+  }
+  return flashWords - bootWords;
 }
 
 interface AVRClockEventEntry {
@@ -215,6 +241,13 @@ export class CPU {
   /** 부트 섹션 배치. 옵션에 없으면 `undefined`다. */
   readonly boot: AVRBootLayout | undefined = this.options.boot;
 
+  /** 부트 섹션의 첫 워드 주소. 부트 섹션이 없으면 `progMem.length`다. 생성할 때 정한다. */
+  readonly bootStartWord: number = findBootStart(this.progMem.length, this.boot, this.fuses);
+
+  /** 리셋 뒤의 PC. BOOTRST 퓨즈를 프로그램했으면 `bootStartWord`, 아니면 0이다. 생성할 때 정한다. */
+  readonly resetVector: number =
+    this.boot && !(this.fuses[this.boot.fuseByte] & BOOTRST) ? this.bootStartWord : 0;
+
   readonly gpioPorts = new Set<AVRIOPort>();
   readonly gpioByPort: AVRIOPort[] = [];
 
@@ -239,6 +272,63 @@ export class CPU {
    * @internal
    */
   sleepHandler: (() => boolean) | null = null;
+
+  /**
+   * SPM 명령을 실행한다. `AVRSelfProgramming`이 채운다. true를 돌려주면 PC와 cycles를 옮기지 않는다.
+   * null이면 SPM은 NOP다.
+   *
+   * @internal
+   */
+  spmHandler: (() => boolean) | null = null;
+
+  /**
+   * 이 사이클 전에 시작한 LPM·ELPM은 플래시 대신 `lpmSpecialRead`의 값을 읽는다.
+   * `AVRSelfProgramming`이 SIGRD·BLBSET 쓰기에서 정한다.
+   *
+   * @internal
+   */
+  lpmSpecialUntil = -1;
+
+  /** @internal */
+  lpmSpecialRead: ((z: u16) => u8) | null = null;
+
+  /**
+   * 인터럽트 벡터 표의 시작 워드 주소. MCUCR.IVSEL이 1이면 `bootStartWord`다.
+   * `avrInterrupt`가 벡터 주소에 더한다.
+   *
+   * @internal
+   */
+  interruptVectorBase = 0;
+
+  /**
+   * 이 사이클 전에는 `tick()`이 인터럽트에 진입하지 않는다. MCUCR.IVCE를 쓰면 정한다.
+   *
+   * @internal
+   */
+  interruptInhibitUntil = 0;
+
+  /**
+   * 이 사이클 전까지 EEPROM 쓰기가 진행 중이다. `AVREEPROM`이 정하고 `AVRSelfProgramming`이 읽는다.
+   * 리셋은 지우지 않는다. EEPROM 쓰기는 리셋 뒤에도 이어진다.
+   *
+   * @internal
+   */
+  eepromBusyUntil = 0;
+
+  /**
+   * 이 사이클 전까지 SPM의 플래시 쓰기가 진행 중이다. `AVRSelfProgramming`이 정하고
+   * `AVREEPROM`이 읽는다.
+   *
+   * @internal
+   */
+  flashBusyUntil = 0;
+
+  /**
+   * EEPROM 쓰기를 시작할 때 부른다. `AVRSelfProgramming`이 등록한다.
+   *
+   * @internal
+   */
+  readonly eepromWriteListeners: (() => void)[] = [];
 
   /**
    * Idle이나 ADC Noise Reduction에 들어간 직후에 부른다. `AVRADC`가 등록한다.
@@ -317,7 +407,9 @@ export class CPU {
     this.onIOReset?.(cause);
     this.data[95] = 0; // SREG
     this.SP = this.data.length - 1;
-    this.pc = 0;
+    this.pc = this.resetVector;
+    this.interruptVectorBase = 0;
+    this.interruptInhibitUntil = 0;
     this.sleepAddress = -1;
     this.stallUntil = 0;
     this.pendingInterrupts.fill(null);
@@ -369,6 +461,21 @@ export class CPU {
    * @throws Error 같은 주소에 먼저 등록한 훅과 `mask`가 겹치는 경우
    */
   addWriteHook(addr: u16, mask: u8, hook: CPUMemoryHook) {
+    this.registerWriteHook(addr, mask, hook, false);
+  }
+
+  /**
+   * 값을 저장한 뒤 호스트 콜백을 부르는 훅을 등록한다. 분배할 때 항상 마지막에 호출하고,
+   * 다른 소유자가 확정한 비트를 담은 값을 넘긴다. 콜백 뒤에는 레지스터를 바꾸지 않아야 한다.
+   * 한 주소에 하나만 등록한다.
+   *
+   * @internal
+   */
+  addNotifyingWriteHook(addr: u16, mask: u8, hook: CPUMemoryHook) {
+    this.registerWriteHook(addr, mask, hook, true);
+  }
+
+  private registerWriteHook(addr: u16, mask: u8, hook: CPUMemoryHook, notifies: boolean) {
     if (mask < 1 || mask > 0xff) {
       throw new RangeError(`Write hook mask must be between 0x01 and 0xff: ${mask}`);
     }
@@ -378,7 +485,9 @@ export class CPU {
         `Write hook mask 0x${mask.toString(16)} overlaps another hook at address 0x${addr.toString(16)}`,
       );
     }
-    owners.push({ mask, hook });
+    // 알리는 훅의 콜백이 같은 주소를 다시 써도 바깥 쓰기를 모든 소유자가 먼저 처리하게 한다.
+    const notifier = owners.findIndex((owner) => owner.notifies);
+    owners.splice(notifier < 0 ? owners.length : notifier, 0, { mask, hook, notifies });
     this.writeHookOwners[addr] = owners;
     if (owners.length === 1) {
       this.writeHooks[addr] = hook;
@@ -390,19 +499,28 @@ export class CPU {
 
   // 각 훅의 결과에서 그 훅이 소유한 비트만 모아 저장하는 함수를 만든다.
   private createWriteDispatcher(owners: readonly WriteHookOwner[]): CPUMemoryHook {
+    // 이 주소를 쓴 횟수. 알리는 훅 안에서 다시 썼는지 알아낸다.
+    let writes = 0;
     return (value, oldValue, addr, writeMask) => {
       const { data } = this;
+      writes++;
       let result = data[addr];
       let ownedMask = 0;
       let allHandled = true;
-      for (const { mask, hook } of owners) {
+      for (const { mask, hook, notifies } of owners) {
         // 앞 훅이 확정한 비트를 보여 주고, 앞 훅이 임시로 쓴 다른 비트는 되돌린다.
         data[addr] = result;
-        let source = value;
-        if (hook(value, oldValue, addr, writeMask)) {
+        // 알리는 훅은 받은 값을 저장하고 알린다. 콜백이 확정한 비트를 읽도록 그 값을 넘긴다.
+        let source = notifies ? (value & ~ownedMask) | (result & ownedMask) : value;
+        const count = writes;
+        if (hook(source, oldValue, addr, writeMask)) {
           source = data[addr];
         } else {
           allHandled = false;
+        }
+        // 콜백이 다시 썼으면 나중 쓰기가 확정한 값이 남는다. 알리는 훅은 마지막이다.
+        if (notifies && writes !== count) {
+          return true;
         }
         result = (result & ~mask) | (source & mask);
         ownedMask |= mask;
@@ -464,6 +582,9 @@ export class CPU {
   continueSleep() {
     if (!(this.interruptsEnabled && this.nextInterrupt >= 0)) {
       this.skipStall();
+    } else if (this.cycles < this.interruptInhibitUntil) {
+      // tick()이 진입을 막는 동안에도 시간이 흘러야 금지가 끝난다.
+      this.cycles++;
     }
     this.sleepCycle = this.cycles;
   }
@@ -687,7 +808,12 @@ export class CPU {
     }
 
     const { nextInterrupt } = this;
-    if (this.interruptsEnabled && nextInterrupt >= 0 && !this.interruptDelay) {
+    if (
+      this.interruptsEnabled &&
+      nextInterrupt >= 0 &&
+      !this.interruptDelay &&
+      this.cycles >= this.interruptInhibitUntil
+    ) {
       if (this.sleepAddress >= 0) {
         this.wakeUp();
       }

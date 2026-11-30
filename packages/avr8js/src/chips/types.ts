@@ -6,12 +6,14 @@
  * 묶음은 한 AVR 기종의 메모리 크기와 주변장치 설정(레지스터 주소, 인터럽트 벡터, 핀)을 모은다.
  */
 
+import type { AVRBootLayout } from '../cpu/cpu';
 import type { ADCConfig } from '../peripherals/adc';
 import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator';
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type { AVRPortConfig } from '../peripherals/gpio';
 import type { ResetConfig } from '../peripherals/reset';
+import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
 import type { SleepConfig } from '../peripherals/sleep';
 import type { SPIConfig } from '../peripherals/spi';
 import type { AVRTimerConfig } from '../peripherals/timer';
@@ -30,6 +32,9 @@ export interface AVRChipMemory {
 
   /** EEPROM 바이트 수 */
   eepromBytes: number;
+
+  /** 부트 섹션 배치. 부트 섹션이 없는 칩은 생략한다. */
+  boot?: AVRBootLayout;
 }
 
 /** 기종별 CPU 설정 */
@@ -85,8 +90,8 @@ export interface AVRChipConfig {
   /** 전원 관리 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
   power?: never;
 
-  /** 자기 프로그래밍(SPM) 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
-  spm?: never;
+  /** `AVRSelfProgramming` 설정 */
+  spm?: AVRSelfProgrammingConfig;
 
   /** 아날로그 비교기 설정. 비교기가 없는 칩은 생략한다. */
   comparator?: AVRAnalogComparatorConfig;

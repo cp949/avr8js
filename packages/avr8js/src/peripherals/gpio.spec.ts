@@ -1436,6 +1436,23 @@ describe('MCUCR.PUD', () => {
     expect([portB.pinState(0), portB.pinState(2)]).toEqual([PinState.Input, PinState.Input]);
   });
 
+  it('ATtiny85에서 PUD 알림 중의 MCUCR 쓰기는 바깥 쓰기의 값과 섞이지 않는다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    const portB = new AVRIOPort(cpu, attiny85.ports.portB);
+    cpu.writeData(PORTB_TINY, 0x01);
+    let done = false;
+    portB.addListener(() => {
+      if (!done) {
+        done = true;
+        cpu.writeData(MCUCR, 0x22); // SE와 ISC01
+      }
+    });
+
+    cpu.writeData(MCUCR, TINY_PUD | 0x03);
+
+    expect(cpu.data[MCUCR]).toBe(0x22);
+  });
+
   it('CPU 리셋 뒤에도 PUD 알림이 동작한다', () => {
     const { cpu, portB } = createPorts();
     cpu.reset();

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { atmega2560 } from '../chips/atmega2560';
 import { atmega328p } from '../chips/atmega328p';
-import { AVRClockEventCallback, CPU, CPUOptions } from './cpu';
+import { AVRClockEventCallback, CPU, CPUOptions, ResetCause } from './cpu';
 
 type ITestEvent = [number, number]; // Expected cycles, actual cycles
 
@@ -207,14 +208,72 @@ describe('CPU 생성자 옵션', () => {
     expect(fuses.high).toBe(0xd8);
   });
 
-  it('boot 배치와 BOOTRST 퓨즈는 보관만 하고 리셋 PC는 0이다', () => {
-    const boot = { bootSizeWords: [8, 4, 2, 1], fuseByte: 'high' } as const;
-    const cpu = new CPU(new Uint16Array(16), { boot, fuses: { high: 0xd8 } });
-    expect(cpu.boot).toBe(boot);
-    expect(cpu.pc).toBe(0);
-    cpu.pc = 5;
+  it('boot 옵션이 없으면 부트 섹션 시작은 플래시 끝이고 리셋 PC는 0이다', () => {
+    const cpu = new CPU(new Uint16Array(16), { fuses: { high: 0xd8 } });
+    expect([cpu.bootStartWord, cpu.resetVector, cpu.pc]).toEqual([16, 0, 0]);
+  });
+});
+
+// ATmega328P 데이터시트 Table 27-4(BOOTRST), Table 27-13(BOOTSZ). 2560은 Table 29-13이다.
+describe('부트 배치와 BOOTRST', () => {
+  function createChip(chip: typeof atmega328p | typeof atmega2560, high?: number): CPU {
+    const progMem = new Uint16Array(chip.memory.flashBytes / 2);
+    return new CPU(progMem, { ...chip.memory, fuses: { high } });
+  }
+
+  it.each([
+    [0xde, 0x3f00],
+    [0xdc, 0x3e00],
+    [0xda, 0x3c00],
+    [0xd8, 0x3800],
+  ])('328P에서 BOOTRST를 프로그램하면(high %i) 부트 섹션 시작에서 시작한다', (high, start) => {
+    const cpu = createChip(atmega328p, high);
+    expect([cpu.bootStartWord, cpu.resetVector, cpu.pc]).toEqual([start, start, start]);
+  });
+
+  it.each([
+    [0xde, 0x1fe00],
+    [0xdc, 0x1fc00],
+    [0xda, 0x1f800],
+    [0xd8, 0x1f000],
+  ])('2560에서 BOOTRST를 프로그램하면(high %i) 부트 섹션 시작에서 시작한다', (high, start) => {
+    const cpu = createChip(atmega2560, high);
+    expect([cpu.bootStartWord, cpu.resetVector, cpu.pc]).toEqual([start, start, start]);
+  });
+
+  it('BOOTRST를 프로그램하지 않으면 BOOTSZ와 상관없이 0에서 시작한다', () => {
+    const cpu = createChip(atmega328p, 0xd9);
+    expect([cpu.bootStartWord, cpu.resetVector, cpu.pc]).toEqual([0x3800, 0, 0]);
+  });
+
+  it('퓨즈를 생략한 칩 묶음은 가장 작은 부트 섹션을 두고 0에서 시작한다', () => {
+    const cpu = createChip(atmega328p);
+    expect([cpu.bootStartWord, cpu.resetVector, cpu.pc]).toEqual([0x3f00, 0, 0]);
+  });
+
+  it('리셋은 PC를 리셋 벡터로 되돌린다', () => {
+    const cpu = createChip(atmega328p, 0xde);
+    cpu.pc = 0x123;
+    cpu.reset(ResetCause.Watchdog);
+    expect(cpu.pc).toBe(0x3f00);
+  });
+
+  it('리셋 벡터는 생성할 때 정하고 이후의 퓨즈 변경은 반영하지 않는다', () => {
+    const cpu = createChip(atmega328p, 0xde);
+    cpu.fuses.high = 0xff;
     cpu.reset();
-    expect(cpu.pc).toBe(0);
+    expect([cpu.bootStartWord, cpu.resetVector, cpu.pc]).toEqual([0x3f00, 0x3f00, 0x3f00]);
+  });
+
+  it('boot.fuseByte가 extended면 extended 퓨즈에서 BOOTRST와 BOOTSZ를 읽는다', () => {
+    const boot = { bootSizeWords: [8, 4, 2, 1], fuseByte: 'extended' } as const;
+    const cpu = new CPU(new Uint16Array(16), { boot, fuses: { extended: 0xfc, high: 0x00 } });
+    expect([cpu.boot, cpu.bootStartWord, cpu.pc]).toEqual([boot, 14, 14]);
+  });
+
+  it('부트 섹션이 플래시보다 크면 예외를 낸다', () => {
+    const boot = { bootSizeWords: [32, 4, 2, 1], fuseByte: 'high' } as const;
+    expect(() => new CPU(new Uint16Array(16), { boot, fuses: { high: 0xf8 } })).toThrow(RangeError);
   });
 });
 

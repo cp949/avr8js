@@ -59,7 +59,7 @@ PCMSKn 비트와 PCIEn이 모두 켜진 핀은 차단하지 않는다. PCMSKn, P
 
 - `pinState`는 부를 때 레지스터를 읽는다. PUD가 1이면 `InputPullUp` 대신 `Input`이다(ATmega328P Table 14-1). 출력 핀은 그대로다.
 - PUD는 PIN 비트를 바꾸지 않는다. 모델은 풀업이 PIN 값을 정하게 하지 않는다.
-- 쓰기 훅은 리스너에 알리는 데만 쓴다. 포트들이 CPU마다 하나를 나눠 쓴다.
+- 쓰기 훅은 리스너에 알리는 데만 쓴다. 포트들이 CPU마다 하나를 나눠 쓴다. [쓰기 훅 등록과 분배](02-write-hooks.md)의 "알리는 훅"이다.
 - 훅은 쓴 값을 저장한 뒤 알린다. `GPIOListener`는 새 `pinState`를 읽는다.
 - `pinState`가 달라지는 핀이 있는 포트의 `GPIOListener`만 부른다. 출력 값은 그대로라 두 인자가 같다.
   - 대상은 PORT 비트가 1인 입력 핀과 열린 드레인으로 high를 내는 핀이다.

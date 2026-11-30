@@ -17,6 +17,7 @@ import type {
   AVRPortConfig,
   AVRPullUpDisable,
 } from '../peripherals/gpio';
+import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
 import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { SPIConfig } from '../peripherals/spi';
 import type { AVRTimerConfig, TimerDividers } from '../peripherals/timer';
@@ -354,6 +355,19 @@ const sleep: SleepConfig = {
   ],
 };
 
+/** SPMCSR(27.9.1), 페이지 크기(Table 28-11), NRWW 시작(Table 27-14), SPM Ready 벡터(Table 12-6) */
+const spm: AVRSelfProgrammingConfig = {
+  variant: 'boot',
+  SPMCSR: 0x57,
+  MCUCR: 0x55,
+  pageWords: 64,
+  // Table 28-10의 서명. 보정 바이트는 칩마다 달라 0xFF다.
+  signatureRow: [0x1e, 0xff, 0x95, 0xff, 0x0f],
+  eepromWriteClearsBuffer: true,
+  nrwwStartWord: 0x3800,
+  spmReadyInterrupt: 0x32,
+};
+
 const eeprom: AVREEPROMConfig = {
   eepromReadyInterrupt: 0x2c,
   EECR: 0x3f,
@@ -399,7 +413,13 @@ const cpu: AVRCPUConfig = {
 /** ATmega328P 설정 묶음 */
 export const atmega328p = {
   name: 'ATmega328P',
-  memory: { flashBytes: 0x8000, dataBytes: 0x900, eepromBytes: 1024 },
+  memory: {
+    flashBytes: 0x8000,
+    dataBytes: 0x900,
+    eepromBytes: 1024,
+    // Table 27-13: BOOTSZ 값 0~3 순서
+    boot: { bootSizeWords: [2048, 1024, 512, 256], fuseByte: 'high' },
+  },
   cpu,
   timers: { timer0, timer1, timer2 },
   ports: { portB, portC, portD },
@@ -412,4 +432,5 @@ export const atmega328p = {
   watchdog,
   clock,
   sleep,
+  spm,
 } as const satisfies AVRChipConfig;

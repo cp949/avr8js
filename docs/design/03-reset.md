@@ -17,7 +17,8 @@
 1. `AVRResetController`가 있으면 I/O 레지스터를 초기화한다.
    - `ioStart`부터 `ioEnd`까지를 0으로 쓴다. `preservedRegisters`와 MCUSR은 건너뛴다. 쓰기 훅은 거치지 않는다.
    - MCUSR에 원인을 기록한다. `PowerOn`은 PORF만 남긴다. 다른 원인은 이전 값에 자기 비트를 더한다.
-2. 코어를 초기화한다. SREG는 0, SP는 데이터 공간의 마지막 주소, PC는 0이다. 대기 인터럽트, 인터럽트 지연, 클록 이벤트를 모두 지운다. 잠든 CPU는 깨어 있는 상태가 된다.
+2. 코어를 초기화한다. SREG는 0, SP는 데이터 공간의 마지막 주소, PC는 `resetVector`다. 인터럽트 벡터 기준은 0이 된다. 대기 인터럽트, 인터럽트 지연과 진입 금지, 클록 이벤트를 모두 지운다. 잠든 CPU는 깨어 있는 상태가 된다.
+   - `resetVector`는 BOOTRST 퓨즈를 프로그램했으면 부트 섹션 시작, 아니면 0이다. [자기 프로그래밍](11-self-programming.md)의 "부트 섹션과 리셋 벡터" 절을 따른다.
 3. 모든 `AVRIOPort`를 초기화한다.
 4. `addResetListener`로 등록한 함수를 등록 순서대로 호출한다. 라이브러리 주변장치는 생성자에서 등록한다.
 
@@ -63,6 +64,7 @@
 | `AVRClock`                 | CLKPR은 CKDIV8 퓨즈가 정하는 값이다. 프로그램하지 않으면 0(분주 1), 프로그램하면 `0x03`(분주 8)이다. 분주 변경 허용 구간을 닫는다.           |
 | `AVRADC`                   | 레지스터를 0으로 두고 진행 중인 변환과 데이터 잠금을 버린다. 다음 첫 변환은 25 ADC 클록이다. [ADC](08-adc.md)를 따른다.                      |
 | `AVRAnalogComparator`      | 대기 중인 동기화를 버리고 ACSR을 지운 뒤 ACO를 현재 입력에 맞춘다. ACI는 세우지 않는다. [아날로그 비교기](09-analog-comparator.md)를 따른다. |
+| `AVRSelfProgramming`       | SPMCSR, 페이지 버퍼, 명령 창, CPU 정지, MCUCR의 IVSEL·IVCE를 초기화한다. 진행 중인 플래시 작업은 끝낸다.                                     |
 | `AVREEPROM`                | 쓰기 중이면 쓰기를 계속하고 EEPE와 EEPM1:0을 완료까지 유지한다. 아니면 EECR을 0으로 둔다. EEDR, EEAR은 0이다.                                |
 | `AVRUSART`                 | UCSRnA `0x20`, UCSRnB 0, UCSRnC `0x06`, UBRRn 0이다. 송신 버퍼, 시프트 레지스터, 프레임 끝 이벤트를 버린다. 수신과 라인 버퍼도 버린다.       |
 | `AVRSPI`                   | SPCR, SPSR, SPDR은 0이다. 전송 중 상태를 푼다.                                                                                               |
