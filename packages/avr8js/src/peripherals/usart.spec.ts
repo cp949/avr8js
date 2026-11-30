@@ -365,6 +365,22 @@ describe('USART', () => {
       expect(cpu.readData(UDR0)).toEqual(0);
     });
 
+    it('reset()은 수신 중이던 바이트를 버린다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      cpu.writeData(UCSR0B, RXEN);
+      usart.writeByte(0x42);
+
+      usart.reset();
+      expect(usart.rxBusy).toEqual(false);
+      cpu.writeData(UCSR0B, RXEN);
+      cpu.cycles += 1e6;
+      cpu.tick();
+
+      expect(cpu.data[UCSR0A] & RXC).toEqual(0);
+      expect(cpu.readData(UDR0)).toEqual(0);
+    });
+
     it('수신 중에 수신기를 끄면 다시 켠 뒤 새 바이트를 받을 수 있다', () => {
       const cpu = new CPU(new Uint16Array(1024));
       const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);

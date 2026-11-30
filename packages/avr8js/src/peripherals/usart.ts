@@ -141,11 +141,7 @@ export class AVRUSART {
         this.rxByte = 0;
         cpu.clearInterrupt(this.RXC);
         // 수신기는 바로 꺼지고 진행 중이던 수신 데이터는 유실된다.
-        if (this.rxCompleteEvent) {
-          cpu.clearClockEvent(this.rxCompleteEvent);
-          this.rxCompleteEvent = null;
-          this.rxBusyValue = false;
-        }
+        this.cancelReception();
       }
       // setInterruptFlag는 data[UCSRB]의 UDRIE를 읽으므로 새 값을 먼저 저장한다.
       cpu.data[config.UCSRB] = value;
@@ -206,9 +202,18 @@ export class AVRUSART {
     this.cpu.data[this.config.UCSRA] = UCSRA_UDRE;
     this.cpu.data[this.config.UCSRB] = 0;
     this.cpu.data[this.config.UCSRC] = UCSRC_UCSZ1 | UCSRC_UCSZ0; // default: 8 bits per byte
-    this.rxBusyValue = false;
+    this.cancelReception();
     this.rxByte = 0;
     this.lineBuffer = '';
+  }
+
+  /** 진행 중인 수신을 취소한다. 수신 완료 이벤트를 지우고 rxBusy를 해제한다. */
+  private cancelReception() {
+    if (this.rxCompleteEvent) {
+      this.cpu.clearClockEvent(this.rxCompleteEvent);
+      this.rxCompleteEvent = null;
+    }
+    this.rxBusyValue = false;
   }
 
   get rxBusy() {
