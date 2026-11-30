@@ -174,7 +174,7 @@ describe('TWI', () => {
         sbr r16, TWSTO
         sts TWCR, r16
 
-        ; 데이터시트 22.7: STOP을 보낸 뒤에는 TWINT가 서지 않는다. TWSTO가 지워지기를 기다린다.
+        ; 데이터시트 22.6: STOP을 보낸 뒤에는 TWINT가 서지 않는다. TWSTO가 지워지기를 기다린다.
         call wait_for_stop
         lds r16, TWCR
         andi r16, TWINT
@@ -353,7 +353,7 @@ describe('TWI', () => {
         sbr r16, TWSTO
         sts TWCR, r16
 
-        ; 데이터시트 22.7: STOP을 보낸 뒤에는 TWINT가 서지 않는다. TWSTO가 지워지기를 기다린다.
+        ; 데이터시트 22.6: STOP을 보낸 뒤에는 TWINT가 서지 않는다. TWSTO가 지워지기를 기다린다.
         call wait_for_stop
         lds r16, TWCR
         andi r16, TWINT
