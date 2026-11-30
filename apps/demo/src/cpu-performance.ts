@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) Uri Shaked and contributors
 
-import { CPU } from 'avr8js';
+import { CPU } from '@cp949/avr8js';
 
 export class CPUPerformance {
   private prevTime = 0;

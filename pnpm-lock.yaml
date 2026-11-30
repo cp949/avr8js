@@ -187,12 +187,12 @@ importers:
 
   apps/demo:
     dependencies:
+      '@cp949/avr8js':
+        specifier: workspace:*
+        version: link:../../packages/avr8js
       '@wokwi/elements':
         specifier: 1.9.2
         version: 1.9.2
-      avr8js:
-        specifier: workspace:*
-        version: link:../../packages/avr8js
     devDependencies:
       '@types/node':
         specifier: 22.19.11

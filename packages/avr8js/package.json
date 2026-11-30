@@ -1,12 +1,18 @@
 {
-  "name": "avr8js",
+  "name": "@cp949/avr8js",
   "version": "0.21.1",
   "main": "dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/esm/index.d.ts",
   "sideEffects": false,
   "author": "Uri Shaked <uri@urishaked.com>",
-  "repository": "https://github.com/wokwi/avr8js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cp949/avr8js.git",
+    "directory": "packages/avr8js"
+  },
+  "homepage": "https://github.com/cp949/avr8js#readme",
+  "bugs": "https://github.com/cp949/avr8js/issues",
   "license": "MIT",
   "description": "Arduino (8-bit AVR) simulator, written in JavaScript and runs in the browser / Node.js",
   "keywords": [
@@ -41,6 +47,9 @@
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "engines": {
     "node": ">= 22.12.0"

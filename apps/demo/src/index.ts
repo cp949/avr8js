@@ -3,7 +3,7 @@
 
 import '@wokwi/elements';
 import { LEDElement } from '@wokwi/elements';
-import { PinState } from 'avr8js';
+import { PinState } from '@cp949/avr8js';
 import { buildHex } from './compile';
 import { CPUPerformance } from './cpu-performance';
 import { AVRRunner } from './execute';

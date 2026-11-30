@@ -24,7 +24,7 @@ try {
       },
     ),
   );
-  assert.equal(archive.name, 'avr8js');
+  assert.equal(archive.name, '@cp949/avr8js');
   const files = new Set(archive.files.map(({ path }) => path));
   for (const path of [
     'LICENSE',
@@ -64,15 +64,17 @@ try {
     { cwd: temporaryDir, stdio: 'pipe' },
   );
   const require = createRequire(manifestPath);
-  const manifest = require('avr8js/package.json');
+  const manifest = require('@cp949/avr8js/package.json');
   assert.equal(manifest.main, 'dist/cjs/index.js');
   assert.equal(manifest.module, './dist/esm/index.js');
   assert.equal(manifest.types, './dist/esm/index.d.ts');
+  // scope 패키지는 이 값이 없으면 비공개로 게시된다.
+  assert.equal(manifest.publishConfig?.access, 'public');
   assert.equal(
-    readFileSync(require.resolve('avr8js/LICENSE'), 'utf8'),
+    readFileSync(require.resolve('@cp949/avr8js/LICENSE'), 'utf8'),
     readFileSync(new URL('../LICENSE', import.meta.url), 'utf8'),
   );
-  const { CPU, avrInstruction } = require('avr8js');
+  const { CPU, avrInstruction } = require('@cp949/avr8js');
   const cpu = new CPU(new Uint16Array([0]));
   avrInstruction(cpu);
   assert.equal(cpu.cycles, 1);

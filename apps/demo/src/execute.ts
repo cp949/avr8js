@@ -14,7 +14,7 @@ import {
   timer1Config,
   timer2Config,
   usart0Config,
-} from 'avr8js';
+} from '@cp949/avr8js';
 import { MicroTaskScheduler } from './task-scheduler';
 
 export class AVRRunner {

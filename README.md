@@ -5,9 +5,9 @@ This is a JavaScript library that implements the AVR 8-bit architecture.
 It's the heart- but not the whole body- of the Arduino simulator at [https://wokwi.com](https://wokwi.com).
 
 [![Build Status](https://github.com/cp949/avr8js/actions/workflows/ci.yml/badge.svg)](https://github.com/cp949/avr8js/actions/workflows/ci.yml)
-[![NPM Version](https://img.shields.io/npm/v/avr8js)](https://www.npmjs.com/package/avr8js)
-![License: MIT](https://img.shields.io/npm/l/avr8js)
-![Types: TypeScript](https://img.shields.io/npm/types/avr8js)
+[![NPM Version](https://img.shields.io/npm/v/@cp949/avr8js)](https://www.npmjs.com/package/@cp949/avr8js)
+![License: MIT](https://img.shields.io/npm/l/@cp949/avr8js)
+![Types: TypeScript](https://img.shields.io/npm/types/@cp949/avr8js)
 [![Gitpod ready-to-code](https://img.shields.io/badge/Gitpod-ready--to--code-blue?logo=gitpod)](https://gitpod.io/#https://github.com/cp949/avr8js)
 
 ## Example Applications Using `AVR8js`

@@ -6,7 +6,7 @@ import { buildHex } from './src/compile';
 import { AVRRunner } from './src/execute';
 
 vi.mock('@wokwi/elements', () => ({}));
-vi.mock('avr8js', () => ({}));
+vi.mock('@cp949/avr8js', () => ({}));
 vi.mock('./src/compile', () => ({ buildHex: vi.fn() }));
 vi.mock('./src/execute', () => ({ AVRRunner: vi.fn() }));
 
