@@ -95,12 +95,11 @@ export class AVREEPROM {
 
       const addr = (this.cpu.data[EEARH] << 8) | this.cpu.data[EEARL];
 
-      this.cpu.data[EECR] = (this.cpu.data[EECR] & ~EECR_WRITE_MASK) | (eecr & EECR_WRITE_MASK);
+      const writeInProgress = this.cpu.cycles < this.writeCompleteCycles;
+      // 쓰기 중에는 EEPE를 하드웨어만 지우고, EEPM1:0 쓰기는 무시한다.
+      const writeMask = writeInProgress ? EEMPE | EERIE : EECR_WRITE_MASK;
+      this.cpu.data[EECR] = (this.cpu.data[EECR] & ~writeMask) | (eecr & writeMask);
       this.cpu.updateInterruptEnable(this.EER, eecr);
-
-      if (eecr & EERE) {
-        this.cpu.clearInterrupt(this.EER);
-      }
 
       if (eecr & EEMPE) {
         const eempeCycles = 4;
@@ -111,23 +110,27 @@ export class AVREEPROM {
       }
 
       // Read
-      if (eecr & EERE) {
+      // 쓰기 중에는 EEPROM을 읽을 수 없다.
+      if (eecr & EERE && !writeInProgress) {
         this.cpu.data[EEDR] = this.backend.readMemory(addr);
         // When the EEPROM is read, the CPU is halted for four cycles before the
         // next instruction is executed.
         this.cpu.cycles += 4;
+        // 읽기와 함께 쓴 EEPE는 쓰기를 시작하지 않으므로 남기지 않는다.
+        this.cpu.data[EECR] &= ~EEPE;
         return true;
       }
 
       // Write
       if (eecr & EEPE) {
+        // Check for write-in-progress
+        // EEMPE 판정보다 먼저 본다. 아래 분기가 진행 중인 쓰기의 EEPE를 지우면 안 된다.
+        if (writeInProgress) {
+          return true;
+        }
         //  If EEMPE is zero, setting EEPE will have no effect.
         if (this.cpu.cycles >= this.writeEnabledCycles) {
           this.cpu.data[EECR] &= ~EEPE;
-          return true;
-        }
-        // Check for write-in-progress
-        if (this.cpu.cycles < this.writeCompleteCycles) {
           return true;
         }
 

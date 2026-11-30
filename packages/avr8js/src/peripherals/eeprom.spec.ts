@@ -223,6 +223,137 @@ describe('EEPROM', () => {
     });
   });
 
+  // ATmega328P 데이터시트 8.6.3 EECR: EEPE는 쓰기 시간이 지나면 하드웨어가 지운다.
+  // EEPE가 1인 동안 EEPM 쓰기는 무시되고, 쓰기 중에는 EEPROM을 읽을 수 없다.
+  describe('쓰기 진행 중의 EECR 쓰기', () => {
+    const EE_READY_VECTOR = 0x2c;
+
+    function createEEPROM() {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const backend = new EEPROMMemoryBackend(1024);
+      new AVREEPROM(cpu, backend);
+      const elapse = (cycles: number) => {
+        cpu.cycles += cycles;
+        cpu.tick();
+      };
+      // 주소 15에 0x55를 쓰기 시작하고 EEMPE 창(4사이클)을 지나게 한다.
+      const startWrite = (mode = 0) => {
+        cpu.writeData(EEDR, 0x55);
+        cpu.writeData(EEARL, 15);
+        cpu.writeData(EEARH, 0);
+        cpu.writeData(EECR, mode | EEMPE);
+        cpu.writeData(EECR, mode | EEPE);
+        elapse(100);
+      };
+      return { cpu, backend, elapse, startWrite };
+    }
+
+    it('EEPE를 뺀 값을 써도 EEPE는 쓰기가 끝날 때까지 남는다', () => {
+      const { cpu, elapse, startWrite } = createEEPROM();
+      startWrite();
+
+      cpu.writeData(EECR, 0);
+      expect(cpu.data[EECR] & EEPE).toEqual(EEPE);
+
+      elapse(10_000_000);
+      expect(cpu.data[EECR] & EEPE).toEqual(0);
+    });
+
+    it('쓰기 중 EERIE를 켜도 ready 인터럽트는 쓰기가 끝난 뒤에 발생한다', () => {
+      const { cpu, elapse, startWrite } = createEEPROM();
+      startWrite();
+      cpu.data[SREG] = 0x80;
+
+      cpu.writeData(EECR, EERIE);
+      cpu.tick();
+      expect(cpu.pc).toEqual(0);
+
+      elapse(10_000_000);
+      expect(cpu.pc).toEqual(EE_READY_VECTOR);
+    });
+
+    it('EEMPE 창 밖에서 EEPE를 써도 진행 중인 쓰기의 EEPE를 지우지 않는다', () => {
+      const { cpu, startWrite } = createEEPROM();
+      startWrite();
+
+      cpu.writeData(EECR, EEPE);
+
+      expect(cpu.data[EECR] & EEPE).toEqual(EEPE);
+    });
+
+    it('두 번째 쓰기 절차의 각 단계에서 EEPE를 유지한다', () => {
+      const { cpu, backend, startWrite } = createEEPROM();
+      startWrite();
+      cpu.writeData(EEDR, 0x66);
+      cpu.writeData(EEARL, 16);
+
+      cpu.writeData(EECR, EEMPE);
+      expect(cpu.data[EECR] & EEPE).toEqual(EEPE);
+      cpu.writeData(EECR, EEPE);
+      expect(cpu.data[EECR] & EEPE).toEqual(EEPE);
+
+      expect(backend.memory[16]).toEqual(0xff);
+    });
+
+    it('EERE는 무시한다: 읽지 않고 CPU를 멈추지 않으며 EEPE를 유지한다', () => {
+      const { cpu, backend, startWrite } = createEEPROM();
+      backend.memory[16] = 0x42;
+      startWrite();
+      cpu.writeData(EEDR, 0x66);
+      cpu.writeData(EEARL, 16);
+      const cycles = cpu.cycles;
+
+      cpu.writeData(EECR, EERE);
+
+      expect(cpu.data[EEDR]).toEqual(0x66);
+      expect(cpu.cycles).toEqual(cycles);
+      expect(cpu.data[EECR] & EEPE).toEqual(EEPE);
+    });
+
+    it.each([
+      { started: 0, written: EEPM1 },
+      { started: EEPM1, written: 0 },
+      { started: EEPM0, written: EEPM1 },
+    ])('EEPM=$started 모드로 쓰는 중에는 EEPM=$written 쓰기를 무시한다', ({ started, written }) => {
+      const { cpu, elapse, startWrite } = createEEPROM();
+      startWrite(started);
+
+      cpu.writeData(EECR, written);
+      expect(cpu.data[EECR] & (EEPM1 | EEPM0)).toEqual(started);
+
+      elapse(10_000_000);
+      cpu.writeData(EECR, written);
+      expect(cpu.data[EECR] & (EEPM1 | EEPM0)).toEqual(written);
+    });
+  });
+
+  describe('EERE와 ready 인터럽트', () => {
+    it('준비 상태에서 읽어도 대기 중인 ready 인터럽트를 취소하지 않는다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024));
+      cpu.writeData(EECR, EERIE);
+
+      cpu.writeData(EECR, EERIE | EERE);
+      cpu.data[SREG] = 0x80;
+      cpu.tick();
+
+      expect(cpu.pc).toEqual(0x2c);
+    });
+
+    it('EERE와 EEPE를 함께 쓰면 읽기만 하고 EEPE를 남기지 않는다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const backend = new EEPROMMemoryBackend(1024);
+      new AVREEPROM(cpu, backend);
+      backend.memory[0] = 0x42;
+      cpu.writeData(EECR, EEMPE);
+
+      cpu.writeData(EECR, EERE | EEPE);
+
+      expect(cpu.data[EEDR]).toEqual(0x42);
+      expect(cpu.data[EECR] & EEPE).toEqual(0);
+    });
+  });
+
   describe('EEPROM erase', () => {
     it('should only erase the memory when EEPM0 is high', () => {
       // We subtract 0x20 to translate from RAM address space to I/O register space
