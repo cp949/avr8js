@@ -41,6 +41,9 @@ jobs:
 
       - run: pnpm check:package
 
+      # 벤치마크 변환기가 instruction.ts의 명령 수와 다르게 변환하면 실패한다.
+      - run: pnpm benchmark:prepare
+
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

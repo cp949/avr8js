@@ -36,4 +36,4 @@ pnpm benchmark:prepare
 pnpm benchmark
 ```
 
-명령어 변환기나 실행 루프를 바꾼 경우 두 명령을 차례로 실행한다. 생성 파일은 Git에서 제외한다. 처리량 수치는 같은 장비, Node 버전, 입력으로 비교한다.
+명령어 변환기나 실행 루프를 바꾼 경우 두 명령을 차례로 실행한다. CI는 `pnpm benchmark:prepare`만 실행한다. 변환기는 `instruction.ts`의 명령 수와 변환한 함수 수가 다르면 실패한다. 생성 파일은 Git에서 제외한다. 처리량 수치는 같은 장비, Node 버전, 입력으로 비교한다.
