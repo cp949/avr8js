@@ -25,15 +25,16 @@ function isTwoWordInstruction(opcode: number) {
 
 `;
 const patternToFn: Array<[string, string]> = [];
+// avrInstruction의 switch를 읽는다. case 본문은 명령 주석으로 시작하고 break로 끝난다.
 for (const line of input.split('\n')) {
-  if (line.startsWith('    /* ') && line.includes(', ')) {
+  if (line.startsWith('      /* ') && line.includes(', ')) {
     currentInstruction = line.trim().split(',')[0].split(' ')[1];
     fnBody = '';
     pattern = line.split(',')[1].split('*')[0];
     console.log(currentInstruction);
     fnName = 'inst' + currentInstruction.replace(/[()]/g, '');
     patternToFn.push([pattern.trim(), fnName]);
-  } else if (line.startsWith('  }')) {
+  } else if (currentInstruction && line === '      break;') {
     output += `
       export function ${fnName}(cpu: CPU, opcode: number) {
         /*${pattern}*/
@@ -46,8 +47,14 @@ for (const line of input.split('\n')) {
     `;
     currentInstruction = '';
   } else if (currentInstruction) {
-    fnBody += line;
+    // 개행을 유지한다. 한 줄로 합치면 본문의 // 주석 뒤 코드가 주석이 된다.
+    fnBody += `${line}\n`;
   }
+}
+
+const caseCount = input.match(/^ {4}case Instruction\./gm)?.length ?? 0;
+if (!caseCount || patternToFn.length !== caseCount) {
+  throw new Error(`case ${caseCount}개 중 ${patternToFn.length}개만 변환했다`);
 }
 
 let executeInstructionCases = ``;
