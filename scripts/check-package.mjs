@@ -38,6 +38,14 @@ try {
   assert(
     !archive.files.some(({ path }) => /(^|\/)(src|benchmark|node_modules)\/|\.spec\./.test(path)),
   );
+  // 어셈블러와 테스트 유틸리티는 저장소의 테스트와 벤치마크만 src에서 가져다 쓴다.
+  assert.deepEqual(
+    archive.files
+      .map(({ path }) => path)
+      .filter((path) => /\/utils\/(assembler|test-utils)\./.test(path)),
+    [],
+    '테스트 전용 파일이 패키지에 포함됨',
+  );
 
   const manifestPath = join(temporaryDir, 'package.json');
   writeFileSync(manifestPath, '{"private":true}\n');
