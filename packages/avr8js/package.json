@@ -36,8 +36,8 @@
   "devDependencies": {
     "@types/node": "22.19.11",
     "oxfmt": "0.80.0",
-    "rimraf": "6.1.2",
-    "tsx": "4.21.0",
+    "rimraf": "6.1.4",
+    "tsx": "4.23.15",
     "typescript": "5.9.3",
     "vitest": "4.1.11"
   },
