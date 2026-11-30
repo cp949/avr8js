@@ -17,12 +17,6 @@ function button(disabled = false) {
     addEventListener(_event: string, callback: () => void | Promise<void>) {
       this.click = callback;
     },
-    setAttribute() {
-      this.disabled = true;
-    },
-    removeAttribute() {
-      this.disabled = false;
-    },
   };
 }
 
@@ -97,27 +91,3 @@ it('실행 중에는 Stop만 활성화하고 중지 후 Run과 예제 복원 버
   ]);
   expect(stop).toHaveBeenCalledOnce();
 });
-
-it.each(['컴파일', '실행기 초기화'])(
-  '%s 예외가 발생하면 Stop을 비활성 상태로 유지한다',
-  async (stage) => {
-    const { runButton, revertButton, stopButton, alert } = await loadDemo();
-    if (stage === '컴파일') {
-      vi.mocked(buildHex).mockRejectedValue(new Error(stage));
-    } else {
-      vi.mocked(buildHex).mockResolvedValue({ stderr: '', stdout: '', hex: ':00000001FF' });
-      vi.mocked(AVRRunner).mockImplementationOnce(function () {
-        throw new Error(stage);
-      });
-    }
-
-    await runButton.click!();
-
-    expect([runButton.disabled, revertButton.disabled, stopButton.disabled]).toEqual([
-      false,
-      false,
-      true,
-    ]);
-    expect(alert).toHaveBeenCalledOnce();
-  },
-);

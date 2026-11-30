@@ -7,6 +7,7 @@ import { PinState } from 'avr8js';
 import { buildHex } from './compile';
 import { CPUPerformance } from './cpu-performance';
 import { AVRRunner } from './execute';
+import { ExecutionSession } from './execution-session';
 import { formatTime } from './format-time';
 import './index.css';
 import { EditorHistoryUtil } from './utils/editor-history.util';
@@ -48,20 +49,41 @@ const led13 = document.querySelector<LEDElement>('wokwi-led[color=green]');
 const led12 = document.querySelector<LEDElement>('wokwi-led[color=red]');
 
 // Set up toolbar
-let runner: AVRRunner;
-
-const runButton = document.querySelector('#run-button');
-runButton.addEventListener('click', compileAndRun);
-const stopButton = document.querySelector('#stop-button');
-stopButton.addEventListener('click', stopCode);
-const revertButton = document.querySelector('#revert-button');
-revertButton.addEventListener('click', setBlinkSnippet);
+const runButton = document.querySelector<HTMLButtonElement>('#run-button');
+const stopButton = document.querySelector<HTMLButtonElement>('#stop-button');
+const revertButton = document.querySelector<HTMLButtonElement>('#revert-button');
 const statusLabel = document.querySelector('#status-label');
 const compilerOutputText = document.querySelector('#compiler-output-text');
 const serialOutputText = document.querySelector('#serial-output-text');
 
-function executeProgram(hex: string) {
-  runner = new AVRRunner(hex);
+const execution = new ExecutionSession({
+  compile: buildHex,
+  createRunner: (hex) => {
+    const runner = new AVRRunner(hex);
+    return {
+      start: () => executeProgram(runner),
+      stop: () => runner.stop(),
+    };
+  },
+  onStateChange: (state) => {
+    const idle = state === 'idle';
+    runButton.disabled = !idle;
+    revertButton.disabled = !idle;
+    stopButton.disabled = state !== 'running';
+    if (state === 'compiling') {
+      statusLabel.textContent = 'Compiling...';
+    }
+  },
+  showCompilerOutput: (output) => {
+    compilerOutputText.textContent = output;
+  },
+});
+
+runButton.addEventListener('click', compileAndRun);
+stopButton.addEventListener('click', () => execution.stop());
+revertButton.addEventListener('click', setBlinkSnippet);
+
+function executeProgram(runner: AVRRunner) {
   const MHZ = 16000000;
 
   // Hook to PORTB register
@@ -86,24 +108,10 @@ async function compileAndRun() {
 
   storeUserSnippet();
 
-  runButton.setAttribute('disabled', '1');
-  revertButton.setAttribute('disabled', '1');
-
   serialOutputText.textContent = '';
   try {
-    statusLabel.textContent = 'Compiling...';
-    const result = await buildHex(editor.getModel().getValue());
-    compilerOutputText.textContent = result.stderr || result.stdout;
-    if (result.hex) {
-      compilerOutputText.textContent += '\nProgram running...';
-      executeProgram(result.hex);
-      stopButton.removeAttribute('disabled');
-    } else {
-      runButton.removeAttribute('disabled');
-      revertButton.removeAttribute('disabled');
-    }
+    await execution.run(editor.getModel().getValue());
   } catch (err) {
-    stopCode();
     alert('Failed: ' + err);
   } finally {
     statusLabel.textContent = '';
@@ -113,16 +121,6 @@ async function compileAndRun() {
 function storeUserSnippet() {
   EditorHistoryUtil.clearSnippet();
   EditorHistoryUtil.storeSnippet(editor.getValue());
-}
-
-function stopCode() {
-  stopButton.setAttribute('disabled', '1');
-  runButton.removeAttribute('disabled');
-  revertButton.removeAttribute('disabled');
-  if (runner) {
-    runner.stop();
-    runner = null;
-  }
 }
 
 function setBlinkSnippet() {
