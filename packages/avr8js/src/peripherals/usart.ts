@@ -9,7 +9,7 @@
  * Copyright (C) 2019, 2020, 2021 Uri Shaked
  */
 
-import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRClockEventCallback, AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u8 } from '../types';
 
 export interface USARTConfig {
@@ -87,6 +87,8 @@ export class AVRUSART {
 
   private rxBusyValue = false;
   private rxByte = 0;
+  // 진행 중인 수신을 끝내는 클럭 이벤트. 수신기를 끄면 취소한다.
+  private rxCompleteEvent: AVRClockEventCallback | null = null;
   private lineBuffer = '';
 
   // Interrupts
@@ -138,6 +140,12 @@ export class AVRUSART {
       if (!(value & UCSRB_RXEN) && oldValue & UCSRB_RXEN) {
         this.rxByte = 0;
         cpu.clearInterrupt(this.RXC);
+        // 수신기는 바로 꺼지고 진행 중이던 수신 데이터는 유실된다.
+        if (this.rxCompleteEvent) {
+          cpu.clearClockEvent(this.rxCompleteEvent);
+          this.rxCompleteEvent = null;
+          this.rxBusyValue = false;
+        }
       }
       // setInterruptFlag는 data[UCSRB]의 UDRIE를 읽으므로 새 값을 먼저 저장한다.
       cpu.data[config.UCSRB] = value;
@@ -218,7 +226,8 @@ export class AVRUSART {
       this.onRxComplete?.();
     } else {
       this.rxBusyValue = true;
-      cpu.addClockEvent(() => {
+      this.rxCompleteEvent = cpu.addClockEvent(() => {
+        this.rxCompleteEvent = null;
         this.rxBusyValue = false;
         this.writeByte(value, true);
       }, this.cyclesPerChar);

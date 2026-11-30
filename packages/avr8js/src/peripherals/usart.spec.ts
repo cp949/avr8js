@@ -349,6 +349,37 @@ describe('USART', () => {
       expect(cpu.readData(UDR0)).toEqual(0);
     });
 
+    // 데이터시트 20.7.6: 수신기는 즉시 꺼지고 진행 중이던 수신 데이터는 유실된다.
+    it('수신 중에 수신기를 껐다 켜면 진행 중이던 바이트는 도착하지 않는다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      cpu.writeData(UCSR0B, RXEN);
+      expect(usart.writeByte(0x42)).toEqual(true);
+
+      cpu.writeData(UCSR0B, 0);
+      cpu.writeData(UCSR0B, RXEN);
+      cpu.cycles += 1e6;
+      cpu.tick();
+
+      expect(cpu.data[UCSR0A] & RXC).toEqual(0);
+      expect(cpu.readData(UDR0)).toEqual(0);
+    });
+
+    it('수신 중에 수신기를 끄면 다시 켠 뒤 새 바이트를 받을 수 있다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      cpu.writeData(UCSR0B, RXEN);
+      usart.writeByte(0x42);
+
+      cpu.writeData(UCSR0B, 0);
+      cpu.writeData(UCSR0B, RXEN);
+
+      expect(usart.writeByte(0x43)).toEqual(true);
+      cpu.cycles += 1e6;
+      cpu.tick();
+      expect(cpu.readData(UDR0)).toEqual(0x43);
+    });
+
     it('수신기를 끄면 RXC와 대기 중인 RX 인터럽트를 지운다', () => {
       const cpu = receiveByte(RXEN | RXCIE);
       cpu.writeData(UCSR0B, RXCIE);
