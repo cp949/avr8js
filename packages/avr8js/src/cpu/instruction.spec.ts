@@ -394,6 +394,20 @@ describe('avrInstruction', () => {
    * EOR, FMUL, FMULS, FMULSU
    */
 
+  // 명령어 매뉴얼 FMULSU의 SREG 표: Z는 결과가 0x0000일 때 1, C는 시프트 전 곱의 bit15다.
+  it.each([
+    [0x00, 0x05, 0x0000, SREG_Z],
+    [0x03, 0x05, 0x001e, 0],
+    [0xff, 0x80, 0xff00, SREG_C],
+  ])('FMULSU %i * %i의 결과와 Z·C 플래그', (rd, rr, result, expectedSreg) => {
+    loadProgram('FMULSU r16, r17');
+    cpu.data[r16] = rd;
+    cpu.data[r17] = rr;
+    avrInstruction(cpu);
+    expect(cpu.dataView.getUint16(0, true)).toEqual(result);
+    expect(cpu.data[SREG]).toEqual(expectedSreg);
+  });
+
   it('should execute `ICALL` instruction', () => {
     loadProgram('ICALL');
     cpu.data[SPH] = 0;

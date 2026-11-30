@@ -177,7 +177,9 @@ export function avrInstruction(cpu: CPU) {
     const arg2 = cpu.data[(opcode & 0xf) | ((opcode & 0x200) >> 5)];
     let sreg = cpu.data[95];
     const r = arg1 - arg2 - (sreg & 1);
-    sreg = (sreg & 0xc0) | (!r && (sreg >> 1) & 1 ? 2 : 0) | (arg2 + (sreg & 1) > arg1 ? 1 : 0);
+    // 0x00 - 0xff - 1의 JS 결과는 -256이다. 하위 8비트로 0을 판정한다.
+    sreg =
+      (sreg & 0xc0) | (!(r & 0xff) && (sreg >> 1) & 1 ? 2 : 0) | (arg2 + (sreg & 1) > arg1 ? 1 : 0);
     sreg |= 128 & r ? 4 : 0;
     sreg |= (arg1 ^ arg2) & (arg1 ^ r) & 128 ? 8 : 0;
     sreg |= ((sreg >> 2) & 1) ^ ((sreg >> 3) & 1) ? 0x10 : 0;
@@ -278,7 +280,7 @@ export function avrInstruction(cpu: CPU) {
     const v2 = cpu.data[(opcode & 7) + 16];
     const R = (v1 * v2) << 1;
     cpu.dataView.setInt16(0, R, true);
-    cpu.data[95] = (cpu.data[95] & 0xfc) | (0xffff & R ? 2 : 0) | ((v1 * v2) & 0x8000 ? 1 : 0);
+    cpu.data[95] = (cpu.data[95] & 0xfc) | (0xffff & R ? 0 : 2) | ((v1 * v2) & 0x8000 ? 1 : 0);
     cpu.cycles++;
   } else if (opcode === 0x9509) {
     /* ICALL, 1001 0101 0000 1001 */
@@ -463,7 +465,7 @@ export function avrInstruction(cpu: CPU) {
     /* NEG, 1001 010d dddd 0001 */
     const d = (opcode & 0x1f0) >> 4;
     const value = cpu.data[d];
-    const R = 0 - value;
+    const R = (0 - value) & 255;
     cpu.data[d] = R;
     let sreg = cpu.data[95] & 0xc0;
     sreg |= R ? 0 : 2;
@@ -550,7 +552,9 @@ export function avrInstruction(cpu: CPU) {
     let sreg = cpu.data[95];
     const R = val1 - val2 - (sreg & 1);
     cpu.data[(opcode & 0x1f0) >> 4] = R;
-    sreg = (sreg & 0xc0) | (!R && (sreg >> 1) & 1 ? 2 : 0) | (val2 + (sreg & 1) > val1 ? 1 : 0);
+    // 0x00 - 0xff - 1의 JS 결과는 -256이다. 하위 8비트로 0을 판정한다.
+    sreg =
+      (sreg & 0xc0) | (!(R & 0xff) && (sreg >> 1) & 1 ? 2 : 0) | (val2 + (sreg & 1) > val1 ? 1 : 0);
     sreg |= 128 & R ? 4 : 0;
     sreg |= (val1 ^ val2) & (val1 ^ R) & 128 ? 8 : 0;
     sreg |= ((sreg >> 2) & 1) ^ ((sreg >> 3) & 1) ? 0x10 : 0;
@@ -563,7 +567,9 @@ export function avrInstruction(cpu: CPU) {
     let sreg = cpu.data[95];
     const R = val1 - val2 - (sreg & 1);
     cpu.data[((opcode & 0xf0) >> 4) + 16] = R;
-    sreg = (sreg & 0xc0) | (!R && (sreg >> 1) & 1 ? 2 : 0) | (val2 + (sreg & 1) > val1 ? 1 : 0);
+    // 0x00 - 0xff - 1의 JS 결과는 -256이다. 하위 8비트로 0을 판정한다.
+    sreg =
+      (sreg & 0xc0) | (!(R & 0xff) && (sreg >> 1) & 1 ? 2 : 0) | (val2 + (sreg & 1) > val1 ? 1 : 0);
     sreg |= 128 & R ? 4 : 0;
     sreg |= (val1 ^ val2) & (val1 ^ R) & 128 ? 8 : 0;
     sreg |= ((sreg >> 2) & 1) ^ ((sreg >> 3) & 1) ? 0x10 : 0;
