@@ -1,7 +1,7 @@
 // check-package.mjs가 tarball을 설치한 디렉터리에 복사해 타입 검사한다. 실행하지 않는다.
 // 패키지 사용자가 deep import 없이 공개 진입점의 타입만으로 주변장치를 연결할 수 있어야 한다.
 
-import { AVRIOPort, AVRSPI, AVRUSART, CPU, usart0Config } from 'avr8js';
+import { AVRIOPort, AVRSPI, AVRUSART, CPU, timer0Config, usart0Config } from 'avr8js';
 import type {
   AVRClockEventCallback,
   AVRInterruptConfig,
@@ -9,6 +9,7 @@ import type {
   CPUMemoryReadHooks,
   ExternalClockListener,
   SPIByteTransferCallback,
+  TimerDividers,
   USARTConfig,
   USARTConfigurationChangeCallback,
   USARTLineTransmitCallback,
@@ -48,4 +49,7 @@ export function connectPeripherals(cpu: CPU, spi: AVRSPI, port: AVRIOPort) {
 
   const clockListener: ExternalClockListener = (pinValue) => !pinValue;
   port.externalClockListeners[0] = clockListener;
+
+  const dividers: TimerDividers = { ...timer0Config.dividers, 5: 128 };
+  return { ...timer0Config, dividers };
 }

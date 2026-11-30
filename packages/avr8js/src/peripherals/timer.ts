@@ -33,14 +33,33 @@ enum ExternalClockMode {
 type u8 = number;
 type u16 = number;
 
-interface TimerDividers {
+/**
+ * 클럭 선택(CS) 비트 값별 prescaler 분주비.
+ * 0이면 CPU 클럭으로 카운트하지 않는다. 타이머 정지와 외부 클럭 선택이 여기에 해당한다.
+ */
+export interface TimerDividers {
+  /** CS 값 0의 분주비 */
   0: number;
+
+  /** CS 값 1의 분주비 */
   1: number;
+
+  /** CS 값 2의 분주비 */
   2: number;
+
+  /** CS 값 3의 분주비 */
   3: number;
+
+  /** CS 값 4의 분주비 */
   4: number;
+
+  /** CS 값 5의 분주비 */
   5: number;
+
+  /** CS 값 6의 분주비 */
   6: number;
+
+  /** CS 값 7의 분주비 */
   7: number;
 }
 
