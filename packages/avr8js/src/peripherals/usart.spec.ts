@@ -20,6 +20,7 @@ const UBRR0H = 0xc5;
 const UDR0 = 0xc6;
 
 // Register bit names
+const MPCM0 = 1;
 const U2X0 = 2;
 const TXEN = 8;
 const RXEN = 16;
@@ -341,6 +342,50 @@ describe('USART', () => {
       const cpu = receiveByte(RXEN | RXCIE);
       cpu.writeData(UCSR0B, RXCIE);
       expect(cpu.data[UCSR0A] & RXC).toEqual(0);
+      cpu.data[SREG] = 0x80; // SREG: I-------
+      cpu.tick();
+      expect(cpu.pc).toEqual(0);
+    });
+  });
+
+  // 데이터시트 UCSRnA 레지스터 표: MPCM·U2X는 R/W다. TXC는 1을 써서 지운다. 나머지는 읽기 전용이다.
+  describe('UCSRA 쓰기', () => {
+    function receiveAndTransmit(ucsrb: number) {
+      const cpu = new CPU(new Uint16Array(1024));
+      const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      cpu.writeData(UCSR0B, ucsrb);
+      cpu.writeData(UDR0, 0x61);
+      cpu.cycles = 1e6;
+      cpu.tick(); // 송신 완료: TXC·UDRE 설정
+      usart.writeByte(0x42, true); // RXC 설정
+      return cpu;
+    }
+
+    it('MPCM·U2X만 저장하고 읽기 전용 비트는 보존한다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      cpu.writeData(UCSR0A, U2X0);
+      expect(cpu.data[UCSR0A]).toEqual(UDRE | U2X0);
+      cpu.writeData(UCSR0A, 0xff); // RXC·FE·DOR·UPE에 1을 써도 서지 않는다
+      expect(cpu.data[UCSR0A]).toEqual(UDRE | U2X0 | MPCM0);
+      cpu.writeData(UCSR0A, 0);
+      expect(cpu.data[UCSR0A]).toEqual(UDRE);
+    });
+
+    it('TXC에 0을 쓰면 플래그와 대기 중인 인터럽트를 보존한다', () => {
+      const cpu = receiveAndTransmit(RXEN | TXEN | TXCIE);
+      cpu.writeData(UCSR0A, 0);
+      expect(cpu.data[UCSR0A]).toEqual(RXC | TXC | UDRE);
+      cpu.data[SREG] = 0x80; // SREG: I-------
+      cpu.tick();
+      expect(cpu.pc).toEqual(PC_INT_TXC);
+    });
+
+    it('TXC에 1을 쓰면 TXC만 지우고 해당 인터럽트를 취소한다', () => {
+      const cpu = receiveAndTransmit(RXEN | TXEN | TXCIE);
+      cpu.writeData(UCSR0A, TXC);
+      expect(cpu.data[UCSR0A]).toEqual(RXC | UDRE);
+      expect(cpu.readData(UDR0)).toEqual(0x42);
       cpu.data[SREG] = 0x80; // SREG: I-------
       cpu.tick();
       expect(cpu.pc).toEqual(0);
