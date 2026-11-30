@@ -339,6 +339,16 @@ describe('USART', () => {
       expect(cpu.pc).toEqual(PC_INT_RXC);
     });
 
+    // 데이터시트 20.7.7: 수신기를 끄면 수신 버퍼를 비우고 읽지 않은 데이터는 버린다.
+    it('수신기를 껐다 켜면 읽지 않은 수신 바이트가 남지 않는다', () => {
+      const cpu = receiveByte(RXEN);
+
+      cpu.writeData(UCSR0B, 0);
+      cpu.writeData(UCSR0B, RXEN);
+
+      expect(cpu.readData(UDR0)).toEqual(0);
+    });
+
     it('수신기를 끄면 RXC와 대기 중인 RX 인터럽트를 지운다', () => {
       const cpu = receiveByte(RXEN | RXCIE);
       cpu.writeData(UCSR0B, RXCIE);

@@ -134,8 +134,9 @@ export class AVRUSART {
       cpu.updateInterruptEnable(this.RXC, value);
       cpu.updateInterruptEnable(this.UDRE, value);
       cpu.updateInterruptEnable(this.TXC, value);
-      // RXC는 UDR을 읽거나 수신기를 끌 때 지워진다.
+      // RXC는 UDR을 읽거나 수신기를 끌 때 지워진다. 수신기를 끄면 수신 버퍼도 비운다.
       if (!(value & UCSRB_RXEN) && oldValue & UCSRB_RXEN) {
+        this.rxByte = 0;
         cpu.clearInterrupt(this.RXC);
       }
       // setInterruptFlag는 data[UCSRB]의 UDRIE를 읽으므로 새 값을 먼저 저장한다.
