@@ -571,4 +571,29 @@ describe('TWI', () => {
       expect(cpu.data[TWCR]).toEqual(TWEN);
     });
   });
+
+  // 데이터시트 22.9.3 TWSR: TWS7:3은 읽기 전용 상태 비트이고 TWPS1:0만 쓸 수 있다.
+  describe('TWSR 쓰기', () => {
+    it('TWSR 쓰기는 TWPS1:0만 바꾸고 상태 비트를 유지한다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+
+      cpu.writeData(TWSR, 0xff);
+      expect(cpu.data[TWSR]).toEqual(0xf8 | 0x03);
+      cpu.writeData(TWSR, 0);
+      expect(cpu.data[TWSR]).toEqual(0xf8);
+    });
+
+    it('TWSR에 0을 쓴 뒤의 첫 START는 상태 0x08을 보고한다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+      cpu.writeData(TWSR, 0); // 프리스케일러 1로 초기화하는 흔한 코드
+
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN);
+      cpu.cycles++;
+      cpu.tick();
+
+      expect(cpu.data[TWSR] & 0xf8).toEqual(0x08);
+    });
+  });
 });

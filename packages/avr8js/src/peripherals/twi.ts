@@ -116,6 +116,12 @@ export class AVRTWI {
     private freqHz: number,
   ) {
     this.setStatus(STATUS_TWI_IDLE);
+    this.cpu.writeHooks[config.TWSR] = (value) => {
+      // TWS7:3은 읽기 전용 상태 비트다. TWPS1:0만 쓸 수 있다.
+      const { TWSR } = config;
+      this.cpu.data[TWSR] = (this.cpu.data[TWSR] & ~TWSR_TWPS_MASK) | (value & TWSR_TWPS_MASK);
+      return true;
+    };
     this.cpu.writeHooks[config.TWCR] = (value, oldValue) => {
       // TWINT는 이전 값을 유지하고 1을 쓸 때만 지운다.
       this.cpu.data[config.TWCR] = (value & ~TWCR_TWINT) | (oldValue & TWCR_TWINT);
