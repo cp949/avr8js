@@ -98,7 +98,11 @@ export class AVRIOPort {
   private readonly pinEdgeListeners: (readonly { listener: PinEdgeListener }[] | undefined)[] = [];
   // 에지 리스너가 있는 핀. PIN이 바뀔 때마다 배열을 조회하지 않도록 비트로 거른다.
   private listenedPins: u8 = 0;
+  // INTn의 에지 요청과 low 레벨 요청. 둘은 벡터가 같아 대기 목록의 한 자리를 쓴다.
   private readonly externalInts: (AVRInterruptConfig | null)[];
+  private readonly levelInts: (AVRInterruptConfig | null)[];
+  // low 레벨 요청을 넣어 둔 핀
+  private levelRequests: u8 = 0;
   private readonly PCINT: AVRInterruptConfig | null;
   private listeners: GPIOListener[] = [];
   private pinValue: u8 = 0;
@@ -124,6 +128,13 @@ export class AVRIOPort {
    * @internal
    */
   openCollector: u8 = 0;
+
+  /**
+   * 내부 풀업이 꺼진 핀의 비트 마스크. USI의 2선 모드가 정한다.
+   *
+   * @internal
+   */
+  pullUpDisabled: u8 = 0;
 
   constructor(
     private cpu: CPU,
@@ -169,6 +180,9 @@ export class AVRIOPort {
             enableMask: 1 << externalConfig.index,
           }
         : null,
+    );
+    this.levelInts = this.externalInts.map((external) =>
+      external ? { ...external, constant: true } : null,
     );
     const EICR = new Set(externalInterrupts.map((item) => item?.EICR));
     for (const EICRx of EICR) {
@@ -223,7 +237,6 @@ export class AVRIOPort {
       const external = this.externalInts[pin];
       if (external && externalConfig) {
         const { EICR, EIMSK, EIFR, iscOffset } = externalConfig;
-        external.constant = false;
         cpu.clearInterrupt(external);
         clearRegisters(cpu, EIMSK, EIFR);
         if (EICR) {
@@ -236,6 +249,7 @@ export class AVRIOPort {
       cpu.clearInterrupt(this.PCINT);
       clearRegisters(cpu, pinChange.PCICR, pinChange.PCIFR, pinChange.PCMSK);
     }
+    this.levelRequests = 0;
     clearRegisters(cpu, DDR, PORT);
     this.writeGpio(0, 0);
     this.updatePinRegister(0);
@@ -289,7 +303,8 @@ export class AVRIOPort {
     const ddr = this.cpu.data[this.portConfig.DDR];
     const port = this.cpu.data[this.portConfig.PORT];
     const bitMask = 1 << index;
-    const openState = port & bitMask ? PinState.InputPullUp : PinState.Input;
+    const pullUp = port & ~this.pullUpDisabled & bitMask;
+    const openState = pullUp ? PinState.InputPullUp : PinState.Input;
     const highValue = this.openCollector & bitMask ? openState : PinState.High;
     if (ddr & bitMask) {
       return this.lastValue & bitMask ? highValue : PinState.Low;
@@ -430,31 +445,19 @@ export class AVRIOPort {
     const externalConfig = externalInterrupts[pin];
     const external = externalInts[pin];
     if (external && externalConfig) {
-      const { EIMSK, index, EICR, iscOffset } = externalConfig;
-      if (cpu.data[EIMSK] & (1 << index)) {
-        const configuration = (cpu.data[EICR] >> iscOffset) & 0x3;
-        let generateInterrupt = false;
-        external.constant = false;
-        switch (configuration) {
-          case InterruptMode.LowLevel:
-            generateInterrupt = !risingEdge;
-            external.constant = true;
-            break;
-          case InterruptMode.Change:
-            generateInterrupt = true;
-            break;
-          case InterruptMode.FallingEdge:
-            generateInterrupt = !risingEdge;
-            break;
-          case InterruptMode.RisingEdge:
-            generateInterrupt = risingEdge;
-            break;
+      const { EICR, EIMSK, index, iscOffset } = externalConfig;
+      const configuration = (cpu.data[EICR] >> iscOffset) & 0x3;
+      if (configuration === InterruptMode.LowLevel) {
+        // EIMSK가 0이면 할 일이 없다. 마스크를 끈 쓰기가 요청을 이미 거두었다.
+        if (cpu.data[EIMSK] & (1 << index)) {
+          this.syncLevelInterrupt(pin);
         }
-        if (generateInterrupt) {
-          cpu.setInterruptFlag(external);
-        } else if (external.constant) {
-          cpu.clearInterrupt(external, true);
-        }
+      } else if (
+        configuration === InterruptMode.Change ||
+        risingEdge === (configuration === InterruptMode.RisingEdge)
+      ) {
+        // 에지의 INTF는 EIMSK와 상관없이 선다(7.7, 13.2.3). 인터럽트 요청은 EIMSK가 켜져 있을 때만 생긴다.
+        cpu.setInterruptFlag(external);
       }
     }
 
@@ -485,10 +488,12 @@ export class AVRIOPort {
       sharedInterruptRegisters.set(cpu, attached.add(register));
     }
 
-    cpu.addWriteHook(register, ownedMask, (value: u8) => {
+    cpu.addWriteHook(register, ownedMask, (value: u8, _oldValue, _addr, mask) => {
       if (registerType !== 'flag') {
         cpu.data[register] = value;
       }
+      // SBI·CBI는 지정한 비트만 바꾼다(8.5). 다른 비트에 다시 쓰인 1은 플래그를 지우지 않는다.
+      const clearFlags = value & mask;
       for (const gpio of cpu.gpioPorts) {
         // PCICR·EIMSK, PCIFR·EIFR가 한 레지스터인 장치(ATtiny85 GIMSK, GIFR)가 있어 한 훅이 둘 다 처리한다.
         // 쓴 값은 이 레지스터에 활성화 비트나 플래그를 둔 인터럽트에만 적용한다.
@@ -496,19 +501,14 @@ export class AVRIOPort {
           cpu.updateInterruptEnable(gpio.PCINT, value);
         }
         if (registerType === 'flag' && gpio.PCINT?.flagRegister === register) {
-          cpu.clearInterruptByFlag(gpio.PCINT, value);
+          cpu.clearInterruptByFlag(gpio.PCINT, clearFlags);
         }
         for (const external of gpio.externalInts) {
           if (external && registerType === 'mask' && external.enableRegister === register) {
             cpu.updateInterruptEnable(external, value);
           }
-          if (
-            external &&
-            !external.constant &&
-            registerType === 'flag' &&
-            external.flagRegister === register
-          ) {
-            cpu.clearInterruptByFlag(external, value);
+          if (external && registerType === 'flag' && external.flagRegister === register) {
+            cpu.clearInterruptByFlag(external, clearFlags);
           }
         }
 
@@ -522,29 +522,37 @@ export class AVRIOPort {
   }
 
   private checkExternalInterrupts() {
-    const { cpu } = this;
-    const { externalInterrupts } = this.portConfig;
     for (let pin = 0; pin < 8; pin++) {
-      const external = externalInterrupts[pin];
-      if (!external) {
-        continue;
+      this.syncLevelInterrupt(pin);
+    }
+  }
+
+  // 감지 모드, 마스크, 핀 값에 맞춰 low 레벨 요청을 넣거나 거둔다.
+  private syncLevelInterrupt(pin: u8) {
+    const externalConfig = this.portConfig.externalInterrupts[pin];
+    const external = this.externalInts[pin];
+    const level = this.levelInts[pin];
+    if (!externalConfig || !external || !level) {
+      return;
+    }
+    const { cpu } = this;
+    const { EICR, EIFR, EIMSK, index, iscOffset } = externalConfig;
+    const pinMask = 1 << pin;
+    if (((cpu.data[EICR] >> iscOffset) & 0x3) === InterruptMode.LowLevel) {
+      // level 인터럽트의 INTF는 항상 0이다(13.2.3). 에지 모드에서 남은 플래그와 요청을 거둔다.
+      if (cpu.data[EIFR] & (1 << index)) {
+        cpu.clearInterrupt(external);
       }
-      const pinValue = !!(this.lastPin & (1 << pin));
-      const { EIFR, EIMSK, index, EICR, iscOffset, interrupt } = external;
-      if (!(cpu.data[EIMSK] & (1 << index)) || pinValue) {
-        continue;
+      if (cpu.data[EIMSK] & (1 << index) && !(this.lastPin & pinMask)) {
+        cpu.queueInterrupt(level);
+        this.levelRequests |= pinMask;
+        return;
       }
-      const configuration = (cpu.data[EICR] >> iscOffset) & 0x3;
-      if (configuration === InterruptMode.LowLevel) {
-        cpu.queueInterrupt({
-          address: interrupt,
-          flagRegister: EIFR,
-          flagMask: 1 << index,
-          enableRegister: EIMSK,
-          enableMask: 1 << index,
-          constant: true,
-        });
-      }
+    }
+    // 이 핀이 넣은 요청만 거둔다. 같은 벡터의 에지 요청은 건드리지 않는다.
+    if (this.levelRequests & pinMask) {
+      this.levelRequests &= ~pinMask;
+      cpu.clearInterrupt(level, false);
     }
   }
 

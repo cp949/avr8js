@@ -76,7 +76,7 @@ while (cpu.cycles < 1_600_000) {
 - 칩 설정 묶음의 `memory`는 `options`로 그대로 넘길 수 있다.
 - `options`가 객체가 아니면 `TypeError`를 던진다.
 - `dataBytes`를 생략하면 스택 포인터 초기값이 `0x20FF`다. ATmega328P의 RAMEND(`0x8FF`)와 맞추려면 `atmega328p.memory`를 넘긴다.
-- `fuses`와 `boot`는 `cpu.fuses`, `cpu.boot`에 보관만 한다. 리셋 벡터와 주변장치 동작에 반영하지 않는다.
+- `fuses`와 `boot`는 `cpu.fuses`, `cpu.boot`에 보관한다. 퓨즈 가운데 CKDIV8과 WDTON만 동작에 반영한다([퓨즈](#퓨즈)). 리셋 벡터는 `boot`와 상관없이 0이다.
 
 ## 실행 루프
 
@@ -136,9 +136,47 @@ console.log(cpu.readData(atmega328p.cpu.reset.MCUSR)); // PORF | EXTRF = 3
 - `cpu.cycles`, 레지스터 파일, SRAM, 리스너와 콜백, `setPin`으로 구동한 값, EEPROM 내용은 그대로다.
 - 직접 만든 외부 장치 모델은 `cpu.addResetListener`로 초기화한다.
 - WDRF가 1인 동안에는 WDE를 내릴 수 없고 워치독이 계속 동작한다. 펌웨어는 MCUSR의 WDRF를 지운 뒤 워치독을 끈다.
-- 퓨즈(CKDIV8, WDTON), 전압에 따른 Brown-out 감지, 리셋 지연은 에뮬레이션하지 않는다.
+- 전압에 따른 Brown-out 감지와 리셋 지연은 에뮬레이션하지 않는다.
 
 순서와 주변장치별 결과는 [리셋](https://github.com/cp949/avr8js/blob/main/docs/design/03-reset.md)에 있다.
+
+## 퓨즈
+
+퓨즈 비트가 0이면 프로그램된 상태다. 기본값은 모든 바이트가 `0xFF`다. 실제 칩은 CKDIV8을 프로그램한 상태로 출하된다.
+
+| 퓨즈   | `atmega328p`에서 위치 | 프로그램하면                                                       | 필요한 주변장치 |
+| ------ | --------------------- | ------------------------------------------------------------------ | --------------- |
+| CKDIV8 | `low` bit 7           | CLKPR이 생성 직후와 리셋 뒤에 `0x03`(분주 8)이다.                  | `AVRClock`      |
+| WDTON  | `high` bit 4          | 워치독이 System Reset 모드로 계속 동작한다. WDE와 WDIE는 고정이다. | `AVRWatchdog`   |
+
+```js
+import { AVRClock, AVRWatchdog, CPU, atmega328p } from '@cp949/avr8js';
+
+const { memory, clock: clockConfig, watchdog } = atmega328p;
+const cpu = new CPU(new Uint16Array(memory.flashBytes / 2), {
+  ...memory,
+  fuses: { low: 0x7f, high: 0xef },
+});
+const clock = new AVRClock(cpu, 16e6, clockConfig);
+new AVRWatchdog(cpu, watchdog, clock);
+
+console.log(clock.frequency); // 2000000
+console.log(cpu.readData(watchdog.WDTCSR)); // WDE = 8
+```
+
+CKDIV8은 `AVRClock`의 주파수와 워치독 만료에만 반영된다. `AVRUSART`, `AVRTWI`처럼 생성자에 주파수를 받는 주변장치에는 필요한 주파수를 직접 넘긴다.
+
+## 직렬 통신
+
+- `AVRUSART`는 송신 버퍼와 시프트 레지스터를 따로 둔다. UDRE가 0일 때 UDR에 쓴 값은 버린다.
+- `onByteTransmit`와 `onLineTransmit`는 값이 시프트 레지스터로 옮겨질 때 호출된다.
+  - 시프트 레지스터가 비어 있으면 UDR에 쓰는 즉시 호출된다.
+  - 앞 프레임을 보내는 중이면 그 프레임이 끝날 때 `cpu.tick()` 안에서 호출된다.
+  - TXEN이 0이면 켤 때까지 호출되지 않는다.
+- `AVRTWI`는 펌웨어가 TWEN을 끄면 진행 중인 동작을 끊는다. 늦게 호출한 `complete*`는 무시한다.
+- `AVRUSI`의 USISIF와 USIOIF는 펌웨어가 1을 써야 지워진다.
+
+상태 전이는 [외부 인터럽트와 직렬 통신의 내부 상태](https://github.com/cp949/avr8js/blob/main/docs/design/06-serial-and-external-interrupt.md)에 있다.
 
 ## 핀 입력
 

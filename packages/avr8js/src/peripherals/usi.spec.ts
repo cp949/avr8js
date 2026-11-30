@@ -8,6 +8,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { CPU } from '../cpu/cpu';
+import { avrInstruction } from '../cpu/instruction';
+import { asmProgram } from '../utils/test-utils';
 import { AVRIOPort, PinState } from './gpio';
 import { AVRUSI } from './usi';
 
@@ -30,16 +32,19 @@ const USICS1 = 1 << 3;
 const USIWM0 = 1 << 4;
 const USIWM1 = 1 << 5;
 const USIOIE = 1 << 6;
+const USISIE = 1 << 7;
 
 // USISR 비트
 const USIDC = 1 << 4;
 const USIOIF = 1 << 6;
+const USISIF = 1 << 7;
 const USICNT_MASK = 0x0f;
 
 const DATA_PIN = 0;
 const CLOCK_PIN = 2;
 const DATA_BIT = 1 << DATA_PIN;
 const CLOCK_BIT = 1 << CLOCK_PIN;
+const USI_START_VECTOR = 0x0d;
 const USI_OVF_VECTOR = 0x0e;
 
 function createUSI() {
@@ -145,6 +150,139 @@ describe('USI', () => {
       expect(cpu.data[USIBR]).toEqual(0xff);
       cpu.tick();
       expect(cpu.pc).toEqual(USI_OVF_VECTOR);
+    });
+  });
+
+  // 데이터시트 15.5.3 Bit 7·6: 두 플래그는 그 비트에 1을 써야만 지워진다.
+  describe('USISIF·USIOIF와 인터럽트', () => {
+    function raiseStart(cpu: CPU) {
+      cpu.writeData(DDRB, DATA_BIT | CLOCK_BIT);
+      cpu.writeData(USIDR, 0x80);
+      cpu.writeData(PORTB, DATA_BIT | CLOCK_BIT);
+      cpu.writeData(USICR, USIWM1 | USISIE);
+      cpu.writeData(PORTB, CLOCK_BIT); // SCL이 high인 동안 SDA를 내린다.
+    }
+
+    function raiseOverflow(cpu: CPU) {
+      cpu.writeData(USISR, 0x0f); // 다음 스트로브에서 넘친다.
+      cpu.writeData(USICR, USIWM0 | USICLK | USIOIE);
+    }
+
+    it.each([
+      { flagName: 'USISIF', flag: USISIF, vector: USI_START_VECTOR, raise: raiseStart },
+      { flagName: 'USIOIF', flag: USIOIF, vector: USI_OVF_VECTOR, raise: raiseOverflow },
+    ])(
+      '$flagName 플래그는 벡터를 실행해도 남아 1을 쓸 때까지 다시 진입한다',
+      ({ flag, vector, raise }) => {
+        const { cpu } = createUSI();
+        const acceptInterrupt = () => {
+          cpu.pc = 0;
+          cpu.data[SREG] = 0x80;
+          cpu.tick();
+          return cpu.pc;
+        };
+        raise(cpu);
+
+        expect(acceptInterrupt()).toEqual(vector);
+        expect(cpu.data[USISR] & flag).toEqual(flag);
+        expect(acceptInterrupt()).toEqual(vector);
+
+        cpu.writeData(USISR, flag);
+        expect(cpu.data[USISR] & flag).toEqual(0);
+        expect(acceptInterrupt()).toEqual(0);
+      },
+    );
+  });
+
+  // 데이터시트 5.4: SBI·CBI는 지정한 비트만 바꾸므로 1을 써서 지우는 플래그 레지스터에도 쓸 수 있다.
+  describe('USISR의 SBI·CBI', () => {
+    function run(instruction: string) {
+      const { program } = asmProgram(instruction);
+      const cpu = new CPU(program);
+      const port = new AVRIOPort(cpu, {
+        PIN: PINB,
+        DDR: DDRB,
+        PORT: PORTB,
+        externalInterrupts: [],
+      });
+      new AVRUSI(cpu, port, PINB, DATA_PIN, CLOCK_PIN);
+      // 2선 START로 USISIF를, 카운터 overflow로 USIOIF를 세운다.
+      cpu.writeData(DDRB, DATA_BIT | CLOCK_BIT);
+      cpu.writeData(USIDR, 0x80);
+      cpu.writeData(PORTB, DATA_BIT | CLOCK_BIT);
+      cpu.writeData(USICR, USIWM1 | USISIE | USIOIE);
+      cpu.writeData(PORTB, CLOCK_BIT);
+      cpu.writeData(USICR, USIWM0 | USISIE | USIOIE);
+      cpu.writeData(USISR, 0x0f);
+      cpu.writeData(USICR, USIWM0 | USICLK | USISIE | USIOIE);
+      expect(cpu.data[USISR] & (USISIF | USIOIF)).toEqual(USISIF | USIOIF);
+      avrInstruction(cpu);
+      return cpu;
+    }
+
+    it('SBI는 지정한 플래그만 지운다', () => {
+      const cpu = run('sbi 0x0e, 6');
+
+      expect(cpu.data[USISR] & (USISIF | USIOIF)).toEqual(USISIF);
+      expect(cpu.nextInterrupt).toEqual(USI_START_VECTOR);
+    });
+
+    it('CBI로 카운터 비트를 지워도 플래그는 남는다', () => {
+      const cpu = run('cbi 0x0e, 0');
+
+      expect(cpu.data[USISR] & (USISIF | USIOIF)).toEqual(USISIF | USIOIF);
+    });
+  });
+
+  // 데이터시트 Table 15-1의 USIWM=10 행: 2선 모드에서는 SDA와 SCL 핀의 풀업이 꺼진다.
+  describe('2선 모드의 풀업', () => {
+    it.each([
+      { usiwm: '10', wm: USIWM1 },
+      { usiwm: '11', wm: USIWM1 | USIWM0 },
+    ])('USIWM=$usiwm 모드의 SDA와 SCL은 풀업을 보고하지 않는다', ({ wm }) => {
+      const { cpu, port } = createUSI();
+      cpu.writeData(PORTB, DATA_BIT | CLOCK_BIT | 0x02);
+
+      cpu.writeData(USICR, wm);
+
+      expect([port.pinState(DATA_PIN), port.pinState(CLOCK_PIN)]).toEqual([
+        PinState.Input,
+        PinState.Input,
+      ]);
+      expect(port.pinState(1)).toEqual(PinState.InputPullUp);
+    });
+
+    it('놓인 상태의 SDA 출력은 풀업이 아니라 입력으로 보고한다', () => {
+      const { cpu, port } = createUSI();
+      cpu.writeData(DDRB, DATA_BIT);
+      cpu.writeData(PORTB, DATA_BIT);
+      cpu.writeData(USIDR, 0x80);
+
+      cpu.writeData(USICR, USIWM1);
+
+      expect(port.pinState(DATA_PIN)).toEqual(PinState.Input);
+    });
+
+    it.each([
+      ['USIWM=00으로 끄면', (cpu: CPU) => cpu.writeData(USICR, 0)],
+      [
+        'CPU를 리셋하면',
+        (cpu: CPU) => {
+          cpu.reset();
+          cpu.writeData(PORTB, DATA_BIT | CLOCK_BIT);
+        },
+      ],
+    ])('%s 풀업을 다시 보고한다', (_name, disable) => {
+      const { cpu, port } = createUSI();
+      cpu.writeData(PORTB, DATA_BIT | CLOCK_BIT);
+      cpu.writeData(USICR, USIWM1);
+
+      disable(cpu);
+
+      expect([port.pinState(DATA_PIN), port.pinState(CLOCK_PIN)]).toEqual([
+        PinState.InputPullUp,
+        PinState.InputPullUp,
+      ]);
     });
   });
 

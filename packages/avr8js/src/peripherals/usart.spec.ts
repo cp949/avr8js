@@ -4,6 +4,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
+import { avrInstruction } from '../cpu/instruction';
+import { asmProgram } from '../utils/test-utils';
 import { AVRUSART } from './usart';
 
 const { usart0: usart0Config } = atmega328p.usarts;
@@ -264,17 +266,24 @@ describe('USART', () => {
   });
 
   describe('onLineTransmit', () => {
+    // 데이터시트 20.11.1: UDRE가 0일 때의 쓰기는 무시한다. 한 프레임(160사이클)을 보낸 뒤 다음 값을 쓴다.
+    function send(cpu: CPU, value: number) {
+      cpu.writeData(UDR0, value);
+      cpu.cycles += 160;
+      cpu.tick();
+    }
+
     it('should call onLineTransmit with the current line buffer after every newline', () => {
       const cpu = new CPU(new Uint16Array(1024));
       const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
       usart.onLineTransmit = vi.fn();
       cpu.writeData(UCSR0B, TXEN);
-      cpu.writeData(UDR0, 0x48); // 'H'
-      cpu.writeData(UDR0, 0x65); // 'e'
-      cpu.writeData(UDR0, 0x6c); // 'l'
-      cpu.writeData(UDR0, 0x6c); // 'l'
-      cpu.writeData(UDR0, 0x6f); // 'o'
-      cpu.writeData(UDR0, 0xa); // '\n'
+      send(cpu, 0x48); // 'H'
+      send(cpu, 0x65); // 'e'
+      send(cpu, 0x6c); // 'l'
+      send(cpu, 0x6c); // 'l'
+      send(cpu, 0x6f); // 'o'
+      send(cpu, 0xa); // '\n'
       expect(usart.onLineTransmit).toHaveBeenCalledWith('Hello');
     });
 
@@ -283,8 +292,8 @@ describe('USART', () => {
       const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
       usart.onLineTransmit = vi.fn();
       cpu.writeData(UCSR0B, TXEN);
-      cpu.writeData(UDR0, 0x48); // 'H'
-      cpu.writeData(UDR0, 0x69); // 'i'
+      send(cpu, 0x48); // 'H'
+      send(cpu, 0x69); // 'i'
       expect(usart.onLineTransmit).not.toHaveBeenCalled();
     });
 
@@ -293,15 +302,15 @@ describe('USART', () => {
       const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
       usart.onLineTransmit = vi.fn();
       cpu.writeData(UCSR0B, TXEN);
-      cpu.writeData(UDR0, 0x48); // 'H'
-      cpu.writeData(UDR0, 0x69); // 'i'
-      cpu.writeData(UDR0, 0xa); // '\n'
-      cpu.writeData(UDR0, 0x74); // 't'
-      cpu.writeData(UDR0, 0x68); // 'h'
-      cpu.writeData(UDR0, 0x65); // 'e'
-      cpu.writeData(UDR0, 0x72); // 'r'
-      cpu.writeData(UDR0, 0x65); // 'e'
-      cpu.writeData(UDR0, 0xa); // '\n'
+      send(cpu, 0x48); // 'H'
+      send(cpu, 0x69); // 'i'
+      send(cpu, 0xa); // '\n'
+      send(cpu, 0x74); // 't'
+      send(cpu, 0x68); // 'h'
+      send(cpu, 0x65); // 'e'
+      send(cpu, 0x72); // 'r'
+      send(cpu, 0x65); // 'e'
+      send(cpu, 0xa); // '\n'
       expect(usart.onLineTransmit).toHaveBeenCalledWith('there');
     });
   });
@@ -478,11 +487,12 @@ describe('USART', () => {
       expect(cpu.pc).toEqual(PC_INT_UDRE);
     });
 
-    it('UDR에 쓰면 송신이 끝날 때까지 인터럽트를 요청하지 않는다', () => {
+    it('송신 버퍼가 차 있는 동안에는 인터럽트를 요청하지 않는다', () => {
       const { cpu, acceptInterrupt } = createUSART();
       cpu.writeData(UCSR0B, UDRIE | TXEN);
 
-      cpu.writeData(UDR0, 0x61);
+      cpu.writeData(UDR0, 0x61); // 시프트 레지스터로 바로 옮겨진다(20.6.1).
+      cpu.writeData(UDR0, 0x62); // 앞 프레임이 끝날 때까지 버퍼에 남는다.
 
       expect(cpu.data[UCSR0A] & UDRE).toEqual(0);
       acceptInterrupt();
@@ -511,6 +521,224 @@ describe('USART', () => {
       acceptInterrupt();
 
       expect(cpu.pc).toEqual(0);
+    });
+  });
+
+  // 데이터시트 20.6, 20.11.1: 송신 버퍼와 시프트 레지스터가 따로 있다. UDRE는 버퍼가 비었는지를 나타낸다.
+  describe('송신 버퍼', () => {
+    // UBRR=0, 8N1의 한 프레임 사이클
+    const FRAME_CYCLES = 160;
+
+    function createTransmitter(ucsrb = TXEN) {
+      const cpu = new CPU(new Uint16Array(1024));
+      const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      const sent: number[] = [];
+      usart.onByteTransmit = (value) => sent.push(value);
+      cpu.writeData(UCSR0B, ucsrb);
+      const advance = (cycles = FRAME_CYCLES) => {
+        cpu.cycles += cycles;
+        cpu.tick();
+      };
+      const flags = () => cpu.data[UCSR0A] & (TXC | UDRE);
+      return { cpu, usart, sent, advance, flags };
+    }
+
+    // 20.6.1: 시프트 레지스터가 쉬고 있으면 버퍼의 값을 바로 옮긴다.
+    it('시프트 레지스터가 비어 있으면 쓴 값을 바로 옮겨 UDRE가 다시 선다', () => {
+      const { cpu, sent, flags } = createTransmitter();
+
+      cpu.writeData(UDR0, 0x41);
+
+      expect(sent).toEqual([0x41]);
+      expect(flags()).toEqual(UDRE);
+    });
+
+    it('두 번째 값은 첫 프레임이 끝날 때 옮기고 TXC는 마지막 프레임 끝에 선다', () => {
+      const { cpu, sent, advance, flags } = createTransmitter();
+      cpu.writeData(UDR0, 0x41);
+
+      cpu.writeData(UDR0, 0x42);
+      expect(flags()).toEqual(0);
+
+      advance(FRAME_CYCLES - 1);
+      expect([sent, flags()]).toEqual([[0x41], 0]);
+      advance(1);
+      expect([sent, flags()]).toEqual([[0x41, 0x42], UDRE]);
+      advance();
+      expect(flags()).toEqual(TXC | UDRE);
+    });
+
+    it('UDRE가 0일 때 쓴 값은 버린다', () => {
+      const { cpu, sent, advance, flags } = createTransmitter();
+      cpu.writeData(UDR0, 0x41);
+      cpu.writeData(UDR0, 0x42);
+
+      cpu.writeData(UDR0, 0x43);
+      advance();
+      advance();
+      advance();
+
+      expect(sent).toEqual([0x41, 0x42]);
+      expect(flags()).toEqual(TXC | UDRE);
+    });
+
+    // 20.6.5: TXEN을 꺼도 보내던 프레임과 버퍼의 값은 끝까지 보낸다.
+    it('TXEN을 꺼도 시프트 레지스터와 버퍼의 값은 끝까지 보낸다', () => {
+      const { cpu, sent, advance, flags } = createTransmitter();
+      cpu.writeData(UDR0, 0x41);
+      cpu.writeData(UDR0, 0x42);
+
+      cpu.writeData(UCSR0B, 0);
+      advance();
+      expect(sent).toEqual([0x41, 0x42]);
+      advance();
+      expect(flags()).toEqual(TXC | UDRE);
+    });
+
+    it('송신 중에 TXEN을 껐다 켜도 버퍼가 차 있으면 UDRE는 0이다', () => {
+      const { cpu, sent, flags } = createTransmitter();
+      cpu.writeData(UDR0, 0x41);
+      cpu.writeData(UDR0, 0x42);
+
+      cpu.writeData(UCSR0B, 0);
+      cpu.writeData(UCSR0B, TXEN);
+
+      expect(sent).toEqual([0x41]);
+      expect(flags()).toEqual(0);
+    });
+
+    // 20.11.1은 송신기가 켜져 있을 때만 옮긴다고 적고, 20.6.3은 옮기지 못한 값이 있으면 UDRE가 0이라고 적는다.
+    it('TXEN이 0일 때 쓴 값은 버퍼에 남아 UDRE가 0이고 다음 쓰기는 버린다', () => {
+      const { cpu, sent, advance, flags } = createTransmitter(0);
+
+      cpu.writeData(UDR0, 0x41);
+      cpu.writeData(UDR0, 0x42);
+      advance();
+
+      expect(sent).toEqual([]);
+      expect(flags()).toEqual(0);
+    });
+
+    it('에뮬레이터 정책: TXEN을 켜면 버퍼에 남은 값을 송신한다', () => {
+      const { cpu, sent, advance, flags } = createTransmitter(0);
+      cpu.writeData(UDR0, 0x41);
+
+      cpu.writeData(UCSR0B, TXEN);
+
+      expect([sent, flags()]).toEqual([[0x41], UDRE]);
+      advance();
+      expect(flags()).toEqual(TXC | UDRE);
+    });
+
+    // 데이터시트는 TXC를 인터럽트 실행이나 1 쓰기로 지운다고만 적는다(20.11.2).
+    // 무시되는 쓰기는 UDRE가 0일 때만 생긴다. 그 상태는 받아들인 쓰기로만 생기므로 TXC가 이미 0이다.
+    it.each([
+      ['TXEN이 1', TXEN | TXCIE, UDRE],
+      ['TXEN이 0', TXCIE, 0],
+    ])(
+      '에뮬레이터 정책: 받아들인 UDR 쓰기는 TXC와 대기 중인 인터럽트를 지운다(%s)',
+      (_name, ucsrb, expected) => {
+        const { cpu, advance, flags } = createTransmitter(TXEN | TXCIE);
+        cpu.writeData(UDR0, 0x41);
+        advance();
+        cpu.writeData(UCSR0B, ucsrb);
+        expect(flags()).toEqual(TXC | UDRE);
+
+        cpu.writeData(UDR0, 0x42);
+
+        expect(flags()).toEqual(expected);
+        cpu.data[SREG] = 0x80;
+        cpu.tick();
+        expect(cpu.pc).not.toEqual(PC_INT_TXC);
+      },
+    );
+
+    it('onLineTransmit도 값을 시프트 레지스터로 옮길 때 줄을 센다', () => {
+      const { cpu, usart, advance } = createTransmitter();
+      usart.onLineTransmit = vi.fn();
+      cpu.writeData(UDR0, 0x61);
+
+      cpu.writeData(UDR0, 0x0a);
+      expect(usart.onLineTransmit).not.toHaveBeenCalled();
+      advance();
+
+      expect(usart.onLineTransmit).toHaveBeenCalledExactlyOnceWith('a');
+    });
+
+    it.each([
+      ['cpu.reset()', (cpu: CPU) => cpu.reset()],
+      ['usart.reset()', (_cpu: CPU, usart: AVRUSART) => usart.reset()],
+    ])('%s은 송신 중인 값과 버퍼를 버리고 다시 송신할 수 있게 한다', (_name, reset) => {
+      const { cpu, usart, sent, advance, flags } = createTransmitter();
+      cpu.writeData(UDR0, 0x41);
+      cpu.writeData(UDR0, 0x42);
+
+      reset(cpu, usart);
+
+      expect(flags()).toEqual(UDRE);
+      advance();
+      expect([sent, flags()]).toEqual([[0x41], UDRE]);
+      cpu.writeData(UCSR0B, TXEN);
+      expect(sent).toEqual([0x41]);
+      cpu.writeData(UDR0, 0x51);
+      expect(sent).toEqual([0x41, 0x51]);
+      advance();
+      expect(flags()).toEqual(TXC | UDRE);
+    });
+
+    // 20.11.3 비트 표: RXB8은 읽기 전용이다.
+    it('UCSRB의 RXB8에 쓴 값은 저장하지 않는다', () => {
+      const { cpu } = createTransmitter(0);
+
+      cpu.writeData(UCSR0B, 0xff);
+
+      expect(cpu.data[UCSR0B]).toEqual(0xfd);
+    });
+  });
+
+  // 데이터시트 8.5는 SBI·CBI가 지정한 비트만 바꾼다고 적고, 20.9.1은 SBI·CBI가 TXC를 지울 수 있다고 적는다.
+  // 328P의 UCSRnA는 SBI·CBI가 닿지 않는 주소라서 I/O 주소에 둔 가상 설정으로 확인한다.
+  describe('UCSRA의 SBI·CBI', () => {
+    const IO_UCSRA = 0x2b;
+
+    function run(instruction: string) {
+      const { program } = asmProgram(instruction);
+      const cpu = new CPU(program);
+      new AVRUSART(cpu, { ...usart0Config, UCSRA: IO_UCSRA }, FREQ_16MHZ);
+      cpu.writeData(UCSR0B, TXEN);
+      cpu.writeData(UDR0, 0x61);
+      cpu.writeData(IO_UCSRA, U2X0);
+      cpu.cycles = 1000;
+      cpu.tick(); // 송신 완료: TXC 설정
+      expect(cpu.data[IO_UCSRA]).toEqual(TXC | UDRE | U2X0);
+      avrInstruction(cpu);
+      return cpu.data[IO_UCSRA];
+    }
+
+    it('에뮬레이터 정책: SBI로 MPCM을 세워도 TXC는 남는다', () => {
+      expect(run('sbi 0x0b, 0')).toEqual(TXC | UDRE | U2X0 | MPCM0);
+    });
+
+    it('에뮬레이터 정책: CBI로 U2X를 지워도 TXC는 남는다', () => {
+      expect(run('cbi 0x0b, 1')).toEqual(TXC | UDRE);
+    });
+
+    it('에뮬레이터 정책: SBI로 TXC를 지정하면 TXC를 지운다', () => {
+      expect(run('sbi 0x0b, 6')).toEqual(UDRE | U2X0);
+    });
+  });
+
+  // 데이터시트 20.11.5: UBRRnH의 bit 7:4는 예약 비트이고 UBRR은 12비트다.
+  describe('UBRRH 예약 비트', () => {
+    it('bit 7:4는 저장하지 않아 baudRate에 들어가지 않는다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      cpu.writeData(UBRR0L, 0);
+
+      cpu.writeData(UBRR0H, 0xf0);
+
+      expect(cpu.data[UBRR0H]).toEqual(0);
+      expect(usart.baudRate).toEqual(1e6);
     });
   });
 

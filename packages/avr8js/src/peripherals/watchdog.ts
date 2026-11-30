@@ -10,13 +10,15 @@
  */
 
 import { AVRClock } from '..';
-import { AVRInterruptConfig, CPU, ResetCause } from '../cpu/cpu';
+import { AVRFuseBit, AVRInterruptConfig, CPU, isFuseProgrammed, ResetCause } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 
 export interface WatchdogConfig {
   watchdogInterrupt: u8;
   MCUSR: u16;
   WDTCSR: u16;
+  /** WDTON 퓨즈 비트의 위치. 없으면 퓨즈를 보지 않는다. */
+  WDTON?: AVRFuseBit;
 }
 
 // Register bits:
@@ -44,6 +46,8 @@ export class AVRWatchdog {
   private watchdogTimeout = 0;
   private enabledValue = false;
   private scheduled = false;
+  // WDTON 퓨즈를 프로그램하면 System Reset 모드로 고정된다(Table 11-1).
+  private readonly alwaysOn: boolean;
 
   // Interrupts
   private Watchdog: AVRInterruptConfig = {
@@ -75,6 +79,10 @@ export class AVRWatchdog {
         if (this.cpu.data[config.MCUSR] & MCUSR_WDRF) {
           value |= WDTCSR_WDE;
         }
+        // WDTON은 WDE를 1로, WDIE를 0으로 고정한다.
+        if (this.alwaysOn) {
+          value = (value | WDTCSR_WDE) & ~WDTCSR_WDIE;
+        }
         this.enabledValue = !!(value & WDTCSR_WDE || value & WDTCSR_WDIE);
         this.cpu.data[WDTCSR] = value;
       }
@@ -92,6 +100,18 @@ export class AVRWatchdog {
     });
     // AVRClock을 인자로 받으므로 클록의 리셋 리스너가 먼저 실행된다.
     cpu.addResetListener((cause) => this.reset(cause));
+    this.alwaysOn = isFuseProgrammed(cpu, config.WDTON);
+    if (this.alwaysOn) {
+      this.startSystemResetMode();
+    }
+  }
+
+  // 리셋값 주기(WDP=0000, 16ms)의 System Reset 모드로 동작을 시작한다.
+  private startSystemResetMode() {
+    this.cpu.data[this.config.WDTCSR] = WDTCSR_WDE;
+    this.enabledValue = true;
+    this.resetWatchdog();
+    this.schedule();
   }
 
   private reset(cause: ResetCause) {
@@ -109,13 +129,10 @@ export class AVRWatchdog {
       this.cpu.data[MCUSR] &= ~MCUSR_WDRF;
     }
 
-    // WDE는 WDRF를 따른다. WDRF가 남으면 리셋값 주기로 다시 동작한다.
-    const forced = !!(this.cpu.data[MCUSR] & MCUSR_WDRF);
-    this.cpu.data[WDTCSR] = forced ? WDTCSR_WDE : 0;
-    if (forced) {
-      this.enabledValue = true;
-      this.resetWatchdog();
-      this.schedule();
+    // WDRF가 남거나 WDTON을 프로그램했으면 리셋값 주기로 다시 동작한다.
+    this.cpu.data[WDTCSR] = 0;
+    if (this.alwaysOn || this.cpu.data[MCUSR] & MCUSR_WDRF) {
+      this.startSystemResetMode();
     }
   }
 

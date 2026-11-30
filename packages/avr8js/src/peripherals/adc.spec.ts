@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
+import { avrInstruction } from '../cpu/instruction';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
 import { ADCMuxInputType, AVRADC } from './adc';
 
@@ -158,6 +159,43 @@ describe('ADC', () => {
     const low = cpu.data[R16];
     const high = cpu.data[R17];
     expect((high << 8) | low).toEqual(0); // We should read 0 since the ADC hasn't been enabled
+  });
+
+  // ATtiny85 데이터시트 5.4는 SBI·CBI가 지정한 비트만 바꾼다고 적고, 17.13.2 ADIF는 SBI·CBI가 대기 인터럽트를
+  // 끌 수 있다고 적는다. 328P의 ADCSRA는 SBI·CBI가 닿지 않는 주소라서 ATtiny85 주소(I/O 0x06)에 둔 설정으로 확인한다.
+  describe('ADCSRA의 SBI·CBI', () => {
+    const IO_ADCSRA = 0x26;
+
+    function run(instruction: string) {
+      const { program } = asmProgram(instruction);
+      const cpu = new CPU(program);
+      new AVRADC(cpu, { ...adcConfig, ADCSRA: IO_ADCSRA });
+      cpu.writeData(IO_ADCSRA, ADEN | ADSC);
+      cpu.cycles += 25 * 2;
+      cpu.tick();
+      expect(cpu.data[IO_ADCSRA]).toEqual(ADEN | ADIF);
+      avrInstruction(cpu);
+      return cpu;
+    }
+
+    it('에뮬레이터 정책: SBI로 ADIE를 켜도 ADIF가 남아 인터럽트를 요청한다', () => {
+      const cpu = run('sbi 0x06, 3');
+
+      expect(cpu.data[IO_ADCSRA]).toEqual(ADEN | ADIE | ADIF);
+      expect(cpu.nextInterrupt).toEqual(ADC_VECTOR);
+    });
+
+    it('에뮬레이터 정책: CBI로 ADEN을 꺼도 ADIF는 남는다', () => {
+      const cpu = run('cbi 0x06, 7');
+
+      expect(cpu.data[IO_ADCSRA]).toEqual(ADIF);
+    });
+
+    it('SBI로 ADIF를 지정하면 ADIF를 지운다', () => {
+      const cpu = run('sbi 0x06, 4');
+
+      expect(cpu.data[IO_ADCSRA]).toEqual(ADEN);
+    });
   });
 
   // ATmega328P 데이터시트 24.9.2 ADCSRA: ADIF는 1을 써서 지운다. ADSC에 0을 쓰는 것은 효과가 없다.

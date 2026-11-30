@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import { atmega328p } from '../chips/atmega328p';
 import { AVRClock } from '..';
-import { CPU } from '../cpu/cpu';
+import { CPU, ResetCause } from '../cpu/cpu';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
 import { AVRWatchdog } from './watchdog';
 
@@ -32,6 +32,101 @@ const WDP3 = 1 << 5;
 const WDIE = 1 << 6;
 
 const INT_WDT = 0xc;
+
+// 데이터시트 11장과 Table 11-1: WDTON을 프로그램하면 System Reset 모드로 고정된다. 328P의 WDTON은 high 퓨즈 bit 4다.
+describe('WDTON 퓨즈', () => {
+  // 16MHz에서 16ms
+  const TIMEOUT_CYCLES = 256000;
+
+  function createWatchdog(fuses: { low?: number; high?: number } = { high: 0xef }) {
+    const cpu = new CPU(new Uint16Array(8), { fuses });
+    const clock = new AVRClock(cpu, 16e6, clockConfig);
+    new AVRWatchdog(cpu, watchdogConfig, clock);
+    // 시스템 리셋은 PC를 0으로 되돌리고 WDRF를 세운다.
+    const runUntil = (cycles: number) => {
+      cpu.pc = 7;
+      cpu.cycles = cycles;
+      cpu.tick();
+      return cpu.pc === 0 && !!(cpu.data[MCUSR] & WDRF);
+    };
+    const timedWrite = (value: number) => {
+      cpu.writeData(WDTCSR, WDCE | WDE);
+      cpu.writeData(WDTCSR, value);
+    };
+    return { cpu, runUntil, timedWrite };
+  }
+
+  it('프로그램하면 생성 직후 WDE만 1이고 16ms 뒤에 시스템 리셋한다', () => {
+    const { cpu, runUntil } = createWatchdog();
+
+    expect(cpu.data[WDTCSR]).toEqual(WDE);
+    expect(runUntil(TIMEOUT_CYCLES - 1)).toEqual(false);
+    expect(runUntil(TIMEOUT_CYCLES)).toEqual(true);
+  });
+
+  it('프로그램하지 않은 기본값 0xFF에서는 워치독이 꺼져 있다', () => {
+    const { cpu, runUntil } = createWatchdog({ high: 0xff });
+
+    expect(cpu.data[WDTCSR]).toEqual(0);
+    expect(runUntil(TIMEOUT_CYCLES)).toEqual(false);
+  });
+
+  it('시간 제한 순서를 따라도 WDE는 내려가지 않고 WDIE는 서지 않는다', () => {
+    const { cpu, timedWrite } = createWatchdog();
+
+    timedWrite(0);
+    expect(cpu.data[WDTCSR]).toEqual(WDE);
+    cpu.cycles += 10;
+    cpu.writeData(WDTCSR, WDIE);
+
+    expect(cpu.data[WDTCSR]).toEqual(WDE);
+  });
+
+  it('시간 제한 순서로 WDP를 바꾸면 만료 시간이 바뀐다', () => {
+    const { cpu, runUntil, timedWrite } = createWatchdog();
+
+    timedWrite(WDE | WDP0);
+
+    expect(cpu.data[WDTCSR]).toEqual(WDE | WDP0);
+    expect(runUntil(TIMEOUT_CYCLES)).toEqual(false);
+    expect(runUntil(2 * TIMEOUT_CYCLES)).toEqual(true);
+  });
+
+  it('WDRF를 지워도 워치독은 꺼지지 않는다', () => {
+    const { cpu, runUntil, timedWrite } = createWatchdog();
+    runUntil(TIMEOUT_CYCLES);
+    cpu.writeData(MCUSR, 0);
+
+    timedWrite(0);
+
+    expect(cpu.data[WDTCSR]).toEqual(WDE);
+    expect(runUntil(2 * TIMEOUT_CYCLES)).toEqual(true);
+  });
+
+  it.each(
+    [ResetCause.PowerOn, ResetCause.External, ResetCause.Watchdog].map((value) => ({
+      cause: ResetCause[value],
+      value,
+    })),
+  )('$cause 리셋 뒤에도 WDP=0000으로 다시 동작한다', ({ value }) => {
+    const { cpu, runUntil, timedWrite } = createWatchdog();
+    timedWrite(WDE | WDP0);
+    cpu.cycles = 1000;
+
+    cpu.reset(value);
+
+    expect(cpu.data[WDTCSR]).toEqual(WDE);
+    cpu.data[MCUSR] = 0;
+    expect(runUntil(1000 + TIMEOUT_CYCLES)).toEqual(true);
+  });
+
+  it('CKDIV8도 프로그램하면 16ms는 분주 8의 사이클로 센다', () => {
+    const { runUntil } = createWatchdog({ low: 0x7f, high: 0xef });
+
+    expect(runUntil(TIMEOUT_CYCLES / 8 - 1)).toEqual(false);
+    expect(runUntil(TIMEOUT_CYCLES / 8)).toEqual(true);
+  });
+});
 
 describe('Watchdog', () => {
   it('워치독 리셋 전에 예약한 이벤트는 리셋 이후 실행하지 않는다', () => {

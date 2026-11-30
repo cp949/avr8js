@@ -7,6 +7,7 @@ export { CPU, ResetCause } from './cpu/cpu';
 export type {
   AVRBootLayout,
   AVRClockEventCallback,
+  AVRFuseBit,
   AVRFuses,
   AVRInterruptConfig,
   CPUMemoryHook,

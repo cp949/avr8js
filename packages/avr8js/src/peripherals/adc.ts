@@ -139,13 +139,14 @@ export class AVRADC {
     private cpu: CPU,
     private config: ADCConfig,
   ) {
-    cpu.addWriteHook(config.ADCSRA, 0xff, (value, oldValue) => {
+    cpu.addWriteHook(config.ADCSRA, 0xff, (value, oldValue, _addr, mask) => {
       if (value & ADEN && !(oldValue & ADEN)) {
         this.conversionCycles = 25;
       }
       // ADIF는 이전 값을 유지하고 1을 쓸 때만 지운다. 변환 중인 ADSC는 0을 써도 유지된다.
       cpu.data[config.ADCSRA] = (value & ~ADIF) | (oldValue & ADIF) | (this.converting ? ADSC : 0);
-      cpu.clearInterruptByFlag(this.ADC, value);
+      // 에뮬레이터 정책: SBI·CBI는 지정한 비트의 ADIF만 지운다. ATtiny85 데이터시트 5.4와 17.13.2가 서로 다르게 적는다.
+      cpu.clearInterruptByFlag(this.ADC, value & mask);
       cpu.updateInterruptEnable(this.ADC, value);
       if (!this.converting && value & ADSC) {
         if (!(value & ADEN)) {

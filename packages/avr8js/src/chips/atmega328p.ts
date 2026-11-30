@@ -298,10 +298,12 @@ const watchdog: WatchdogConfig = {
   watchdogInterrupt: 0x0c,
   MCUSR: 0x54,
   WDTCSR: 0x60,
+  WDTON: { fuseByte: 'high', mask: 0x10 },
 };
 
 const clock: AVRClockConfig = {
   CLKPR: 0x61,
+  CKDIV8: { fuseByte: 'low', mask: 0x80 },
 };
 
 /** 보정값이 기종마다 다른 OSCCAL. 리셋으로 0이 되지 않는다. */
@@ -318,7 +320,7 @@ const cpu: AVRCPUConfig = {
     },
     ioStart: 0x20,
     ioEnd: 0xff,
-    // PINx는 핀의 실제 값이고 CLKPR의 초기값은 CKDIV8 퓨즈가 정한다.
+    // PINx는 핀의 실제 값이고 CLKPR의 초기값은 CKDIV8 퓨즈가 정해 AVRClock이 넣는다.
     preservedRegisters: [portB.PIN, portC.PIN, portD.PIN, clock.CLKPR, OSCCAL],
   },
 };

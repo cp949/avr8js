@@ -46,7 +46,7 @@
 | 레지스터 | 지우지 않는 이유                                                                |
 | -------- | ------------------------------------------------------------------------------- |
 | PINx     | 핀의 실제 값이다. 초기값이 N/A다. `AVRIOPort`가 외부 구동 값으로 다시 계산한다. |
-| CLKPR    | 초기값을 CKDIV8 퓨즈가 정한다. `AVRClock`이 되돌린다.                           |
+| CLKPR    | 초기값을 CKDIV8 퓨즈가 정한다. `AVRClock`이 넣는다.                             |
 | OSCCAL   | 초기값이 기기마다 다른 보정값이다.                                              |
 
 - MCUSR은 목록에 없어도 지우지 않는다.
@@ -55,18 +55,18 @@
 
 ## 주변장치별 동작
 
-| 주변장치                   | 리셋 결과                                                                                                                          |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `AVRIOPort`                | DDR, PORT, 외부 인터럽트와 PCINT의 레지스터·요청을 지운다. PIN은 외부 구동 값이다.                                                 |
-| `AVRTimer`, `ATtinyTimer1` | 레지스터, 카운터, TEMP를 0으로 두고 위로 센다. 카운트 이벤트, 외부 클록 구독, 핀 덮어쓰기를 푼다.                                  |
-| `AVRClock`                 | 분주 1, CLKPR 0이다. 분주 변경 허용 구간을 닫는다. CKDIV8 퓨즈는 해석하지 않는다.                                                  |
-| `AVRADC`                   | 레지스터를 0으로 두고 진행 중인 변환을 버린다. 다음 첫 변환은 25 ADC 클록이다.                                                     |
-| `AVREEPROM`                | 쓰기 중이면 쓰기를 계속하고 EEPE와 EEPM1:0을 완료까지 유지한다. 아니면 EECR을 0으로 둔다. EEDR, EEAR은 0이다.                      |
-| `AVRUSART`                 | UCSRnA `0x20`, UCSRnB 0, UCSRnC `0x06`, UBRRn 0이다. 수신과 라인 버퍼를 버린다.                                                    |
-| `AVRSPI`                   | SPCR, SPSR, SPDR은 0이다. 전송 중 상태를 푼다.                                                                                     |
-| `AVRTWI`                   | TWSR은 `0xF8`, 나머지는 0이다. 동작 중 상태를 푼다. TWDR·TWAR의 데이터시트 초기값(`0xFF`, `0xFE`)은 생성 직후처럼 반영하지 않는다. |
-| `AVRUSI`                   | 레지스터를 0으로 두고 데이터 핀의 덮어쓰기와 open-collector를 푼다.                                                                |
-| `AVRWatchdog`              | "워치독과 WDRF" 절을 따른다.                                                                                                       |
+| 주변장치                   | 리셋 결과                                                                                                                              |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `AVRIOPort`                | DDR, PORT, 외부 인터럽트와 PCINT의 레지스터·에지 요청·low 레벨 요청을 지운다. PIN은 외부 구동 값이다.                                  |
+| `AVRTimer`, `ATtinyTimer1` | 레지스터, 카운터, TEMP를 0으로 두고 위로 센다. 카운트 이벤트, 외부 클록 구독, 핀 덮어쓰기를 푼다.                                      |
+| `AVRClock`                 | CLKPR은 CKDIV8 퓨즈가 정하는 값이다. 프로그램하지 않으면 0(분주 1), 프로그램하면 `0x03`(분주 8)이다. 분주 변경 허용 구간을 닫는다.     |
+| `AVRADC`                   | 레지스터를 0으로 두고 진행 중인 변환을 버린다. 다음 첫 변환은 25 ADC 클록이다.                                                         |
+| `AVREEPROM`                | 쓰기 중이면 쓰기를 계속하고 EEPE와 EEPM1:0을 완료까지 유지한다. 아니면 EECR을 0으로 둔다. EEDR, EEAR은 0이다.                          |
+| `AVRUSART`                 | UCSRnA `0x20`, UCSRnB 0, UCSRnC `0x06`, UBRRn 0이다. 송신 버퍼, 시프트 레지스터, 프레임 끝 이벤트를 버린다. 수신과 라인 버퍼도 버린다. |
+| `AVRSPI`                   | SPCR, SPSR, SPDR은 0이다. 전송 중 상태를 푼다.                                                                                         |
+| `AVRTWI`                   | TWSR `0xF8`, TWDR `0xFF`, TWAR `0xFE`, 나머지는 0이다. 동작 중이었으면 그 동작의 늦은 `complete*`를 무시한다.                          |
+| `AVRUSI`                   | 레지스터를 0으로 두고 데이터 핀의 덮어쓰기, open-collector, 풀업 끄기를 푼다.                                                          |
+| `AVRWatchdog`              | "워치독과 WDRF" 절을 따른다.                                                                                                           |
 
 - 한 레지스터를 다른 모듈과 나눠 쓰는 경우에는 자기 비트만 지운다. 타이머의 TIFR, TIMSK, GTCCR과 ATtiny85 MCUCR의 GPIO ISC 비트가 해당한다.
 - 포트가 입력이 되면서 생긴 핀 변화는 `GPIOListener`와 핀 에지 리스너에 전달된다. 이 변화는 인터럽트를 남기지 않는다.
@@ -77,8 +77,28 @@
   - 리셋 뒤 WDRF가 남아 있으면 WDE를 세우고 WDP=0000(16ms)으로 다시 동작한다.
   - WDTCSR 쓰기로 WDE를 내릴 수 없다. WDRF를 먼저 지워야 한다.
 - `AVRWatchdog`은 `Watchdog` 원인에서 WDRF를 세우고 `PowerOn`에서 지운다. 리셋 컨트롤러가 없어도 같다.
-- WDRF가 0이면 리셋은 워치독을 끈다.
-- WDTON 퓨즈는 해석하지 않는다.
+- WDRF가 0이고 WDTON 퓨즈를 프로그램하지 않았으면 리셋은 워치독을 끈다.
+
+## 퓨즈
+
+퓨즈 비트가 0이면 프로그램된 상태다. `CPUOptions.fuses`를 생략하면 모든 바이트가 `0xFF`라 아래 동작이 없다. 실제 칩은 CKDIV8을 프로그램한 상태로 출하된다.
+
+비트 위치는 `AVRClockConfig.CKDIV8`과 `WatchdogConfig.WDTON`(`AVRFuseBit`)이 정한다. 값을 생략한 설정은 퓨즈를 보지 않는다.
+
+| 퓨즈   | ATmega328P·ATmega2560·ATtiny85 | 읽는 주변장치 |
+| ------ | ------------------------------ | ------------- |
+| CKDIV8 | low bit 7                      | `AVRClock`    |
+| WDTON  | high bit 4                     | `AVRWatchdog` |
+
+- 두 주변장치는 생성할 때 퓨즈를 읽는다. 생성한 뒤에 `cpu.fuses`를 바꾸면 반영하지 않는다.
+- CKDIV8(데이터시트 9.12.2): CLKPS의 생성 직후 값과 모든 리셋 뒤 값이 `0011`이다. 실행 중에는 CLKPS를 어떤 값으로도 바꿀 수 있다.
+  - `AVRClock`의 `frequency`와 시간 값, `AVRWatchdog`의 만료 사이클이 분주를 따른다.
+  - 생성자에 주파수를 받는 주변장치(`AVRUSART`, `AVRTWI` 등)의 값은 바뀌지 않는다. CLKPR을 실행 중에 바꾼 경우와 같다.
+- WDTON(데이터시트 11장, Table 11-1): System Reset 모드로 고정한다.
+  - WDE는 1, WDIE는 0이고 WDTCSR 쓰기로 바꿀 수 없다.
+  - WDP는 WDCE를 쓰는 시간 제한 순서로 바꾼다.
+  - 생성 직후와 모든 리셋 뒤에 WDP=0000(16ms)으로 동작한다. `AVRWatchdog`을 만들어야 동작한다.
+  - WDRF의 기록과 삭제 규칙은 같다. WDRF를 지워도 워치독은 멈추지 않는다.
 
 ## 주변장치를 만들 때
 
@@ -88,8 +108,9 @@
 
 ## 한계
 
-- CPU 클록 이벤트를 쓰지 않는 호스트(`setTimeout`, `Promise`)가 `completeTransfer`, `completeADCRead`, TWI의 `complete*`를 리셋 뒤에 부르면 그대로 적용된다.
-- `AVRTimer`, `AVRUSART`, `AVRSPI`의 `reset()`을 단독으로 부르면 그 주변장치만 되돌린다. 단독 호출은 USART 송신 완료 이벤트와 SPI의 기본 `onByte`가 예약한 완료 이벤트를 지우지 않는다.
+- CPU 클록 이벤트를 쓰지 않는 호스트(`setTimeout`, `Promise`)가 `completeTransfer`, `completeADCRead`를 리셋 뒤에 부르면 그대로 적용된다.
+- TWI의 `complete*`에는 어느 동작의 완료인지 적는 인자가 없다. 새 동작을 시작한 뒤에 온 이전 동작의 완료는 구별하지 못한다.
+- `AVRTimer`, `AVRUSART`, `AVRSPI`의 `reset()`을 단독으로 부르면 그 주변장치만 되돌린다. 단독 호출은 SPI의 기본 `onByte`가 예약한 완료 이벤트를 지우지 않는다.
 - Brown-out Reset은 `cpu.reset(ResetCause.BrownOut)` 호출만 제공한다. 전압 모델과 BODS 시간 순서는 없다.
 - JTAG는 모델이 없다. `ResetCause.JTAG`는 설정에 플래그가 있으면 MCUSR에 기록한다.
 - 리셋 지연(tTOUT)은 `cpu.cycles`에 더하지 않는다.

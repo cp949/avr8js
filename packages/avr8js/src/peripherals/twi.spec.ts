@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
+import { AVRResetController } from './reset';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
 import { AVRTWI } from './twi';
 
@@ -19,14 +20,17 @@ const SREG = 95;
 // TWI Registers
 const TWBR = 0xb8;
 const TWSR = 0xb9;
+const TWAR = 0xba;
 const TWDR = 0xbb;
 const TWCR = 0xbc;
+const TWAMR = 0xbd;
 
 // Register bit names
 const TWIE = 1;
 const TWEN = 4;
 const TWSTO = 0x10;
 const TWSTA = 0x20;
+const TWWC = 0x08;
 const TWEA = 0x40;
 const TWINT = 0x80;
 
@@ -573,6 +577,253 @@ describe('TWI', () => {
       cpu.writeData(TWCR, TWINT | TWEN);
 
       expect(cpu.data[TWCR]).toEqual(TWEN);
+    });
+  });
+
+  // 데이터시트 22.7.1: TWDR은 TWINT가 1일 때만 써야 한다. 아니면 쓰기는 버려지고 TWWC가 선다.
+  // 22.9.2 Bit 3: TWWC는 TWINT가 1일 때 TWDR을 쓰면 지워진다. TWWC와 bit 1은 읽기 전용이다.
+  describe('TWDR 쓰기와 TWWC', () => {
+    it('TWINT가 0일 때 TWDR에 쓴 값은 버려지고 TWWC가 선다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+      const before = cpu.data[TWDR];
+
+      cpu.writeData(TWDR, 0x55);
+
+      expect(cpu.data[TWDR]).toEqual(before);
+      expect(cpu.data[TWCR]).toEqual(TWWC);
+    });
+
+    it('TWINT가 1일 때 TWDR에 쓰면 저장하고 TWWC를 지운다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      const twi = new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+      cpu.writeData(TWDR, 0x55);
+      twi.completeStart();
+
+      cpu.writeData(TWDR, 0x66);
+
+      expect(cpu.data[TWDR]).toEqual(0x66);
+      expect(cpu.data[TWCR]).toEqual(TWINT);
+    });
+
+    it('TWCR 쓰기는 TWWC를 세우거나 지우지 못한다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+      cpu.writeData(TWCR, TWWC);
+      expect(cpu.data[TWCR]).toEqual(0);
+
+      cpu.writeData(TWDR, 0x55);
+      cpu.writeData(TWCR, TWEN);
+
+      expect(cpu.data[TWCR]).toEqual(TWEN | TWWC);
+    });
+
+    it('TWCR의 예약 비트 1은 0으로 읽힌다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+
+      cpu.writeData(TWCR, 0x02);
+
+      expect(cpu.data[TWCR]).toEqual(0);
+    });
+  });
+
+  // 데이터시트 22.9.2 Bit 2: TWEN을 끄면 진행 중인 동작과 상관없이 모든 전송이 끝난다.
+  describe('TWEN 끄기', () => {
+    function createSilentTWI() {
+      const cpu = new CPU(new Uint16Array(1024));
+      const twi = new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+      // 완료를 알리지 않아 동작 중 상태가 유지된다.
+      const handler = {
+        start: vi.fn(),
+        stop: vi.fn(),
+        connectToSlave: vi.fn(),
+        writeByte: vi.fn(),
+        readByte: vi.fn(),
+      };
+      twi.eventHandler = handler;
+      const runBusOperation = () => {
+        cpu.cycles++;
+        cpu.tick();
+      };
+      return { cpu, twi, handler, runBusOperation };
+    }
+
+    it.each([
+      ['completeStart', (twi: AVRTWI) => twi.completeStart()],
+      ['completeStop', (twi: AVRTWI) => twi.completeStop()],
+      ['completeConnect', (twi: AVRTWI) => twi.completeConnect(true)],
+      ['completeWrite', (twi: AVRTWI) => twi.completeWrite(true)],
+      ['completeRead', (twi: AVRTWI) => twi.completeRead(0x12)],
+    ])('끊긴 동작에 늦게 온 %s는 레지스터를 바꾸지 않는다', (_name, complete) => {
+      const { cpu, twi, runBusOperation } = createSilentTWI();
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN);
+      runBusOperation();
+      // completeStop이 적용되면 TWSTO가 지워지도록 TWSTA와 TWSTO를 남긴다.
+      cpu.writeData(TWCR, TWSTA | TWSTO);
+      const before = [cpu.data[TWCR], cpu.data[TWSR], cpu.data[TWDR]];
+
+      complete(twi);
+
+      expect([cpu.data[TWCR], cpu.data[TWSR], cpu.data[TWDR]]).toEqual(before);
+    });
+
+    it('TWCR을 쓰고 동작을 시작하기 전에 TWEN을 끄면 시작하지 않는다', () => {
+      const { cpu, handler, runBusOperation } = createSilentTWI();
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN);
+
+      cpu.writeData(TWCR, 0);
+      cpu.writeData(TWCR, TWEN);
+      runBusOperation();
+
+      expect(handler.start).not.toHaveBeenCalled();
+    });
+
+    it('에뮬레이터 정책: START 뒤에 TWEN을 끄면 상태가 0xF8이 되고 새 START는 repeated가 아니다', () => {
+      const { cpu, twi, handler, runBusOperation } = createSilentTWI();
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN);
+      runBusOperation();
+      twi.completeStart();
+
+      cpu.writeData(TWCR, 0);
+      expect(cpu.data[TWSR] & 0xf8).toEqual(0xf8);
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN);
+      runBusOperation();
+
+      expect(handler.start).toHaveBeenLastCalledWith(false);
+      twi.completeStart();
+      expect(cpu.data[TWSR] & 0xf8).toEqual(0x08);
+    });
+
+    it('에뮬레이터 정책: TWEN을 끄는 쓰기는 TWINT·TWSTA·TWSTO를 따로 지우지 않는다', () => {
+      const { cpu, twi } = createSilentTWI();
+      cpu.writeData(TWCR, TWEN);
+      twi.completeStart();
+
+      cpu.writeData(TWCR, TWSTA | TWSTO);
+
+      expect(cpu.data[TWCR]).toEqual(TWINT | TWSTA | TWSTO);
+    });
+
+    it('동작 중에 CPU를 리셋하면 늦게 온 완료를 무시한다', () => {
+      const { cpu, twi, runBusOperation } = createSilentTWI();
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN);
+      runBusOperation();
+
+      cpu.reset();
+      twi.completeStart();
+
+      expect(cpu.data[TWCR]).toEqual(0);
+      expect(cpu.data[TWSR]).toEqual(0xf8);
+    });
+  });
+
+  // 데이터시트 22.9.4~22.9.6의 레지스터 표: TWDR 초기값은 0xFF, TWAR는 0xFE다. TWAMR bit 0은 읽기 전용이다.
+  describe('TWDR·TWAR·TWAMR', () => {
+    const initialValues = (cpu: CPU) => [cpu.data[TWDR], cpu.data[TWAR], cpu.data[TWAMR]];
+
+    it('생성 직후 TWDR은 0xff, TWAR는 0xfe, TWAMR은 0이다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+
+      new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+
+      expect(initialValues(cpu)).toEqual([0xff, 0xfe, 0]);
+    });
+
+    it.each([
+      ['있는', true],
+      ['없는', false],
+    ])('리셋 컨트롤러가 %s 칩도 리셋하면 초기값으로 돌아간다', (_name, withController) => {
+      const cpu = new CPU(new Uint16Array(1024));
+      if (withController) {
+        new AVRResetController(cpu, atmega328p.cpu.reset);
+      }
+      const twi = new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+      twi.completeStart();
+      cpu.writeData(TWDR, 0x12);
+      cpu.writeData(TWAR, 0x34);
+      cpu.writeData(TWAMR, 0x56);
+
+      cpu.reset();
+
+      expect(initialValues(cpu)).toEqual([0xff, 0xfe, 0]);
+    });
+
+    it('TWAMR bit 0은 0으로 읽힌다', () => {
+      const cpu = new CPU(new Uint16Array(1024));
+      new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+
+      cpu.writeData(TWAMR, 0xff);
+
+      expect(cpu.data[TWAMR]).toEqual(0xfe);
+    });
+  });
+
+  // 데이터시트 22.7.5: TWINT가 서 있지 않으면 TWSR은 0xF8이다.
+  describe('TWINT가 0인 동안의 TWSR', () => {
+    function startedTWI() {
+      const cpu = new CPU(new Uint16Array(1024));
+      const twi = new AVRTWI(cpu, twiConfig, FREQ_16MHZ);
+      const handler = {
+        start: vi.fn(),
+        stop: vi.fn(),
+        connectToSlave: vi.fn(),
+        writeByte: vi.fn(),
+        readByte: vi.fn(),
+      };
+      twi.eventHandler = handler;
+      const runBusOperation = () => {
+        cpu.cycles++;
+        cpu.tick();
+      };
+      cpu.writeData(TWSR, 0x01); // 프리스케일러 비트는 상태와 함께 남아야 한다.
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN);
+      runBusOperation();
+      twi.completeStart();
+      return { cpu, twi, handler, runBusOperation };
+    }
+
+    it('TWINT를 지우면 다음 동작이 끝날 때까지 0xf8이고 프리스케일러는 남는다', () => {
+      const { cpu, twi, runBusOperation } = startedTWI();
+      expect(cpu.data[TWSR]).toEqual(0x08 | 0x01);
+      cpu.writeData(TWDR, 0x80);
+
+      cpu.writeData(TWCR, TWINT | TWEN);
+
+      expect(cpu.data[TWSR]).toEqual(0xf8 | 0x01);
+      runBusOperation();
+      expect(cpu.data[TWSR]).toEqual(0xf8 | 0x01);
+      twi.completeConnect(true);
+      expect(cpu.data[TWSR]).toEqual(0x18 | 0x01);
+    });
+
+    it('TWINT를 지우지 않는 TWCR 쓰기는 상태를 유지한다', () => {
+      const { cpu } = startedTWI();
+
+      cpu.writeData(TWCR, TWEN | TWIE);
+
+      expect(cpu.data[TWSR] & 0xf8).toEqual(0x08);
+    });
+
+    it('상태가 가려져도 다음 동작은 마지막 상태를 따른다', () => {
+      const { cpu, twi, handler, runBusOperation } = startedTWI();
+      cpu.writeData(TWDR, 0x80);
+      cpu.writeData(TWCR, TWINT | TWEN);
+      runBusOperation();
+      expect(handler.connectToSlave).toHaveBeenCalledWith(0x40, true);
+      twi.completeConnect(true);
+      cpu.writeData(TWDR, 0x55);
+      cpu.writeData(TWCR, TWINT | TWEN);
+      runBusOperation();
+      expect(handler.writeByte).toHaveBeenCalledWith(0x55);
+      twi.completeWrite(true);
+
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN);
+      runBusOperation();
+
+      expect(handler.start).toHaveBeenLastCalledWith(true);
+      twi.completeStart();
+      expect(cpu.data[TWSR] & 0xf8).toEqual(0x10);
     });
   });
 

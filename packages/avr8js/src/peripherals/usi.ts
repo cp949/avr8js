@@ -35,6 +35,8 @@ export class AVRUSI {
     flagMask: USISIF,
     enableRegister: USICR,
     enableMask: USISIE,
+    // USISIF와 USIOIF는 벡터를 실행해도 남는다. 소프트웨어가 1을 써야 지워진다(15.5.3).
+    constant: true,
   };
 
   private OVF: AVRInterruptConfig = {
@@ -43,6 +45,7 @@ export class AVRUSI {
     flagMask: USIOIF,
     enableRegister: USICR,
     enableMask: USIOIE,
+    constant: true,
   };
 
   constructor(cpu: CPU, port: AVRIOPort, portPin: number, dataPin: number, clockPin: number) {
@@ -97,11 +100,13 @@ export class AVRUSI {
       updateOutput();
       return true;
     });
-    cpu.addWriteHook(USISR, 0xff, (value: number) => {
+    cpu.addWriteHook(USISR, 0xff, (value: number, _oldValue, _addr, mask) => {
       const writeClearMask = USISIF | USIOIF | USIPF;
-      cpu.data[USISR] = (cpu.data[USISR] & writeClearMask & ~value) | (value & 0xf);
-      cpu.clearInterruptByFlag(this.START, value);
-      cpu.clearInterruptByFlag(this.OVF, value);
+      // SBI·CBI는 지정한 비트만 바꾼다(5.4). 다른 비트에 다시 쓰인 1은 플래그를 지우지 않는다.
+      const clearFlags = value & mask;
+      cpu.data[USISR] = (cpu.data[USISR] & writeClearMask & ~clearFlags) | (value & 0xf);
+      cpu.clearInterruptByFlag(this.START, clearFlags);
+      cpu.clearInterruptByFlag(this.OVF, clearFlags);
       return true;
     });
     cpu.addWriteHook(USICR, 0xff, (value: number, oldValue: number) => {
@@ -111,7 +116,10 @@ export class AVRUSI {
       const clockSrc = (value & (USICS1 | USICS0)) >> 2;
       const mode = (value & (USIWM1 | USIWM0)) >> 4;
       const usiClk = value & USICLK;
-      port.openCollector = mode >= 2 ? 1 << dataPin : 0;
+      const twoWireMode = mode >= 2;
+      port.openCollector = twoWireMode ? 1 << dataPin : 0;
+      // 2선 모드는 SDA와 SCL의 풀업을 끈다(Table 15-1).
+      port.pullUpDisabled = twoWireMode ? (1 << dataPin) | (1 << clockPin) : 0;
       const inputValue = cpu.data[PIN] & (1 << dataPin) ? 1 : 0;
       // 동작 모드를 바꾸면 데이터 핀의 출력 방식이 바뀐다.
       if ((value ^ oldValue) & (USIWM1 | USIWM0)) {
@@ -142,6 +150,7 @@ export class AVRUSI {
       cpu.clearInterrupt(this.OVF);
       clearRegisters(cpu, USICR, USISR, USIDR, USIBR);
       port.openCollector = 0;
+      port.pullUpDisabled = 0;
       port.overridePin(outputOwner, dataPin, PinOverrideMode.None);
     });
   }

@@ -59,6 +59,7 @@ const UCSRC_USBS = 0x8; // Stop Bit Select
 const UCSRC_UCSZ1 = 0x4; // Character Size 1
 const UCSRC_UCSZ0 = 0x2; // Character Size 0
 const UCSRC_UCPOL = 0x1; // Clock Polarity
+const UBRRH_MASK = 0x0f; // bit 7:4는 예약 비트다.
 /* oxlint-enable eslint/no-unused-vars */
 
 const rxMasks = {
@@ -69,7 +70,9 @@ const rxMasks = {
   9: 0xff,
 };
 export class AVRUSART {
+  /** 쓴 값을 송신 시프트 레지스터로 옮길 때 호출한다. */
   public onByteTransmit: USARTTransmitCallback | null = null;
+  /** `onByteTransmit`와 같은 시점에 값을 모아 줄 바꿈 문자마다 호출한다. */
   public onLineTransmit: USARTLineTransmitCallback | null = null;
   public onRxComplete: (() => void) | null = null;
   public onConfigurationChange: USARTConfigurationChangeCallback | null = null;
@@ -79,6 +82,10 @@ export class AVRUSART {
   // 진행 중인 수신을 끝내는 클럭 이벤트. 수신기를 끄면 취소한다.
   private rxCompleteEvent: AVRClockEventCallback | null = null;
   private lineBuffer = '';
+  // 송신 버퍼. 비어 있으면 null이고 UDRE가 1이다.
+  private txBuffer: u8 | null = null;
+  // 송신 시프트 레지스터가 프레임을 보내는 중이다.
+  private txShifting = false;
 
   // Interrupts
   private RXC: AVRInterruptConfig = {
@@ -112,11 +119,14 @@ export class AVRUSART {
     private freqHz: number,
   ) {
     this.reset();
-    this.cpu.addWriteHook(config.UCSRA, 0xff, (value, oldValue) => {
+    this.cpu.addWriteHook(config.UCSRA, 0xff, (value, oldValue, _addr, mask) => {
       // MPCM·U2X만 쓴 값을 저장한다. 나머지는 이전 값을 유지하고, TXC는 1을 쓸 때만 지운다.
-      cpu.data[config.UCSRA] = (oldValue & ~UCSRA_RW_MASK) | (value & UCSRA_RW_MASK);
-      cpu.clearInterruptByFlag(this.TXC, value);
-      if ((value & UCSRA_CFG_MASK) !== (oldValue & UCSRA_CFG_MASK)) {
+      // SBI·CBI는 지정한 비트만 바꾼다(8.5).
+      const writable = UCSRA_RW_MASK & mask;
+      const stored = (oldValue & ~writable) | (value & writable);
+      cpu.data[config.UCSRA] = stored;
+      cpu.clearInterruptByFlag(this.TXC, value & mask);
+      if ((stored & UCSRA_CFG_MASK) !== (oldValue & UCSRA_CFG_MASK)) {
         this.onConfigurationChange?.();
       }
       return true;
@@ -133,13 +143,14 @@ export class AVRUSART {
         this.cancelReception();
       }
       // setInterruptFlag는 data[UCSRB]의 UDRIE를 읽으므로 새 값을 먼저 저장한다.
-      cpu.data[config.UCSRB] = value;
-      if (value & UCSRB_TXEN && !(oldValue & UCSRB_TXEN)) {
-        // Enabling the transmission - mark UDR as empty
-        cpu.setInterruptFlag(this.UDRE);
-      }
+      // RXB8은 읽기 전용이다.
+      cpu.data[config.UCSRB] = (value & ~UCSRB_RXB8) | (cpu.data[config.UCSRB] & UCSRB_RXB8);
       if ((value & UCSRB_CFG_MASK) !== (oldValue & UCSRB_CFG_MASK)) {
         this.onConfigurationChange?.();
+      }
+      // 송신기가 꺼져 있는 동안 버퍼에 쓴 값은 켤 때 보낸다.
+      if (value & UCSRB_TXEN && !(oldValue & UCSRB_TXEN)) {
+        this.startTransmission();
       }
       return true;
     });
@@ -156,27 +167,19 @@ export class AVRUSART {
       return result;
     };
     this.cpu.addWriteHook(config.UDR, 0xff, (value) => {
-      if (this.onByteTransmit) {
-        this.onByteTransmit(value);
+      // UDRE가 0일 때의 쓰기는 송신기가 무시한다(20.11.1).
+      if (this.txBuffer !== null) {
+        return;
       }
-      if (this.onLineTransmit) {
-        const ch = String.fromCharCode(value);
-        if (ch === '\n') {
-          this.onLineTransmit(this.lineBuffer);
-          this.lineBuffer = '';
-        } else {
-          this.lineBuffer += ch;
-        }
-      }
-      this.cpu.addClockEvent(() => {
-        cpu.setInterruptFlag(this.UDRE);
-        cpu.setInterruptFlag(this.TXC);
-      }, this.cyclesPerChar);
+      this.txBuffer = value;
       this.cpu.clearInterrupt(this.TXC);
       this.cpu.clearInterrupt(this.UDRE);
+      if (this.txEnable) {
+        this.startTransmission();
+      }
     });
     this.cpu.addWriteHook(config.UBRRH, 0xff, (value) => {
-      this.cpu.data[config.UBRRH] = value;
+      this.cpu.data[config.UBRRH] = value & UBRRH_MASK;
       this.onConfigurationChange?.();
       return true;
     });
@@ -188,7 +191,7 @@ export class AVRUSART {
     cpu.addResetListener(() => this.reset());
   }
 
-  /** 레지스터와 수신 상태를 초기값으로 되돌린다. `CPU.reset()`이 호출한다. */
+  /** 레지스터와 송수신 상태를 초기값으로 되돌린다. `CPU.reset()`이 호출한다. */
   reset() {
     const { UBRRL, UBRRH, UDR } = this.config;
     // 요청을 거두면 플래그도 지워진다. UDRE는 초기값이 1이라 레지스터를 쓰기 전에 거둔다.
@@ -202,6 +205,46 @@ export class AVRUSART {
     this.cancelReception();
     this.rxByte = 0;
     this.lineBuffer = '';
+    this.cpu.clearClockEvent(this.completeFrame);
+    this.txBuffer = null;
+    this.txShifting = false;
+  }
+
+  // 시프트 레지스터가 비어 있고 버퍼에 값이 있으면 송신을 시작한다.
+  private startTransmission() {
+    const value = this.txBuffer;
+    if (value === null || this.txShifting) {
+      return;
+    }
+    this.txBuffer = null;
+    this.txShifting = true;
+    this.cpu.addClockEvent(this.completeFrame, this.cyclesPerChar);
+    this.cpu.setInterruptFlag(this.UDRE);
+    // 콜백이 USART를 다시 호출해도 되도록 상태를 모두 바꾼 뒤에 알린다.
+    this.notifyTransmit(value);
+  }
+
+  // TXEN을 꺼도 버퍼에 남은 값은 보낸다(20.6.5).
+  private readonly completeFrame = () => {
+    this.txShifting = false;
+    if (this.txBuffer === null) {
+      this.cpu.setInterruptFlag(this.TXC);
+    } else {
+      this.startTransmission();
+    }
+  };
+
+  private notifyTransmit(value: u8) {
+    this.onByteTransmit?.(value);
+    if (this.onLineTransmit) {
+      const ch = String.fromCharCode(value);
+      if (ch === '\n') {
+        this.onLineTransmit(this.lineBuffer);
+        this.lineBuffer = '';
+      } else {
+        this.lineBuffer += ch;
+      }
+    }
   }
 
   /** 진행 중인 수신을 취소한다. 수신 완료 이벤트를 지우고 rxBusy를 해제한다. */

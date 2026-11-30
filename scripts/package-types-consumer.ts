@@ -17,6 +17,7 @@ import type {
   AVRChipMemory,
   AVRClockEventCallback,
   AVRCPUConfig,
+  AVRFuseBit,
   AVRFuses,
   AVRInterruptConfig,
   AVRPortConfig,
@@ -84,6 +85,8 @@ export function connectPeripherals(cpu: CPU, spi: AVRSPI, port: AVRIOPort) {
   // @ts-expect-error 내부 API
   port.openCollector = 0;
   // @ts-expect-error 내부 API
+  port.pullUpDisabled = 0;
+  // @ts-expect-error 내부 API
   port.reset();
   // @ts-expect-error 내부 API
   cpu.onIOReset = null;
@@ -124,5 +127,17 @@ export function defineChip(): AVRChipConfig {
       preservedRegisters: [],
     },
   };
-  return { name: 'custom', memory, cpu, timers: {}, ports: {}, adc, eeprom, watchdog, clock };
+  // 퓨즈 비트 위치는 클록과 워치독 설정에 둔다.
+  const WDTON: AVRFuseBit = { fuseByte: 'high', mask: 0x10 };
+  return {
+    name: 'custom',
+    memory,
+    cpu,
+    timers: {},
+    ports: {},
+    adc,
+    eeprom,
+    watchdog: { ...watchdog, WDTON },
+    clock: { CLKPR: clock.CLKPR },
+  };
 }

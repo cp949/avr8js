@@ -9,14 +9,17 @@
  * Copyright (C) 2020, Uri Shaked
  */
 
-import { CPU } from '../cpu/cpu';
-import { u16, u32 } from '../types';
-import { clearRegisters } from './reset';
+import { AVRFuseBit, CPU, isFuseProgrammed } from '../cpu/cpu';
+import { u16, u32, u8 } from '../types';
 
 const CLKPCE = 128;
+// CKDIV8을 프로그램했을 때의 CLKPS 초기값(분주 8, 9.12.2)
+const CLKPS_CKDIV8 = 0b0011;
 
 export interface AVRClockConfig {
   CLKPR: u16;
+  /** CKDIV8 퓨즈 비트의 위치. 없으면 분주 1로 시작한다. */
+  CKDIV8?: AVRFuseBit;
 }
 
 const prescalers = [
@@ -30,6 +33,8 @@ const prescalers = [
 export class AVRClock {
   private clockEnabledCycles = 0;
   private prescalerValue = 1;
+  // 생성과 리셋 때의 CLKPS 값
+  private readonly resetSelect: u8;
   cyclesDelta = 0;
 
   constructor(
@@ -37,6 +42,9 @@ export class AVRClock {
     private baseFreqHz: u32,
     private config: AVRClockConfig,
   ) {
+    this.resetSelect = isFuseProgrammed(cpu, config.CKDIV8) ? CLKPS_CKDIV8 : 0;
+    this.prescalerValue = prescalers[this.resetSelect];
+    cpu.data[config.CLKPR] = this.resetSelect;
     this.cpu.addWriteHook(this.config.CLKPR, 0xff, (clkpr) => {
       if ((!this.clockEnabledCycles || this.clockEnabledCycles < cpu.cycles) && clkpr === CLKPCE) {
         this.clockEnabledCycles = this.cpu.cycles + 4;
@@ -52,11 +60,11 @@ export class AVRClock {
     cpu.addResetListener(() => this.reset());
   }
 
-  // CKDIV8 퓨즈는 해석하지 않는다. 프로그램하지 않은 값처럼 분주 1로 돌아간다.
+  // CLKPR은 CKDIV8 퓨즈가 정하는 초기값으로 돌아간다.
   private reset() {
     this.clockEnabledCycles = 0;
-    this.setPrescaler(1);
-    clearRegisters(this.cpu, this.config.CLKPR);
+    this.setPrescaler(prescalers[this.resetSelect]);
+    this.cpu.data[this.config.CLKPR] = this.resetSelect;
   }
 
   // 경과 시간이 이어지도록 cyclesDelta를 맞춘다.

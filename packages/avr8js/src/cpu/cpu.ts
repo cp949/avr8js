@@ -81,6 +81,24 @@ export interface AVRFuses {
   lock: u8;
 }
 
+/** 퓨즈 비트 하나의 위치. 잠금 비트는 포함하지 않는다. */
+export interface AVRFuseBit {
+  /** 비트가 있는 퓨즈 바이트 */
+  fuseByte: 'low' | 'high' | 'extended';
+
+  /** 바이트 안의 비트 마스크 */
+  mask: u8;
+}
+
+/**
+ * 퓨즈 비트가 프로그램된(0) 상태인지 돌려준다. 위치를 정하지 않은 비트는 프로그램되지 않은 것으로 본다.
+ *
+ * @internal
+ */
+export function isFuseProgrammed(cpu: CPU, bit: AVRFuseBit | undefined): boolean {
+  return !!bit && !(cpu.fuses[bit.fuseByte] & bit.mask);
+}
+
 /** 부트 섹션 배치 */
 export interface AVRBootLayout {
   /** BOOTSZ 값 0~3 순서의 부트 섹션 워드 수 */
@@ -101,7 +119,10 @@ export interface CPUOptions {
   /** 칩의 플래시 바이트 수. 주면 `progMem`의 바이트 수와 같아야 한다. */
   flashBytes?: number;
 
-  /** 퓨즈 값. 생략한 바이트는 0xFF다. CPU는 값을 보관만 하고 동작에 반영하지 않는다. */
+  /**
+   * 퓨즈 값. 생략한 바이트는 0xFF다. CPU는 값을 보관만 한다.
+   * `AVRClock`은 CKDIV8을, `AVRWatchdog`은 WDTON을 생성할 때 읽는다.
+   */
   fuses?: Partial<AVRFuses>;
 
   /** 부트 섹션 배치. CPU는 값을 보관만 하고 동작에 반영하지 않는다. */

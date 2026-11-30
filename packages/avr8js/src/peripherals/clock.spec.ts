@@ -3,8 +3,9 @@
 
 import { describe, expect, it } from 'vitest';
 import { atmega328p } from '../chips/atmega328p';
-import { CPU } from '../cpu/cpu';
+import { CPU, ResetCause } from '../cpu/cpu';
 import { AVRClock } from './clock';
+import { AVRResetController } from './reset';
 
 const { clock: clockConfig } = atmega328p;
 
@@ -40,6 +41,70 @@ describe('Clock', () => {
     cpu.writeData(CLKPC, 3); // Divide by 8 (2^3)
     expect(clock.frequency).toEqual(16e6); // still 16MHz
     expect(cpu.readData(CLKPC)).toEqual(0);
+  });
+
+  // 데이터시트 9.12.2: CKDIV8 퓨즈가 CLKPS의 초기값을 정한다. 328P의 CKDIV8은 low 퓨즈 bit 7이다.
+  describe('CKDIV8 퓨즈', () => {
+    function createClock(low: number, config = clockConfig) {
+      const cpu = new CPU(new Uint16Array(0x1000), { fuses: { low } });
+      const clock = new AVRClock(cpu, 16e6, config);
+      return { cpu, clock };
+    }
+
+    it('프로그램하면 CLKPR은 0x03이고 분주 8로 시작한다', () => {
+      const { cpu, clock } = createClock(0x7f);
+
+      expect([cpu.data[CLKPC], clock.prescaler, clock.frequency]).toEqual([3, 8, 2e6]);
+      cpu.cycles = 2000;
+      expect(clock.timeMillis).toEqual(1);
+    });
+
+    it('프로그램하지 않은 기본값 0xFF에서는 분주 1이다', () => {
+      const { cpu, clock } = createClock(0xff);
+
+      expect([cpu.data[CLKPC], clock.prescaler]).toEqual([0, 1]);
+    });
+
+    it('CKDIV8 비트를 정하지 않은 설정은 퓨즈를 보지 않는다', () => {
+      const { cpu, clock } = createClock(0x00, { CLKPR: CLKPC });
+
+      expect([cpu.data[CLKPC], clock.prescaler]).toEqual([0, 1]);
+    });
+
+    it('프로그램해도 실행 중에 CLKPS를 바꿀 수 있고 경과 시간이 이어진다', () => {
+      const { cpu, clock } = createClock(0x7f);
+      cpu.cycles = 2000; // 분주 8에서 1ms
+      cpu.writeData(CLKPC, CLKPCE);
+
+      cpu.writeData(CLKPC, 0);
+
+      expect(clock.prescaler).toEqual(1);
+      cpu.cycles += 16000;
+      expect(clock.timeMillis).toBeCloseTo(2);
+    });
+
+    it.each(
+      [ResetCause.PowerOn, ResetCause.External, ResetCause.BrownOut, ResetCause.Watchdog].flatMap(
+        (cause) => [
+          { cause: ResetCause[cause], value: cause, controller: '있음', withController: true },
+          { cause: ResetCause[cause], value: cause, controller: '없음', withController: false },
+        ],
+      ),
+    )(
+      '$cause 리셋 뒤에도 CLKPR은 0x03이다 (리셋 컨트롤러 $controller)',
+      ({ value, withController }) => {
+        const { cpu, clock } = createClock(0x7f);
+        if (withController) {
+          new AVRResetController(cpu, atmega328p.cpu.reset);
+        }
+        cpu.writeData(CLKPC, CLKPCE);
+        cpu.writeData(CLKPC, 0);
+
+        cpu.reset(value);
+
+        expect([cpu.data[CLKPC], clock.prescaler]).toEqual([3, 8]);
+      },
+    );
   });
 
   describe('prescaler property', () => {
