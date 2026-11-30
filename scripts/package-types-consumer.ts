@@ -7,6 +7,7 @@ import {
   ATtinyTimer1,
   attiny85,
   AVRADC,
+  AVRAnalogComparator,
   AVRAnalogInputs,
   AVRIOPort,
   AVRResetController,
@@ -22,6 +23,8 @@ import type {
   ADCConfig,
   ADCMuxInput,
   ADCTriggerSource,
+  AnalogComparatorPin,
+  AVRAnalogComparatorConfig,
   AVRBootLayout,
   AVRChipConfig,
   AVRChipMemory,
@@ -191,13 +194,39 @@ export function connectADC(cpu: CPU) {
   return { config, port };
 }
 
+export function connectAnalogComparator(cpu: CPU) {
+  const adc = new AVRADC(cpu, atmega328p.adc);
+  const timer1 = new AVRTimer(cpu, atmega328p.timers.timer1);
+  const config: AVRAnalogComparatorConfig = atmega328p.comparator;
+  const comparator = new AVRAnalogComparator(cpu, config, adc, timer1);
+  const pin: AnalogComparatorPin = 'AIN1';
+  comparator.analogInputs.setComparatorPin(pin, 1.5);
+  comparator.analogInputs.addListener(() => {});
+  comparator.syncCycles = 1;
+  adc.addMuxListener(() => {});
+  const mux: number | null = adc.comparatorMux;
+  new AVRAnalogComparator(cpu, atmega2560.comparator);
+  const tinyAdc: ADCConfig = {
+    ...attiny85.adc,
+    refs2Mask: 0x10,
+    differentialAlwaysBipolar: false,
+    bipolarInputMask: 0x80,
+    polarityReversalMask: 0x20,
+    referenceChangeExtendsConversion: true,
+    temperatureVoltage: 0.32,
+  };
+  // @ts-expect-error 비교기 핀은 AIN0과 AIN1이다.
+  comparator.analogInputs.setComparatorPin('AIN2', 1);
+  return { mux, tinyAdc, tiny: attiny85.comparator };
+}
+
 export function connectTiny(cpu: CPU) {
   const chip: AVRChipConfig = attiny85;
   // 묶음 타입으로 받으면 ADC는 없을 수 있다.
   // @ts-expect-error 선택 필드
   void chip.adc.ADMUX;
-  // @ts-expect-error ATtiny85에는 ADC 설정이 없다.
-  void attiny85.adc;
+  // ATtiny85 묶음을 그대로 쓰면 ADC 설정이 있다.
+  new AVRADC(cpu, attiny85.adc);
   // @ts-expect-error 개별 설정 export는 없다.
   void avr8js.attinyTimer1Config;
   new AVRIOPort(cpu, attiny85.ports.portB);

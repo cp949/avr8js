@@ -48,6 +48,7 @@ cpu.addWriteHook(addr, mask, hook);
 | TIFRn, TIMSKn             | 타이머마다 자기 인터럽트의 플래그·활성화 비트. ATtiny85는 Timer0과 Timer1이 같은 주소를 쓴다.                                   |
 | TIMSKn 예약 비트          | 설정의 `TIMSKReserved`가 있으면 타이머가 그 비트를 소유하고 0으로 저장한다. ATmega328P와 ATmega2560의 16비트 타이머가 지정한다. |
 | ADCSRB                    | `AVRADC`가 ACME(bit 6)를 뺀 비트를 가진다. 훅이 혼자일 때는 ACME의 저장까지 맡는다.                                             |
+| ACSR                      | `AVRAnalogComparator`가 레지스터 전체를 가진다.                                                                                 |
 | DIDRn                     | `AVRIOPort`가 설정의 핀 표에 있는 비트를 가진다.                                                                                |
 | PCMSKn                    | 핀 변화 예외가 있는 DIDRn을 가진 `AVRIOPort`가 자기 PCINT 비트를 가진다.                                                        |
 | GTCCR(ATtiny85)           | `ATtinyTimer1`이 PWM1B, COM1B1:0, FOC1B, FOC1A, PSR1을 가진다.                                                                  |

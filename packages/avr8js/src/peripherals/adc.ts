@@ -75,6 +75,27 @@ export interface ADCConfig {
   numChannels: u8;
   muxInputMask: u8;
   muxChannels: ADCMuxConfiguration;
+
+  /** 차동 입력의 결과가 항상 2의 보수인지 여부(ATmega2560). 생략하면 단극 결과다. */
+  differentialAlwaysBipolar?: boolean;
+
+  /** 차동 입력의 결과를 2의 보수로 바꾸는 ADCSRB 비트(ATtiny85의 BIN) */
+  bipolarInputMask?: u8;
+
+  /** 차동 입력의 양과 음을 맞바꾸는 ADCSRB 비트(ATtiny85의 IPR) */
+  polarityReversalMask?: u8;
+
+  /**
+   * ADMUX의 REFS2 비트(ATtiny85). 1이면 `adcReferences`의 색인에 4를 더한다.
+   * `adcReferences`가 4개보다 많으면 정해야 한다.
+   */
+  refs2Mask?: u8;
+
+  /** REFS를 바꾼 뒤의 다음 변환이 첫 변환처럼 25 ADC 클록인지 여부(ATtiny85) */
+  referenceChangeExtendsConversion?: boolean;
+
+  /** `AVRADC.temperatureVoltage`의 기본값. 생략하면 0.314V다. */
+  temperatureVoltage?: number;
   adcReferences: ADCReference[];
 }
 
@@ -92,13 +113,12 @@ const ADSC = 0x40;
 const ADEN = 0x80;
 
 const ADTS_MASK = 0x7;
-// ADCSRB의 아날로그 비교기 비트. ADC는 이 비트를 소유하지 않는다.
+// 아날로그 비교기가 ADC 멀티플렉서를 음입력으로 쓰게 하는 ADCSRB 비트
 const ACME = 0x40;
 
 const MUX_MASK = 0x1f;
 const ADLAR = 0x20;
 const MUX5 = 0x8;
-const REFS2 = 0x8;
 const REFS_MASK = 0x3;
 const REFS_SHIFT = 6;
 
@@ -124,6 +144,8 @@ export const AUTO_TRIGGER_SYNC_CYCLES = 3;
 export const FREE_RUNNING_SAMPLE_ADC_CLOCKS = 1.5;
 
 const FIRST_CONVERSION: ConversionTiming = { sample: 13.5, complete: 25 };
+// ATmega328P의 Table 24-1이다. REFS를 바꾼 뒤의 25 ADC 클록 변환도 첫 변환의 시각을 쓴다.
+// 에뮬레이터 정책: ATtiny85 데이터시트 17.13.1은 그 변환의 샘플앤홀드 시각을 적지 않는다.
 // 자동 트리거 변환(Table 24-1의 2와 13.5)도 프리스케일러 리셋 0.5 ADC 클록 뒤의 에지에서 시작하는 이 시각이다.
 const NORMAL_CONVERSION: ConversionTiming = { sample: 1.5, complete: 13 };
 const FREE_RUNNING_CONVERSION: ConversionTiming = {
@@ -138,8 +160,8 @@ export class AVRADC {
   /** AREF Reference voltage */
   aref = 5;
 
-  /** 온도 센서 출력 전압. 기본값은 +25°C의 전형값이다(Table 24-2). */
-  temperatureVoltage = 0.314;
+  /** 온도 센서 출력 전압. 설정에 없으면 ATmega328P의 +25°C 전형값이다(Table 24-2). */
+  temperatureVoltage = this.config.temperatureVoltage ?? 0.314;
 
   /**
    * 샘플앤홀드 시점에 한 번 부르고, 선택한 입력의 전압을 돌려받는다. 바꿔 끼우면 입력을 직접 정한다.
@@ -166,6 +188,8 @@ export class AVRADC {
   private converting = false;
   // ADEN을 켠 뒤 아직 변환을 끝내지 않았는지 여부
   private firstConversion = true;
+  // 아직 변환을 예약하지 않은 REFS 변경이 있는지 여부
+  private referenceChanged = false;
   // ADC 프리스케일러가 0부터 다시 세기 시작한 사이클. ADC 클록의 상승 에지는 여기서 분주비의 절반 뒤부터
   // 분주비마다 온다(Figure 24-3의 카운터 탭, Figure 24-4와 24-6).
   private prescalerEpoch = 0;
@@ -175,11 +199,16 @@ export class AVRADC {
   // 변환을 시작할 때 고정한 입력과 기준. 고정하기 전에는 null이다.
   private latchedInput: ADCMuxInput | null = null;
   private latchedReference = ADCReference.AVCC;
+  // 예약한 변환의 분주비. 시작 에지 전에 다시 예약해도 이 값을 쓴다.
+  private conversionDivider = 2;
+  // 고정한 입력의 결과를 2의 보수로 만드는지 여부
+  private latchedBipolar = false;
   private sampledVoltage = 0;
   // 마지막으로 데이터 레지스터에 옮긴 10비트 결과
   private result = 0;
   // ADCL을 읽은 뒤 ADCH를 읽기 전까지는 결과를 옮기지 않는다.
   private dataLocked = false;
+  private readonly muxListeners: (() => void)[] = [];
 
   // Interrupts
   private ADC: AVRInterruptConfig = {
@@ -190,13 +219,22 @@ export class AVRADC {
     enableMask: ADIE,
   };
 
-  /** @param analogInputs 채널 전압 저장소. 생략하면 `config.numChannels`개의 채널로 만든다. */
+  /**
+   * @param analogInputs 채널 전압 저장소. 생략하면 `config.numChannels`개의 채널로 만든다.
+   * @throws RangeError `config.adcReferences`가 4개보다 많은데 `config.refs2Mask`가 없는 경우
+   */
   constructor(
     private cpu: CPU,
     private config: ADCConfig,
     readonly analogInputs = new AVRAnalogInputs(config.numChannels),
   ) {
     const { ADMUX, ADCSRA, ADCSRB, ADCL, ADCH } = config;
+    // ADMUX bit 3을 REFS2로 읽던 예전 설정이 뒤쪽 기준을 조용히 잃지 않게 한다.
+    if (config.adcReferences.length > 4 && !config.refs2Mask) {
+      throw new RangeError(
+        `ADCConfig.refs2Mask is required when adcReferences has more than 4 entries: ${config.adcReferences.length}`,
+      );
+    }
     cpu.addWriteHook(ADCSRA, 0xff, (value, oldValue, _addr, mask) => {
       const turningOff = !(value & ADEN) && !!(oldValue & ADEN);
       const turningOn = !!(value & ADEN) && !(oldValue & ADEN);
@@ -221,21 +259,28 @@ export class AVRADC {
       if (this.converting) {
         cpu.data[ADCSRA] |= ADSC;
       }
+      this.notifyMuxListeners();
       return true;
     });
     cpu.addWriteHook(ADMUX, 0xff, (value, oldValue) => {
       this.latchIfStarted();
       cpu.data[ADMUX] = value & config.admuxWritableMask;
+      if ((cpu.data[ADMUX] ^ oldValue) & this.extendingMask) {
+        this.extendNextConversion();
+      }
       if ((value ^ oldValue) & ADLAR) {
         this.renderDataRegisters();
       }
+      this.notifyMuxListeners();
       return true;
     });
-    // ACME는 아날로그 비교기가 훅을 걸 수 있게 남긴다. 혼자일 때는 저장까지 맡는다.
+    // ACME는 다른 모듈이 훅을 걸 수 있게 남긴다. 혼자일 때는 저장까지 맡는다.
+    // 아날로그 비교기는 훅을 걸지 않고 `addMuxListener`로 변화를 안다.
     cpu.addWriteHook(ADCSRB, 0xff & ~ACME, (value, oldValue) => {
       this.latchIfStarted();
       cpu.data[ADCSRB] = value & config.adcsrbWritableMask;
       this.triggerOnSourceChange(oldValue & ADTS_MASK, value & ADTS_MASK);
+      this.notifyMuxListeners();
       return true;
     });
     config.autoTriggerSources.forEach((source, adts) => {
@@ -261,11 +306,39 @@ export class AVRADC {
     cpu.addResetListener(() => this.reset());
   }
 
+  /** ADMUX, ADCSRA, ADCSRB를 쓰고 값을 저장한 뒤에 `listener`를 부른다. 리셋은 알리지 않는다. */
+  addMuxListener(listener: () => void) {
+    this.muxListeners.push(listener);
+  }
+
+  /**
+   * 아날로그 비교기가 음입력으로 쓰는 멀티플렉서 값(MUX5:0)이다.
+   * ACME가 1이고 ADEN이 0이 아니면 null이다(23.2).
+   */
+  get comparatorMux(): number | null {
+    const { ADCSRA, ADCSRB } = this.config;
+    const { data } = this.cpu;
+    return data[ADCSRB] & ACME && !(data[ADCSRA] & ADEN) ? this.muxValue : null;
+  }
+
+  private get muxValue() {
+    const { ADMUX, ADCSRB } = this.config;
+    const channel = this.cpu.data[ADMUX] & MUX_MASK;
+    return this.cpu.data[ADCSRB] & MUX5 ? channel | 0x20 : channel;
+  }
+
+  private notifyMuxListeners() {
+    for (const listener of this.muxListeners) {
+      listener();
+    }
+  }
+
   // 채널 전압과 기준·온도 전압은 칩 밖의 값이라 그대로 둔다.
   private reset() {
     const { ADMUX, ADCSRA, ADCSRB, ADCL, ADCH } = this.config;
     this.abortConversion();
     this.firstConversion = true;
+    this.referenceChanged = false;
     this.prescalerEpoch = 0;
     this.result = 0;
     this.dataLocked = false;
@@ -287,7 +360,7 @@ export class AVRADC {
     const divider = this.prescaler;
     const firstEdge = this.prescalerEpoch + divider / 2;
     const nextEdge = firstEdge + (Math.floor((cpu.cycles - firstEdge) / divider) + 1) * divider;
-    this.scheduleConversion(nextEdge, this.firstConversion ? FIRST_CONVERSION : NORMAL_CONVERSION);
+    this.scheduleConversion(nextEdge, this.takeTiming(NORMAL_CONVERSION));
   }
 
   // 트리거 에지로 시작하는 변환이다. 리셋한 프리스케일러의 첫 상승 에지에서 시작한다(Figure 24-6).
@@ -303,8 +376,33 @@ export class AVRADC {
     cpu.data[ADCSRA] |= ADSC;
     this.scheduleConversion(
       this.prescalerEpoch + this.prescaler / 2,
-      this.firstConversion ? FIRST_CONVERSION : NORMAL_CONVERSION,
+      this.takeTiming(NORMAL_CONVERSION),
     );
+  }
+
+  // 지금 예약하는 변환의 시각이다. 남아 있는 REFS 변경은 이 변환이 가져간다.
+  private takeTiming(timing: ConversionTiming) {
+    const extended = this.firstConversion || this.referenceChanged;
+    this.referenceChanged = false;
+    return extended ? FIRST_CONVERSION : timing;
+  }
+
+  // 바꾸면 변환이 길어지는 ADMUX 비트
+  private get extendingMask() {
+    const { referenceChangeExtendsConversion, refs2Mask = 0 } = this.config;
+    return referenceChangeExtendsConversion ? (REFS_MASK << REFS_SHIFT) | refs2Mask : 0;
+  }
+
+  // 시작 에지를 기다리는 변환은 새 기준으로 시작하므로 그 변환을 늘린다(17.6).
+  // 시작한 변환은 그대로 두고 다음 변환을 늘린다(17.13.1).
+  private extendNextConversion() {
+    const waiting = this.converting && !this.latchedInput && this.startCycle !== Infinity;
+    if (waiting) {
+      this.abortConversion();
+      this.scheduleConversion(this.startCycle, FIRST_CONVERSION, this.conversionDivider);
+    } else {
+      this.referenceChanged = true;
+    }
   }
 
   // 플래그가 0인 소스에서 1인 소스로 바꾸면 에지다. Free Running으로 바꾸는 것은 에지가 아니다(24.9.4).
@@ -330,11 +428,15 @@ export class AVRADC {
     return !!(this.cpu.data[source.flagRegister] & source.flagMask);
   }
 
-  // 분주비는 시작할 때의 값을 쓴다. 두 이벤트의 콜백이 고정이라 중단할 때 지울 수 있다.
-  private scheduleConversion(startCycle: number, { sample, complete }: ConversionTiming) {
+  // 분주비는 처음 예약할 때의 값이다. 두 이벤트의 콜백이 고정이라 중단할 때 지울 수 있다.
+  private scheduleConversion(
+    startCycle: number,
+    { sample, complete }: ConversionTiming,
+    divider = this.prescaler,
+  ) {
     const { cpu } = this;
-    const divider = this.prescaler;
     this.converting = true;
+    this.conversionDivider = divider;
     this.startCycle = startCycle;
     this.completeCycle = startCycle + complete * divider;
     this.latchedInput = null;
@@ -363,13 +465,21 @@ export class AVRADC {
   }
 
   private latchSelection() {
-    const { ADMUX, ADCSRB, muxInputMask, muxChannels } = this.config;
-    let channel = this.cpu.data[ADMUX] & MUX_MASK;
-    if (this.cpu.data[ADCSRB] & MUX5) {
-      channel |= 0x20;
+    const { ADCSRB, muxInputMask, muxChannels, polarityReversalMask = 0 } = this.config;
+    const { differentialAlwaysBipolar, bipolarInputMask = 0 } = this.config;
+    const control = this.cpu.data[ADCSRB];
+    let input = muxChannels[this.muxValue & muxInputMask] ?? fallbackMuxInput;
+    const differential = input.type === ADCMuxInputType.Differential;
+    // 에뮬레이터 정책: 데이터시트의 채널 표에 IPR 열이 없어 이름대로 양과 음을 맞바꾼다(17.13.4).
+    if (input.type === ADCMuxInputType.Differential && control & polarityReversalMask) {
+      const { positiveChannel, negativeChannel } = input;
+      input = { ...input, positiveChannel: negativeChannel, negativeChannel: positiveChannel };
     }
-    this.latchedInput = muxChannels[channel & muxInputMask] ?? fallbackMuxInput;
+    this.latchedInput = input;
     this.latchedReference = this.referenceVoltageType;
+    // 에뮬레이터 정책: BIN은 채널과 함께 변환을 시작할 때의 값을 쓴다.
+    this.latchedBipolar =
+      differential && (!!differentialAlwaysBipolar || !!(control & bipolarInputMask));
   }
 
   private readonly sampleEvent = () => {
@@ -383,8 +493,7 @@ export class AVRADC {
     const control = cpu.data[ADCSRA];
     let result = 0;
     if (control & ADEN) {
-      const rawValue = (this.sampledVoltage / this.voltageOf(this.latchedReference)) * 1024;
-      result = Math.min(Math.max(Math.floor(rawValue), 0), 1023);
+      result = this.toCode(this.sampledVoltage / this.voltageOf(this.latchedReference));
       this.firstConversion = false;
     }
     this.converting = false;
@@ -399,13 +508,23 @@ export class AVRADC {
       control & ADATE &&
       autoTriggerSources[cpu.data[ADCSRB] & ADTS_MASK] === 'free-running'
     ) {
-      this.scheduleConversion(this.completeCycle, FREE_RUNNING_CONVERSION);
+      this.scheduleConversion(this.completeCycle, this.takeTiming(FREE_RUNNING_CONVERSION));
       this.latchSelection();
     } else {
       cpu.data[ADCSRA] &= ~ADSC;
     }
     cpu.setInterruptFlag(this.ADC);
   };
+
+  // 기준에 대한 입력의 비를 10비트 결과로 바꾼다. 차동 입력의 전압에는 이득이 이미 곱해져 있다.
+  // 에뮬레이터 정책: 두 코드 사이의 값은 아래로 내린다.
+  private toCode(ratio: number) {
+    if (this.latchedBipolar) {
+      // 부호와 9비트다. 음수는 2의 보수 10비트로 둔다.
+      return Math.min(Math.max(Math.floor(ratio * 512), -512), 511) & 0x3ff;
+    }
+    return Math.min(Math.max(Math.floor(ratio * 1024), 0), 1023);
+  }
 
   private renderDataRegisters() {
     const { ADMUX, ADCL, ADCH } = this.config;
@@ -445,9 +564,9 @@ export class AVRADC {
   }
 
   get referenceVoltageType() {
-    const { ADMUX, adcReferences } = this.config;
+    const { ADMUX, adcReferences, refs2Mask = 0 } = this.config;
     let refs = (this.cpu.data[ADMUX] >> REFS_SHIFT) & REFS_MASK;
-    if (adcReferences.length > 4 && this.cpu.data[ADMUX] & REFS2) {
+    if (this.cpu.data[ADMUX] & refs2Mask) {
       refs |= 0x4;
     }
     return adcReferences[refs] ?? ADCReference.Reserved;

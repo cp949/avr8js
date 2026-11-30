@@ -8,6 +8,7 @@
 
 import { ResetCause } from '../cpu/cpu';
 import { ADCConfig, ADCMuxConfiguration, ADCMuxInputType, ADCReference } from '../peripherals/adc';
+import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator';
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type {
@@ -311,15 +312,42 @@ function usart(base: u16, rxCompleteInterrupt: u8): USARTConfig {
   };
 }
 
-// Table 26-4의 단일 입력과 1.1V·0V. MUX5는 ADC8~15 쪽을 고른다.
-// 차동 입력(0x08~0x1D, 0x28~0x3D)은 결과가 2의 보수라 AVRADC가 만들지 못해 넣지 않는다.
+// Table 26-4. MUX5(ADCSRB)는 ADC8~15 쪽을 고른다. 0x3E와 0x3F는 예약이다.
 const muxChannels: ADCMuxConfiguration = {
   0x1e: { type: ADCMuxInputType.Constant, voltage: 1.1 },
   0x1f: { type: ADCMuxInputType.Constant, voltage: 0 },
 };
+
+function differential(positiveChannel: number, negativeChannel: number, gain: number) {
+  return { type: ADCMuxInputType.Differential, positiveChannel, negativeChannel, gain } as const;
+}
+
 for (let channel = 0; channel < 8; channel++) {
   muxChannels[channel] = { type: ADCMuxInputType.SingleEnded, channel };
   muxChannels[0x20 + channel] = { type: ADCMuxInputType.SingleEnded, channel: 8 + channel };
+}
+
+// 차동 입력의 배치는 두 MUX5 묶음이 같고 채널 번호만 8 다르다.
+for (const [mux5, first] of [
+  [0, 0],
+  [0x20, 8],
+]) {
+  // 0x08~0x0F: 음 채널 ADC0(ADC8)과 ADC2(ADC10)마다 10배 두 칸, 200배 두 칸
+  [first, first + 2].forEach((negative, group) => {
+    [10, 200].forEach((gain, step) => {
+      const code = mux5 + 0x08 + group * 4 + step * 2;
+      muxChannels[code] = differential(negative, negative, gain);
+      muxChannels[code + 1] = differential(negative + 1, negative, gain);
+    });
+  });
+  // 0x10~0x17: ADC1(ADC9)에 대한 1배
+  for (let index = 0; index < 8; index++) {
+    muxChannels[mux5 + 0x10 + index] = differential(first + index, first + 1, 1);
+  }
+  // 0x18~0x1D: ADC2(ADC10)에 대한 1배
+  for (let index = 0; index < 6; index++) {
+    muxChannels[mux5 + 0x18 + index] = differential(first + index, first + 2, 1);
+  }
 }
 
 const adc: ADCConfig = {
@@ -345,6 +373,8 @@ const adc: ADCConfig = {
   numChannels: 16,
   muxInputMask: 0x3f,
   muxChannels,
+  // 차동 결과는 2의 보수다(26.7).
+  differentialAlwaysBipolar: true,
   // Table 26-3
   adcReferences: [
     ADCReference.AREF,
@@ -352,6 +382,15 @@ const adc: ADCConfig = {
     ADCReference.Internal1V1,
     ADCReference.Internal2V56,
   ],
+};
+
+// 벡터는 Table 14-1, 음입력의 MUX5와 MUX2:0은 Table 25-1이다.
+const comparator: AVRAnalogComparatorConfig = {
+  ACSR: 0x50,
+  interrupt: 0x38,
+  muxBits: 4,
+  inputCapture: true,
+  bandgapVoltage: 1.1,
 };
 
 const spi: SPIConfig = {
@@ -448,6 +487,7 @@ export const atmega2560 = {
     usart3: usart(0x130, 0x6c),
   },
   adc,
+  comparator,
   spi,
   twi,
   eeprom,

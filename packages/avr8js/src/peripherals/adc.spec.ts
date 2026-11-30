@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { atmega2560 } from '../chips/atmega2560';
 import { atmega328p } from '../chips/atmega328p';
+import { attiny85 } from '../chips/attiny85';
 import { CPU } from '../cpu/cpu';
 import { avrInstruction } from '../cpu/instruction';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
@@ -629,6 +630,36 @@ describe('ADCSRB의 비트 소유', () => {
   });
 });
 
+describe('ADCConfig 검사', () => {
+  const eightReferences = attiny85.adc!.adcReferences;
+
+  // ADMUX bit 3을 REFS2로 읽지 않으므로 refs2Mask가 없으면 뒤쪽 4개 기준을 고를 수 없다.
+  it('기준이 4개보다 많은데 refs2Mask가 없으면 생성자가 예외를 낸다', () => {
+    const cpu = new CPU(new Uint16Array(1024));
+
+    expect(() => new AVRADC(cpu, { ...adcConfig, adcReferences: eightReferences })).toThrow(
+      RangeError,
+    );
+    expect(
+      () => new AVRADC(cpu, { ...adcConfig, adcReferences: eightReferences.slice(0, 5) }),
+    ).toThrow(RangeError);
+  });
+
+  it('칩 설정 묶음과 기준이 4개 이하인 설정은 예외 없이 만든다', () => {
+    for (const config of [atmega328p.adc, atmega2560.adc, attiny85.adc!]) {
+      expect(() => new AVRADC(new CPU(new Uint16Array(1024)), config)).not.toThrow();
+    }
+    expect(
+      () =>
+        new AVRADC(new CPU(new Uint16Array(1024)), {
+          ...attiny85.adc!,
+          adcReferences: eightReferences.slice(0, 4),
+          refs2Mask: undefined,
+        }),
+    ).not.toThrow();
+  });
+});
+
 describe('ADC 입력 전압', () => {
   function convertDefault(admux: number, setup: (adc: AVRADC) => void = () => {}) {
     const cpu = new CPU(new Uint16Array(1024));
@@ -682,6 +713,34 @@ describe('ADC 입력 전압', () => {
 
   it('에뮬레이터 정책: ATmega328P의 REFS=10은 AVCC로 계산한다', () => {
     expect(convertDefault(REFS1 | 14)).toBe(Math.floor((1.1 / 5) * 1024));
+  });
+
+  // Table 24-4의 1001~1101과 Table 26-4의 0x3E·0x3F는 예약이다. 데이터시트는 결과를 정하지 않는다.
+  it.each([
+    ['ATmega328P', adcConfig, [9, 10, 11, 12, 13]],
+    ['ATmega2560', atmega2560.adc, [0x3e, 0x3f]],
+  ])('에뮬레이터 정책: %s의 예약 MUX 코드는 0V 상수 입력이다', (_name, config, codes) => {
+    for (const mux of codes) {
+      const cpu = new CPU(new Uint16Array(1024));
+      const adc = new AVRADC(cpu, config);
+      for (let channel = 0; channel < config.numChannels; channel++) {
+        adc.analogInputs.setChannel(channel, 2);
+      }
+      const inputs: ADCMuxInput[] = [];
+      const readDefault = adc.readVoltage;
+      adc.readVoltage = (input) => {
+        inputs.push(input);
+        return readDefault(input);
+      };
+      // ATmega2560의 MUX5는 ADCSRB bit 3이다.
+      cpu.writeData(ADCSRB, (mux >> 5) << 3);
+      cpu.writeData(ADMUX, REFS0 | (mux & 0x1f));
+      cpu.writeData(ADCSRA, ADEN | ADSC);
+      advance(cpu, 25.5 * 2);
+
+      expect(inputs, `MUX ${mux}`).toEqual([{ type: ADCMuxInputType.Constant, voltage: 0 }]);
+      expect(cpu.data[ADCL] | (cpu.data[ADCH] << 8), `MUX ${mux}`).toBe(0);
+    }
   });
 });
 

@@ -4,11 +4,12 @@
 /**
  * ATtiny85 설정 묶음이다. 값은 데이터시트 2586Q에서 옮겼다.
  * 인터럽트 벡터는 Table 9-1의 Program Address(워드 주소)다.
- * ADC는 넣지 않았다. REFS2가 ADMUX bit 4인데 AVRADC는 bit 3을 REFS2로 읽는다(Table 17-3).
  * USI는 설정 객체가 없다. `AVRUSI`가 ATtiny85의 레지스터와 벡터를 가진다.
  */
 
 import { ResetCause } from '../cpu/cpu';
+import { ADCConfig, ADCMuxConfiguration, ADCMuxInputType, ADCReference } from '../peripherals/adc';
+import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator';
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type { AVRPortConfig } from '../peripherals/gpio';
@@ -150,6 +151,82 @@ const eeprom: AVREEPROMConfig = {
   writeCycles: 14400, // 1.8ms at 8MHz
 };
 
+// 벡터는 Table 9-1, 음입력의 MUX1:0은 Table 16-1이다. ACSR에 ACIC가 없다(16.2.2).
+const comparator: AVRAnalogComparatorConfig = {
+  ACSR: 0x28,
+  interrupt: 0x07,
+  muxBits: 2,
+  inputCapture: false,
+  bandgapVoltage: 1.1,
+};
+
+function differential(positiveChannel: number, negativeChannel: number, gain: number) {
+  return { type: ADCMuxInputType.Differential, positiveChannel, negativeChannel, gain } as const;
+}
+
+// Table 17-4. 0b1110은 정의가 없고 0b1111은 온도 센서다.
+const muxChannels: ADCMuxConfiguration = {
+  0x0: { type: ADCMuxInputType.SingleEnded, channel: 0 }, // PB5
+  0x1: { type: ADCMuxInputType.SingleEnded, channel: 1 }, // PB2
+  0x2: { type: ADCMuxInputType.SingleEnded, channel: 2 }, // PB4
+  0x3: { type: ADCMuxInputType.SingleEnded, channel: 3 }, // PB3
+  0x4: differential(2, 2, 1),
+  0x5: differential(2, 2, 20),
+  0x6: differential(2, 3, 1),
+  0x7: differential(2, 3, 20),
+  0x8: differential(0, 0, 1),
+  0x9: differential(0, 0, 20),
+  0xa: differential(0, 1, 1),
+  0xb: differential(0, 1, 20),
+  0xc: { type: ADCMuxInputType.Constant, voltage: 1.1 }, // 밴드갭
+  0xd: { type: ADCMuxInputType.Constant, voltage: 0 },
+  0xf: { type: ADCMuxInputType.Temperature },
+};
+
+const adc: ADCConfig = {
+  ADMUX: 0x27,
+  ADCSRA: 0x26,
+  ADCSRB: 0x23,
+  ADCL: 0x24,
+  ADCH: 0x25,
+  admuxWritableMask: 0xff,
+  // bit 4:3은 예약이다(17.13.4).
+  adcsrbWritableMask: 0xe7,
+  // Table 17-6. 111은 표에 없다.
+  autoTriggerSources: [
+    'free-running',
+    { flagRegister: 0x28, flagMask: 1 << 4 }, // ACI
+    { flagRegister: GIFR, flagMask: 1 << 6 }, // INTF0
+    { flagRegister: TIFR, flagMask: 1 << 4 }, // OCF0A
+    { flagRegister: TIFR, flagMask: 1 << 1 }, // TOV0
+    { flagRegister: TIFR, flagMask: 1 << 3 }, // OCF0B
+    { flagRegister: GIFR, flagMask: 1 << 5 }, // PCIF
+    null,
+  ],
+  adcInterrupt: 0x08,
+  numChannels: 4,
+  muxInputMask: 0xf,
+  muxChannels,
+  // Table 17-3. 색인은 REFS2, REFS1, REFS0이다. 011은 예약이다.
+  adcReferences: [
+    ADCReference.AVCC,
+    ADCReference.AREF,
+    ADCReference.Internal1V1,
+    ADCReference.Reserved,
+    ADCReference.AVCC,
+    ADCReference.AREF,
+    ADCReference.Internal2V56,
+    ADCReference.Internal2V56,
+  ],
+  refs2Mask: 1 << 4,
+  referenceChangeExtendsConversion: true,
+  bipolarInputMask: 1 << 7, // BIN
+  polarityReversalMask: 1 << 5, // IPR
+  // 에뮬레이터 정책: 데이터시트는 +25°C의 값을 300 LSB로만 적는다(Table 17-2).
+  // 1.1V 기준에서 300이 나오는 전압이다.
+  temperatureVoltage: (300 * 1.1) / 1024,
+};
+
 const watchdog: WatchdogConfig = {
   watchdogInterrupt: 0x0c,
   MCUSR: 0x54,
@@ -189,6 +266,8 @@ export const attiny85 = {
   timers: { timer0 },
   attinyTimer1,
   ports: { portB },
+  adc,
+  comparator,
   eeprom,
   watchdog,
   clock,

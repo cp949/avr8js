@@ -29,7 +29,7 @@
 - `cpu.cycles`. 시간은 계속 흐른다. `AVRClock.timeMillis`도 이어진다.
 - 레지스터 파일 r0~r31, SRAM, 플래시.
 - 등록: 쓰기 훅, 읽기 훅, 리셋 리스너, `AVRIOPort.addListener`와 `addPinEdgeListener`의 구독, 주변장치의 콜백 속성.
-- 칩 밖의 값: `setPin`으로 구동한 핀 레벨, `AVRAnalogInputs`의 채널 전압, ADC의 `avcc`·`aref`·`temperatureVoltage`, EEPROM 내용, `AVRTWI.eventHandler`가 가진 버스 상태.
+- 칩 밖의 값: `setPin`으로 구동한 핀 레벨, `AVRAnalogInputs`의 채널 전압과 비교기 핀 전압, ADC의 `avcc`·`aref`·`temperatureVoltage`, EEPROM 내용, `AVRTWI.eventHandler`가 가진 버스 상태.
 
 ## 리셋 컨트롤러가 없는 경우
 
@@ -55,20 +55,22 @@
 
 ## 주변장치별 동작
 
-| 주변장치                   | 리셋 결과                                                                                                                              |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `AVRIOPort`                | DDR, PORT, DIDRn, 외부 인터럽트와 PCINT의 레지스터·에지 요청·low 레벨 요청을 지운다. PIN은 외부 구동 값이다.                           |
-| `AVRTimer`, `ATtinyTimer1` | 레지스터, 카운터, TEMP를 0으로 두고 위로 센다. ATtiny85 OCR1C는 `0xFF`다. 카운트 이벤트, 외부 클록 구독, 핀 덮어쓰기를 푼다.           |
-| `AVRTimer`의 입력 캡처     | 대기 중인 변화와 그 클록 이벤트를 지우고 소스를 ICPn 핀으로 되돌린다. 핀 구독은 남는다. [입력 캡처](07-input-capture.md)를 따른다.     |
-| `AVRClock`                 | CLKPR은 CKDIV8 퓨즈가 정하는 값이다. 프로그램하지 않으면 0(분주 1), 프로그램하면 `0x03`(분주 8)이다. 분주 변경 허용 구간을 닫는다.     |
-| `AVRADC`                   | 레지스터를 0으로 두고 진행 중인 변환과 데이터 잠금을 버린다. 다음 첫 변환은 25 ADC 클록이다. [ADC](08-adc.md)를 따른다.                |
-| `AVREEPROM`                | 쓰기 중이면 쓰기를 계속하고 EEPE와 EEPM1:0을 완료까지 유지한다. 아니면 EECR을 0으로 둔다. EEDR, EEAR은 0이다.                          |
-| `AVRUSART`                 | UCSRnA `0x20`, UCSRnB 0, UCSRnC `0x06`, UBRRn 0이다. 송신 버퍼, 시프트 레지스터, 프레임 끝 이벤트를 버린다. 수신과 라인 버퍼도 버린다. |
-| `AVRSPI`                   | SPCR, SPSR, SPDR은 0이다. 전송 중 상태를 푼다.                                                                                         |
-| `AVRTWI`                   | TWSR `0xF8`, TWDR `0xFF`, TWAR `0xFE`, 나머지는 0이다. 동작 중이었으면 그 동작의 늦은 `complete*`를 무시한다.                          |
-| `AVRUSI`                   | 레지스터를 0으로 두고 데이터 핀의 덮어쓰기, open-collector, 풀업 끄기를 푼다.                                                          |
-| `AVRWatchdog`              | "워치독과 WDRF" 절을 따른다.                                                                                                           |
+| 주변장치                   | 리셋 결과                                                                                                                                    |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AVRIOPort`                | DDR, PORT, DIDRn, 외부 인터럽트와 PCINT의 레지스터·에지 요청·low 레벨 요청을 지운다. PIN은 외부 구동 값이다.                                 |
+| `AVRTimer`, `ATtinyTimer1` | 레지스터, 카운터, TEMP를 0으로 두고 위로 센다. ATtiny85 OCR1C는 `0xFF`다. 카운트 이벤트, 외부 클록 구독, 핀 덮어쓰기를 푼다.                 |
+| `AVRTimer`의 입력 캡처     | 대기 중인 변화와 그 클록 이벤트를 지우고 소스를 ICPn 핀으로 되돌린다. 핀 구독은 남는다. [입력 캡처](07-input-capture.md)를 따른다.           |
+| `AVRClock`                 | CLKPR은 CKDIV8 퓨즈가 정하는 값이다. 프로그램하지 않으면 0(분주 1), 프로그램하면 `0x03`(분주 8)이다. 분주 변경 허용 구간을 닫는다.           |
+| `AVRADC`                   | 레지스터를 0으로 두고 진행 중인 변환과 데이터 잠금을 버린다. 다음 첫 변환은 25 ADC 클록이다. [ADC](08-adc.md)를 따른다.                      |
+| `AVRAnalogComparator`      | 대기 중인 동기화를 버리고 ACSR을 지운 뒤 ACO를 현재 입력에 맞춘다. ACI는 세우지 않는다. [아날로그 비교기](09-analog-comparator.md)를 따른다. |
+| `AVREEPROM`                | 쓰기 중이면 쓰기를 계속하고 EEPE와 EEPM1:0을 완료까지 유지한다. 아니면 EECR을 0으로 둔다. EEDR, EEAR은 0이다.                                |
+| `AVRUSART`                 | UCSRnA `0x20`, UCSRnB 0, UCSRnC `0x06`, UBRRn 0이다. 송신 버퍼, 시프트 레지스터, 프레임 끝 이벤트를 버린다. 수신과 라인 버퍼도 버린다.       |
+| `AVRSPI`                   | SPCR, SPSR, SPDR은 0이다. 전송 중 상태를 푼다.                                                                                               |
+| `AVRTWI`                   | TWSR `0xF8`, TWDR `0xFF`, TWAR `0xFE`, 나머지는 0이다. 동작 중이었으면 그 동작의 늦은 `complete*`를 무시한다.                                |
+| `AVRUSI`                   | 레지스터를 0으로 두고 데이터 핀의 덮어쓰기, open-collector, 풀업 끄기를 푼다.                                                                |
+| `AVRWatchdog`              | "워치독과 WDRF" 절을 따른다.                                                                                                                 |
 
+- `AVRAnalogComparator`는 리셋 전 ACIC가 1이었으면 `captureSink`의 소스를 끈다. 리셋 리스너가 없는 sink를 위한 호출이다.
 - 한 레지스터를 다른 모듈과 나눠 쓰는 경우에는 자기 비트만 지운다. 타이머의 TIFR, TIMSK, GTCCR과 ATtiny85 MCUCR의 GPIO ISC 비트가 해당한다.
 - 포트가 입력이 되면서 생긴 핀 변화는 `GPIOListener`와 핀 에지 리스너에 전달된다. 이 변화는 인터럽트를 남기지 않는다.
 

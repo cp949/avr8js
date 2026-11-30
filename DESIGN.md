@@ -12,3 +12,4 @@
 | [06-serial-and-external-interrupt.md](docs/design/06-serial-and-external-interrupt.md) | INTn의 에지·low 레벨 요청, USART 송신 버퍼, TWI 상태와 동작 중단, USI 플래그    |
 | [07-input-capture.md](docs/design/07-input-capture.md)                                 | 입력 캡처의 대기열, 지난 사이클의 TCNTn, TOP 도달 ICFn, ICRn 접근               |
 | [08-adc.md](docs/design/08-adc.md)                                                     | ADC의 변환 일정, 채널 고정, 자동 트리거와 플래그 감시, 데이터 레지스터 잠금     |
+| [09-analog-comparator.md](docs/design/09-analog-comparator.md)                         | 아날로그 비교기의 입력 선택, ACO 동기화, 인터럽트, 입력 캡처 연결               |

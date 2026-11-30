@@ -8,6 +8,7 @@
 
 import { ResetCause } from '../cpu/cpu';
 import { ADCConfig, ADCMuxConfiguration, ADCMuxInputType, ADCReference } from '../peripherals/adc';
+import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator';
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type {
@@ -301,6 +302,15 @@ const adc: ADCConfig = {
   ],
 };
 
+// 벡터는 Table 12-6, 음입력의 MUX2:0은 Table 23-1, 밴드갭 전형값은 Table 29-11이다.
+const comparator: AVRAnalogComparatorConfig = {
+  ACSR: 0x50,
+  interrupt: 0x2e,
+  muxBits: 3,
+  inputCapture: true,
+  bandgapVoltage: 1.1,
+};
+
 const spi: SPIConfig = {
   spiInterrupt: 0x22,
   SPCR: 0x4c,
@@ -369,6 +379,7 @@ export const atmega328p = {
   ports: { portB, portC, portD },
   usarts: { usart0 },
   adc,
+  comparator,
   spi,
   twi,
   eeprom,

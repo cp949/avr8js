@@ -7,6 +7,7 @@
  */
 
 import type { ADCConfig } from '../peripherals/adc';
+import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator';
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type { AVRPortConfig } from '../peripherals/gpio';
@@ -83,6 +84,6 @@ export interface AVRChipConfig {
   /** 자기 프로그래밍(SPM) 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
   spm?: never;
 
-  /** 아날로그 비교기 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
-  comparator?: never;
+  /** 아날로그 비교기 설정. 비교기가 없는 칩은 생략한다. */
+  comparator?: AVRAnalogComparatorConfig;
 }

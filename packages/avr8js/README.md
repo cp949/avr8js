@@ -93,20 +93,21 @@ while (cpu.cycles < 1_600_000) {
 
 주변장치는 `CPU`를 받아 생성한다. 설정 객체가 레지스터 주소와 인터럽트 벡터를 정한다. 설정은 칩 설정 묶음에서 가져온다.
 
-| 주변장치         | 클래스               | `atmega328p`의 설정               |
-| ---------------- | -------------------- | --------------------------------- |
-| 8·16비트 타이머  | `AVRTimer`           | `timers.timer0` ~ `timers.timer2` |
-| ATtiny Timer1    | `ATtinyTimer1`       | 없음. `attiny85.attinyTimer1`     |
-| GPIO 포트        | `AVRIOPort`          | `ports.portB` ~ `ports.portD`     |
-| USART            | `AVRUSART`           | `usarts.usart0`                   |
-| SPI              | `AVRSPI`             | `spi`                             |
-| TWI(I2C)         | `AVRTWI`             | `twi`                             |
-| USI              | `AVRUSI`             | 없음. 포트와 핀 번호를 받는다     |
-| ADC              | `AVRADC`             | `adc`                             |
-| EEPROM           | `AVREEPROM`          | `eeprom`                          |
-| 시스템 클록 분주 | `AVRClock`           | `clock`                           |
-| 워치독           | `AVRWatchdog`        | `watchdog`                        |
-| 리셋 원인        | `AVRResetController` | `cpu.reset`                       |
+| 주변장치         | 클래스                | `atmega328p`의 설정               |
+| ---------------- | --------------------- | --------------------------------- |
+| 8·16비트 타이머  | `AVRTimer`            | `timers.timer0` ~ `timers.timer2` |
+| ATtiny Timer1    | `ATtinyTimer1`        | 없음. `attiny85.attinyTimer1`     |
+| GPIO 포트        | `AVRIOPort`           | `ports.portB` ~ `ports.portD`     |
+| USART            | `AVRUSART`            | `usarts.usart0`                   |
+| SPI              | `AVRSPI`              | `spi`                             |
+| TWI(I2C)         | `AVRTWI`              | `twi`                             |
+| USI              | `AVRUSI`              | 없음. 포트와 핀 번호를 받는다     |
+| ADC              | `AVRADC`              | `adc`                             |
+| 아날로그 비교기  | `AVRAnalogComparator` | `comparator`                      |
+| EEPROM           | `AVREEPROM`           | `eeprom`                          |
+| 시스템 클록 분주 | `AVRClock`            | `clock`                           |
+| 워치독           | `AVRWatchdog`         | `watchdog`                        |
+| 리셋 원인        | `AVRResetController`  | `cpu.reset`                       |
 
 - `atmega2560`은 같은 필드에 `timers.timer0` ~ `timers.timer5`, `usarts.usart0` ~ `usarts.usart3`, `ports.portA` ~ `ports.portL`(`portI`는 없다)을 둔다.
 - 설정 인자에는 기본값이 없다. `AVRClock`과 `AVREEPROM`도 설정을 넘겨야 한다.
@@ -232,7 +233,7 @@ console.log('간격:', readICR1() - first); // 간격: 510
 - 에지에서 캡처까지의 지연은 3사이클이다. 데이터시트에 정확한 값이 없어 정한 값이다.
 - TOP이 ICRn인 모드(WGM 8, 10, 12, 14)에서는 ICPn이 끊기고, 카운터가 TOP을 지날 때 ICFn이 선다.
 - ICRn은 TOP이 ICRn인 모드에서만 쓸 수 있다. 펌웨어는 WGM을 먼저 쓰고 ICRn을 쓴다.
-- 아날로그 비교기는 없다. 비교기를 직접 모델링하면 `InputCaptureAnalogSink`의 두 메서드를 Timer1에 호출한다.
+- `AVRAnalogComparator`에 Timer1을 넘기면 ACIC로 비교기 출력을 캡처 소스로 고른다. 비교기를 직접 모델링하면 `InputCaptureAnalogSink`의 두 메서드를 Timer1에 호출한다.
 - `AVRTimerConfig`를 직접 만들면 `ICF`, `ICIE`, `captureInputPort`, `captureInputPin`, `analogCaptureSource`를 채운다. 캡처가 없으면 숫자는 0, `analogCaptureSource`는 `false`다. `TIMSKReserved`는 선택이다.
 
 내부 상태와 모델의 한계는 [입력 캡처](https://github.com/cp949/avr8js/blob/main/docs/design/07-input-capture.md)에 있다.
@@ -243,7 +244,11 @@ console.log('간격:', readICR1() - first); // 간격: 510
 
 - 채널 전압은 `adc.analogInputs.setChannel(channel, volts)`로 정한다. `AVRAnalogInputs`를 생성자의 세 번째 인자로 넘길 수 있다.
 - `adc.readVoltage`를 바꿔 끼우면 샘플앤홀드 시점에 전압을 계산한다. 인자는 선택한 입력(`ADCMuxInput`)이고 반환값은 전압이다.
-- 기준 전압은 `adc.avcc`, `adc.aref`다. 온도 센서 전압은 `adc.temperatureVoltage`이고 기본값은 0.314V다.
+- 기준 전압은 `adc.avcc`, `adc.aref`다. `attiny85`의 VCC 기준은 `adc.avcc`다.
+- 온도 센서 전압은 `adc.temperatureVoltage`다. 기본값은 `atmega328p`가 0.314V, `attiny85`가 1.1V 기준에서 300이 나오는 전압이다.
+- 차동 채널의 `readVoltage` 인자는 두 채널 번호와 이득이다. 반환값은 이득을 곱한 전압 차이다.
+- `atmega2560`의 차동 결과는 2의 보수 10비트다. `attiny85`는 ADCSRB의 BIN이 1일 때 2의 보수이고, 0이면 음수 차이를 0으로 낸다.
+- `ADCConfig`를 직접 만들 때 기준을 4개보다 많이 두면 REFS2 비트를 `refs2Mask`에 정한다. 정하지 않으면 `AVRADC` 생성자가 `RangeError`를 낸다.
 - 자동 트리거 소스는 `setInterruptFlag`로 서는 플래그다. 플래그를 지워야 다음 이벤트가 다시 트리거한다. 타이머 인터럽트를 켜지 않으면 펌웨어가 직접 지운다.
 - `cpu.readData`로 ADCL을 읽으면 ADCH를 읽을 때까지 결과가 갱신되지 않는다. 화면 표시처럼 값만 볼 때는 `cpu.data`를 읽는다.
 - DIDRn은 `AVRIOPort`가 처리한다. 차단한 핀의 PIN 비트는 0이다. 핀 변화 인터럽트를 켠 핀은 차단하지 않는다.
@@ -281,6 +286,55 @@ console.log(results.join(', ')); // 204, 409, 614
 ```
 
 시각 규칙과 에뮬레이터 정책은 [ADC](https://github.com/cp949/avr8js/blob/main/docs/design/08-adc.md)에 있다.
+
+## 아날로그 비교기
+
+`AVRAnalogComparator`는 두 전압을 비교해 ACO를 정한다. ACSR의 인터럽트, 밴드갭 입력(ACBG), ADC 멀티플렉서 음입력(ACME), 입력 캡처 연결(ACIC), ADC 자동 트리거를 지원한다.
+
+- 생성자는 `new AVRAnalogComparator(cpu, config, adc, timer1)`이다. 뒤의 두 인자는 생략할 수 있다.
+  - `adc`가 없으면 ACME를 무시한다.
+  - `timer1`이 없으면 ACIC는 아무것도 연결하지 않는다. `attiny85`에는 ACIC가 없다.
+- AIN0, AIN1의 전압은 `comparator.analogInputs.setComparatorPin('AIN0', volts)`로 정한다. 핀의 디지털 레벨과 상관없다.
+- `adc`를 넘기면 `comparator.analogInputs`와 `adc.analogInputs`는 같은 객체다.
+- ACO는 비교 결과가 바뀌고 `comparator.syncCycles`(기본값 2) 사이클 뒤에 바뀐다.
+- 생성과 리셋 때의 ACO는 ACI를 세우지 않는다. 그 뒤에 전압을 바꾸면 ACIS에 맞는 변화가 ACI를 세운다.
+
+AIN1의 전압이 밴드갭 1.1V 아래로 내려가는 간격을 Timer1로 잰다.
+
+```js
+import { AVRAnalogComparator, AVRTimer, CPU, atmega328p, avrInstruction } from '@cp949/avr8js';
+
+const { memory, timers } = atmega328p;
+const cpu = new CPU(new Uint16Array(memory.flashBytes / 2), memory); // 빈 플래시는 NOP이다.
+const timer1 = new AVRTimer(cpu, timers.timer1);
+const comparator = new AVRAnalogComparator(cpu, atmega328p.comparator, null, timer1);
+const setAIN1 = (volts) => comparator.analogInputs.setComparatorPin('AIN1', volts);
+setAIN1(3);
+
+function run(cycles) {
+  const end = cpu.cycles + cycles;
+  while (cpu.cycles < end) {
+    avrInstruction(cpu);
+    cpu.tick();
+  }
+}
+const readICR1 = () => cpu.readData(0x86) | (cpu.readData(0x87) << 8);
+
+cpu.writeData(0x50, 0x44); // ACSR: ACBG, ACIC
+cpu.writeData(0x81, 0x41); // TCCR1B: ICES1, 분주 1
+run(100);
+setAIN1(0);
+run(10);
+console.log('ACO:', (cpu.data[0x50] >> 5) & 1); // ACO: 1
+const first = readICR1();
+setAIN1(3);
+run(500);
+setAIN1(0);
+run(10);
+console.log('간격:', readICR1() - first); // 간격: 510
+```
+
+입력 선택과 에뮬레이터 정책은 [아날로그 비교기](https://github.com/cp949/avr8js/blob/main/docs/design/09-analog-comparator.md)에 있다.
 
 ## 핀 출력 덮어쓰기
 
@@ -359,9 +413,9 @@ while (cpu.cycles < 100) {
 
 - 타이머의 출력 비교와 외부 클록은 해당 핀의 포트를 만들어야 동작한다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
-  - ADC 차동 입력. 채널 표에 없어 선택하면 0V를 읽는다.
+  - ADC 차동 변환의 CKADC2 동기화(13·14 ADC 클록). 차동 변환도 단일 입력과 같은 시간이 걸린다.
   - 슬립 모드에 들어갈 때의 ADC 변환 시작.
-  - Timer2의 비동기 모드, 아날로그 비교기.
+  - Timer2의 비동기 모드.
   - 외부 메모리 인터페이스(XMEM). RAMEND(`0x21FF`) 뒤에 쓴 값은 버린다. 프로그램이 LD·LDS로 읽으면 0이다.
   - JTAG. `ResetCause.JTAG`로 리셋하면 JTRF만 남는다.
   - 포트에 없는 핀(PG6, PG7)의 비트는 일반 메모리처럼 저장한다.
@@ -408,8 +462,8 @@ while (cpu.cycles < 100) {
 - USI는 설정 객체가 없다. `new AVRUSI(cpu, portB, ports.portB.PIN, dataPin, clockPin)`으로 만든다.
 - `eeprom`의 쓰기·지우기 시간은 8MHz 기준의 사이클 수다. 다른 주파수로 실행하면 `eraseCycles`와 `writeCycles`를 바꾼다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
-  - ADC. `AVRADC`는 ATtiny85의 REFS2 위치(ADMUX bit 4)를 읽지 못해 설정이 없다.
-  - 아날로그 비교기, Timer1의 PLL 클록과 데드타임 발생기, 반전 출력(OC1A·OC1B의 상보 핀).
+  - 슬립 모드에 들어갈 때의 ADC 변환 시작.
+  - Timer1의 PLL 클록과 데드타임 발생기, 반전 출력(OC1A·OC1B의 상보 핀).
 
 ## avr8js에서 옮겨 오기
 
@@ -434,6 +488,7 @@ import { CPU, avrInstruction } from '@cp949/avr8js';
 | `adc.onADCRead`와 `adc.completeADCRead(value)`                          | `adc.readVoltage`가 전압을 돌려준다.                   |
 | `adc.sampleCycles`                                                      | 없음. 시작 방법마다 변환 시간이 다르다.                |
 | `ADCConfig.DIDR0`                                                       | `AVRPortConfig.digitalInputDisable`                    |
+| ADMUX bit 3을 REFS2로 읽는 `ADCConfig`                                  | `ADCConfig.refs2Mask`로 REFS2 비트를 정한다.           |
 | `INT0`, `INT1`, `PCINT0` ~ `PCINT2`                                     | `atmega328p.ports`의 `externalInterrupts`, `pinChange` |
 | `portAConfig`, `portEConfig` ~ `portLConfig`                            | `atmega2560.ports.portA`, `portE` ~ `portL`            |
 | `new CPU(progMem, sramBytes)`                                           | `new CPU(progMem, { dataBytes: sramBytes + 0x100 })`   |

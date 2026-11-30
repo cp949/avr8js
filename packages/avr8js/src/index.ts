@@ -28,7 +28,10 @@ export type {
   ADCMuxInput,
   ADCTriggerSource,
 } from './peripherals/adc';
+export { AVRAnalogComparator } from './peripherals/analog-comparator';
+export type { AVRAnalogComparatorConfig } from './peripherals/analog-comparator';
 export { AVRAnalogInputs } from './peripherals/analog-inputs';
+export type { AnalogComparatorPin } from './peripherals/analog-inputs';
 export { AVRClock } from './peripherals/clock';
 export type { AVRClockConfig } from './peripherals/clock';
 export { AVREEPROM, EEPROMMemoryBackend } from './peripherals/eeprom';
