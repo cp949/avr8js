@@ -8,6 +8,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { atmega328p } from '../chips/atmega328p';
+import { attiny85 } from '../chips/attiny85';
 import { CPU, ResetCause } from '../cpu/cpu';
 import { AVRADC } from './adc';
 import { AVRClock } from './clock';
@@ -16,7 +17,7 @@ import { AVRIOPort, PinState } from './gpio';
 import { AVRResetController, ResetConfig } from './reset';
 import { AVRSPI } from './spi';
 import { AVRTimer } from './timer';
-import { ATtinyTimer1, attinyTimer1Config } from './timer-attiny';
+import { ATtinyTimer1 } from './timer-attiny';
 import { AVRTWI } from './twi';
 import { AVRUSART } from './usart';
 import { AVRUSI } from './usi';
@@ -506,13 +507,8 @@ describe('타이머 리셋', () => {
     const TCCR1 = 0x50;
     const TCNT1 = 0x4f;
     const cpu = new CPU(new Uint16Array(16));
-    const portB = new AVRIOPort(cpu, {
-      PIN: 0x36,
-      DDR: 0x37,
-      PORT: 0x38,
-      externalInterrupts: [],
-    });
-    new ATtinyTimer1(cpu, attinyTimer1Config);
+    const portB = new AVRIOPort(cpu, attiny85.ports.portB);
+    new ATtinyTimer1(cpu, attiny85.attinyTimer1);
     // COM1A=11(Set)의 비교 일치로 PB1을 high로 만든다.
     cpu.writeData(0x37, 1 << 1);
     cpu.writeData(0x4e, 2);

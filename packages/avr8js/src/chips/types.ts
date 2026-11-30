@@ -13,6 +13,7 @@ import type { AVRPortConfig } from '../peripherals/gpio';
 import type { ResetConfig } from '../peripherals/reset';
 import type { SPIConfig } from '../peripherals/spi';
 import type { AVRTimerConfig } from '../peripherals/timer';
+import type { ATtinyTimer1Config } from '../peripherals/timer-attiny';
 import type { TWIConfig } from '../peripherals/twi';
 import type { USARTConfig } from '../peripherals/usart';
 import type { WatchdogConfig } from '../peripherals/watchdog';
@@ -46,14 +47,17 @@ export interface AVRChipConfig {
   /** `AVRTimer` 설정. 키는 `timer0`처럼 데이터시트의 타이머 번호를 따른다. */
   timers: Readonly<Record<string, AVRTimerConfig>>;
 
+  /** `ATtinyTimer1` 설정. ATtiny25/45/85의 Timer1은 `timers`의 타이머와 레지스터 구조가 다르다. */
+  attinyTimer1?: ATtinyTimer1Config;
+
   /** GPIO 포트 설정. 외부 인터럽트와 PCINT 설정은 포트 설정 안에 있다. */
   ports: Readonly<Record<string, AVRPortConfig>>;
 
   /** USART 설정. USART가 없는 칩은 생략한다. */
   usarts?: Readonly<Record<string, USARTConfig>>;
 
-  /** ADC 설정 */
-  adc: ADCConfig;
+  /** ADC 설정. 설정이 `AVRADC`와 맞지 않는 칩은 생략한다. */
+  adc?: ADCConfig;
 
   /** SPI 설정. SPI가 없는 칩은 생략한다. */
   spi?: SPIConfig;

@@ -3,14 +3,16 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { atmega328p } from '../chips/atmega328p';
+import { attiny85 } from '../chips/attiny85';
 import { CPU } from '../cpu/cpu';
 import { avrInstruction } from '../cpu/instruction';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
 import { AVRIOPort, PinOverrideMode, PinState } from './gpio';
 import { AVRTimer } from './timer';
-import { ATtinyTimer1, attinyTimer1Config } from './timer-attiny';
+import { ATtinyTimer1 } from './timer-attiny';
 
 const { timer0: timer0Config, timer1: timer1Config, timer2: timer2Config } = atmega328p.timers;
+const { attinyTimer1: attinyTimer1Config } = attiny85;
 const { portB: portBConfig, portD: portDConfig } = atmega328p.ports;
 
 // CPU registers
@@ -286,17 +288,9 @@ describe('timer', () => {
 
   it('should support overriding TIFR/TOV and TIMSK/TOIE bits (issue #64)', () => {
     const cpu = new CPU(new Uint16Array(0x1000));
-    new AVRTimer(cpu, {
-      ...timer0Config,
-
-      // The following values correspond ATtiny85 config:
-      TOV: 2,
-      OCFA: 2,
-      OCFB: 8,
-      TOIE: 2,
-      OCIEA: 16,
-      OCIEB: 8,
-    });
+    const { TOV, OCFA, OCFB, TOIE, OCIEA, OCIEB } = attiny85.timers.timer0;
+    // ATtiny85의 비트 배치만 328P의 Timer0에 덮어쓴다.
+    new AVRTimer(cpu, { ...timer0Config, TOV, OCFA, OCFB, TOIE, OCIEA, OCIEB });
     cpu.writeData(TCNT0, 0xff);
     cpu.writeData(TCCR0B, CS00); // Set prescaler to 1
     cpu.cycles = 1;

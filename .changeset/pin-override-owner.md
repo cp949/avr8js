@@ -6,7 +6,7 @@ GPIO 핀 출력 덮어쓰기를 주변장치별로 기록한다. 공개 API와 U
 
 추가:
 
-- `AVRPortConfig.modulatorPins`. 여기에 있는 핀을 둘이 덮어쓰면 PORT 비트가 0일 때 AND, 1일 때 OR로 합친다(ATmega2560 PB7).
+- `AVRPortConfig.overrideRules`와 타입 `AVRPinOverrideRules`. `modulatorPins`의 핀을 둘이 덮어쓰면 PORT 비트가 0일 때 AND, 1일 때 OR로 합친다(ATmega2560 PB7). `orPins`의 핀은 OR로 합친다(ATtiny85 PB0·PB1).
 
 깨지는 변경:
 

@@ -3,6 +3,7 @@
 
 export { atmega2560 } from './chips/atmega2560';
 export { atmega328p } from './chips/atmega328p';
+export { attiny85 } from './chips/attiny85';
 export type { AVRChipConfig, AVRChipMemory, AVRCPUConfig } from './chips/types';
 export { CPU, ResetCause } from './cpu/cpu';
 export type {
@@ -29,6 +30,7 @@ export { AVRIOPort, PinState } from './peripherals/gpio';
 export type {
   AVRExternalInterrupt,
   AVRPinChangeInterrupt,
+  AVRPinOverrideRules,
   AVRPortConfig,
   GPIOListener,
   PinEdgeListener,
@@ -39,7 +41,7 @@ export { AVRSPI } from './peripherals/spi';
 export type { SPIByteTransferCallback, SPIConfig, SPITransferCallback } from './peripherals/spi';
 export { AVRTimer } from './peripherals/timer';
 export type { AVRTimerConfig, TimerDividers } from './peripherals/timer';
-export { ATtinyTimer1, attinyTimer1Config } from './peripherals/timer-attiny';
+export { ATtinyTimer1 } from './peripherals/timer-attiny';
 export type { ATtinyTimer1Config } from './peripherals/timer-attiny';
 export * from './peripherals/twi';
 export { AVRUSART } from './peripherals/usart';

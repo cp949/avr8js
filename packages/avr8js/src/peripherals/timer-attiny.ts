@@ -55,52 +55,8 @@ const FOC1A = 1 << 2;
 const PSR1 = 1 << 1;
 // PWM1B, COM1B1:0, FOC1B, FOC1A, PSR1. TSM과 PSR0은 Timer1의 비트가 아니다.
 const GTCCR_TIMER1_MASK = PWM1B_BIT | (0x3 << 4) | FOC1B | FOC1A | PSR1;
-
-export const attinyTimer1Config: ATtinyTimer1Config = {
-  TCCR1: 0x50,
-  GTCCR: 0x4c,
-  TCNT1: 0x4f,
-  OCR1A: 0x4e,
-  OCR1B: 0x4b,
-  OCR1C: 0x4d,
-  TIFR: 0x58,
-  TIMSK: 0x59,
-
-  ovfInterrupt: 0x04,
-  compAInterrupt: 0x03,
-  compBInterrupt: 0x09,
-
-  TOV1: 1 << 2,
-  OCF1A: 1 << 6,
-  OCF1B: 1 << 5,
-
-  TOIE1: 1 << 2,
-  OCIE1A: 1 << 6,
-  OCIE1B: 1 << 5,
-
-  compPortB: 0x38,
-  compPinA: 1, // PB1
-  compPinB: 4, // PB4
-
-  dividers: {
-    0: 0,
-    1: 1,
-    2: 2,
-    3: 4,
-    4: 8,
-    5: 16,
-    6: 32,
-    7: 64,
-    8: 128,
-    9: 256,
-    10: 512,
-    11: 1024,
-    12: 2048,
-    13: 4096,
-    14: 8192,
-    15: 16384,
-  },
-};
+// 데이터시트 12.3.6의 초기값이다. OCR1C를 쓰지 않고 CTC나 PWM을 켜면 TOP은 0xFF다.
+const OCR1C_INITIAL = 0xff;
 
 export class ATtinyTimer1 {
   private readonly clock: TimerClock<number>;
@@ -109,7 +65,7 @@ export class ATtinyTimer1 {
   private tcntUpdated = false;
   private ocrA = 0;
   private ocrB = 0;
-  private ocrC = 0;
+  private ocrC = OCR1C_INITIAL;
   // 핀 덮어쓰기의 소유자
   private readonly ownerA = {};
   private readonly ownerB = {};
@@ -154,6 +110,7 @@ export class ATtinyTimer1 {
       },
     );
     const { TCCR1, GTCCR, TCNT1, OCR1A, OCR1B, OCR1C } = config;
+    cpu.data[OCR1C] = OCR1C_INITIAL;
 
     cpu.readHooks[TCNT1] = () => {
       this.count(false);
@@ -216,14 +173,15 @@ export class ATtinyTimer1 {
       cpu.data[config.TIMSK] &= ~interrupt.enableMask;
     }
     const { TCCR1, GTCCR, TCNT1, OCR1A, OCR1B, OCR1C } = config;
-    clearRegisters(cpu, TCCR1, TCNT1, OCR1A, OCR1B, OCR1C);
+    clearRegisters(cpu, TCCR1, TCNT1, OCR1A, OCR1B);
+    cpu.data[OCR1C] = OCR1C_INITIAL;
     cpu.data[GTCCR] &= ~GTCCR_TIMER1_MASK;
     this.tcnt = 0;
     this.tcntNext = 0;
     this.tcntUpdated = false;
     this.ocrA = 0;
     this.ocrB = 0;
-    this.ocrC = 0;
+    this.ocrC = OCR1C_INITIAL;
     this.updateCompConfig();
   }
 

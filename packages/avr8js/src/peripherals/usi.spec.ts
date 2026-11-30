@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { attiny85 } from '../chips/attiny85';
 import { CPU } from '../cpu/cpu';
 import { avrInstruction } from '../cpu/instruction';
 import { asmProgram } from '../utils/test-utils';
@@ -49,12 +50,7 @@ const USI_OVF_VECTOR = 0x0e;
 
 function createUSI() {
   const cpu = new CPU(new Uint16Array(1024));
-  const port = new AVRIOPort(cpu, {
-    PIN: PINB,
-    DDR: DDRB,
-    PORT: PORTB,
-    externalInterrupts: [],
-  });
+  const port = new AVRIOPort(cpu, attiny85.ports.portB);
   new AVRUSI(cpu, port, PINB, DATA_PIN, CLOCK_PIN);
   const counter = () => cpu.data[USISR] & USICNT_MASK;
   return { cpu, port, counter };

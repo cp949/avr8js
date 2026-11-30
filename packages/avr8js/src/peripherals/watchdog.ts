@@ -72,8 +72,11 @@ export class AVRWatchdog {
         this.changeEnabledCycles = this.cpu.cycles + 4;
         value = value & ~WDTCSR_PROTECT_MASK;
       } else {
+        // 시간 제한 순서 밖에서는 WDE를 내리거나 WDP를 바꿀 수 없다. WDE를 켜는 것은 언제나 된다.
         if (this.cpu.cycles >= this.changeEnabledCycles) {
-          value = (value & ~WDTCSR_PROTECT_MASK) | (oldValue & WDTCSR_PROTECT_MASK);
+          value =
+            (value & ~WDTCSR_PROTECT_MASK) |
+            ((oldValue | (value & WDTCSR_WDE)) & WDTCSR_PROTECT_MASK);
         }
         // WDRF가 서 있는 동안에는 WDE를 내릴 수 없다(11.9.2).
         if (this.cpu.data[config.MCUSR] & MCUSR_WDRF) {

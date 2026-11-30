@@ -4,6 +4,8 @@
 import {
   atmega2560,
   atmega328p,
+  ATtinyTimer1,
+  attiny85,
   AVRIOPort,
   AVRResetController,
   AVRSPI,
@@ -21,6 +23,7 @@ import type {
   AVRFuseBit,
   AVRFuses,
   AVRInterruptConfig,
+  AVRPinOverrideRules,
   AVRPortConfig,
   CPUMemoryHook,
   CPUMemoryReadHook,
@@ -93,7 +96,8 @@ export function connectPeripherals(cpu: CPU, spi: AVRSPI, port: AVRIOPort) {
   cpu.onIOReset = null;
   // @ts-expect-error 내부 API
   cpu.portAttachedListeners.clear();
-  const modulatorPort: AVRPortConfig = { ...atmega328p.ports.portB, modulatorPins: 0x80 };
+  const overrideRules: AVRPinOverrideRules = { modulatorPins: 0x80, orPins: 0x03 };
+  const modulatorPort: AVRPortConfig = { ...atmega328p.ports.portB, overrideRules };
 
   const resetListener: CPUResetListener = (cause) => cause === ResetCause.Watchdog;
   cpu.addResetListener(resetListener);
@@ -127,6 +131,20 @@ export function connectMega(cpu: CPU) {
   new AVRIOPort(cpu, portL);
   new AVRUSART(cpu, usart3, 16e6);
   return { chip, timer5 };
+}
+
+export function connectTiny(cpu: CPU) {
+  const chip: AVRChipConfig = attiny85;
+  // 묶음 타입으로 받으면 ADC는 없을 수 있다.
+  // @ts-expect-error 선택 필드
+  void chip.adc.ADMUX;
+  // @ts-expect-error ATtiny85에는 ADC 설정이 없다.
+  void attiny85.adc;
+  // @ts-expect-error 개별 설정 export는 없다.
+  void avr8js.attinyTimer1Config;
+  new AVRIOPort(cpu, attiny85.ports.portB);
+  new ATtinyTimer1(cpu, attiny85.attinyTimer1);
+  return chip;
 }
 
 // USART·SPI·TWI가 없는 칩도 같은 묶음 타입으로 표현한다.

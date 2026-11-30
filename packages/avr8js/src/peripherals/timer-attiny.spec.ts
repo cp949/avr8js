@@ -3,19 +3,17 @@
 
 import { describe, expect, it } from 'vitest';
 import { atmega328p } from '../chips/atmega328p';
+import { attiny85 } from '../chips/attiny85';
 import { CPU } from '../cpu/cpu';
 import { AVRIOPort, PinState } from './gpio';
+import { AVRResetController } from './reset';
 import { AVRTimer } from './timer';
-import { ATtinyTimer1, attinyTimer1Config } from './timer-attiny';
+import { ATtinyTimer1 } from './timer-attiny';
 
 const { timer0: timer0Config } = atmega328p.timers;
 
-const attinyPortB = {
-  PIN: 0x36,
-  DDR: 0x37,
-  PORT: 0x38,
-  externalInterrupts: [],
-};
+const { attinyTimer1: attinyTimer1Config } = attiny85;
+const attinyPortB = attiny85.ports.portB;
 
 const TCCR1 = attinyTimer1Config.TCCR1;
 const TCNT1 = attinyTimer1Config.TCNT1;
@@ -266,6 +264,43 @@ describe('ATtiny Timer1', () => {
       cpu.writeData(TIFR, TOV1);
       expect(cpu.data[TIFR] & TOV1).toEqual(0);
     });
+  });
+});
+
+// 데이터시트 12.3.6: OCR1C의 초기값은 0xFF다. OCR1C를 쓰지 않고 CTC나 PWM을 켜면 TOP은 0xFF다.
+describe('ATtiny Timer1의 OCR1C 초기값', () => {
+  const PWM1A = 1 << 6;
+
+  it.each([
+    ['생성 직후', 'CTC', CTC1, 'none'],
+    ['생성 직후', 'PWM', PWM1A, 'none'],
+    ['리셋 뒤', 'CTC', CTC1, 'reset'],
+    ['리셋 뒤', 'PWM', PWM1A, 'reset'],
+    ['리셋 컨트롤러가 있는 리셋 뒤', 'CTC', CTC1, 'controller'],
+    ['리셋 컨트롤러가 있는 리셋 뒤', 'PWM', PWM1A, 'controller'],
+  ])('%s OCR1C는 0xFF이고 %s는 0xFF까지 센다', (_when, _mode, mode, reset) => {
+    const { cpu } = createTimer();
+    if (reset === 'controller') {
+      new AVRResetController(cpu, attiny85.cpu.reset);
+    }
+    if (reset !== 'none') {
+      cpu.writeData(OCR1C, 3);
+      cpu.reset();
+    }
+    expect(cpu.readData(OCR1C)).toBe(0xff);
+
+    cpu.writeData(TCCR1, mode | CS10);
+    const steps = [];
+    for (cpu.cycles = 1; cpu.cycles <= 257; cpu.cycles++) {
+      cpu.tick();
+      if (cpu.cycles >= 256) {
+        steps.push([cpu.readData(TCNT1), cpu.readData(TIFR) & TOV1]);
+      }
+    }
+    expect(steps).toEqual([
+      [0xff, 0],
+      [0, TOV1],
+    ]);
   });
 });
 

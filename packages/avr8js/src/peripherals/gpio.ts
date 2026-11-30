@@ -49,11 +49,23 @@ export interface AVRPortConfig {
   pinChange?: AVRPinChangeInterrupt;
   externalInterrupts: (AVRExternalInterrupt | null)[];
 
+  /** 둘 이상의 주변장치가 함께 덮어쓴 핀의 합성 규칙 */
+  overrideRules?: AVRPinOverrideRules;
+}
+
+/**
+ * 핀 덮어쓰기의 합성 규칙. 값은 핀의 비트 마스크이고 한 핀은 한 규칙에만 넣는다.
+ * 규칙이 없는 핀은 가장 최근에 덮어쓴 값을 낸다. docs/design/05-pin-override.md의 "합성" 절.
+ */
+export interface AVRPinOverrideRules {
   /**
-   * 출력 비교 변조기가 있는 핀의 비트 마스크. 이런 핀을 둘 이상이 덮어쓰면 PORT 비트가 0일 때 AND,
-   * 1일 때 OR로 합친다. ATmega2560 PB7(OC0A·OC1C)이 해당한다.
+   * 출력 비교 변조기가 있는 핀. PORT 비트가 0이면 AND, 1이면 OR로 합친다.
+   * ATmega2560 PB7(OC0A·OC1C)이 해당한다.
    */
   modulatorPins?: u8;
+
+  /** 덮어쓴 값의 OR을 내는 핀. PORT 비트와 상관없다. ATtiny85 PB0·PB1이 해당한다. */
+  orPins?: u8;
 }
 
 export type GPIOListener = (value: u8, oldValue: u8) => void;
@@ -406,10 +418,15 @@ export class AVRIOPort {
     }
     this.overrideMask &= ~pinMask;
     this.overrideValue |= winner.value & pinMask;
-    if (count > 1 && (this.portConfig.modulatorPins ?? 0) & pinMask) {
-      this.modulatedPins |= pinMask;
-      this.modulatorOr |= anyValue;
-      this.modulatorAnd |= allValue;
+    const rules = this.portConfig.overrideRules;
+    if (count > 1 && rules) {
+      if ((rules.modulatorPins ?? 0) & pinMask) {
+        this.modulatedPins |= pinMask;
+        this.modulatorOr |= anyValue;
+        this.modulatorAnd |= allValue;
+      } else if ((rules.orPins ?? 0) & pinMask) {
+        this.overrideValue |= anyValue;
+      }
     }
   }
 

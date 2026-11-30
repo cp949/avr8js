@@ -180,6 +180,19 @@ describe('Watchdog', () => {
     expect(watchdog.prescaler).toEqual(1024 * 1024);
   });
 
+  // ATtiny85 데이터시트 8.4.1.1: WDE에 1을 써서 켜는 데는 제한이 없다. 328P·2560은 WDE를 내리거나 WDP를 바꿀 때만 WDCE를 요구한다.
+  it('WDE는 시간 제한 순서 없이 켤 수 있고, 함께 쓴 WDP는 버린다', () => {
+    const cpu = new CPU(new Uint16Array(1024));
+    const clock = new AVRClock(cpu, 16e6, clockConfig);
+    const watchdog = new AVRWatchdog(cpu, watchdogConfig, clock);
+
+    cpu.writeData(WDTCSR, WDE | WDP0);
+
+    expect([cpu.data[WDTCSR], watchdog.enabled, watchdog.prescaler]).toEqual([WDE, true, 2048]);
+    cpu.writeData(WDTCSR, 0);
+    expect(cpu.data[WDTCSR]).toBe(WDE);
+  });
+
   it('should not change the prescaler unless WDCE is set', () => {
     const cpu = new CPU(new Uint16Array(1024));
     const clock = new AVRClock(cpu, 16e6, clockConfig);

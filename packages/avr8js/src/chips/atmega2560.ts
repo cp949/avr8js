@@ -55,7 +55,11 @@ function plainPort(PIN: u16): AVRPortConfig {
 
 const portA: AVRPortConfig = plainPort(0x20);
 // PB7은 OC0A와 OC1C가 함께 쓰는 출력 비교 변조기 핀이다(19.2).
-const portB: AVRPortConfig = { ...plainPort(0x23), pinChange: pinChange(0), modulatorPins: 0x80 };
+const portB: AVRPortConfig = {
+  ...plainPort(0x23),
+  pinChange: pinChange(0),
+  overrideRules: { modulatorPins: 0x80 },
+};
 const portC: AVRPortConfig = plainPort(0x26);
 const portD: AVRPortConfig = {
   ...plainPort(0x29),

@@ -96,7 +96,7 @@ while (cpu.cycles < 1_600_000) {
 | 주변장치         | 클래스               | `atmega328p`의 설정               |
 | ---------------- | -------------------- | --------------------------------- |
 | 8·16비트 타이머  | `AVRTimer`           | `timers.timer0` ~ `timers.timer2` |
-| ATtiny Timer1    | `ATtinyTimer1`       | 묶음 밖의 `attinyTimer1Config`    |
+| ATtiny Timer1    | `ATtinyTimer1`       | 없음. `attiny85.attinyTimer1`     |
 | GPIO 포트        | `AVRIOPort`          | `ports.portB` ~ `ports.portD`     |
 | USART            | `AVRUSART`           | `usarts.usart0`                   |
 | SPI              | `AVRSPI`             | `spi`                             |
@@ -197,7 +197,9 @@ unsubscribe();
 
 타이머의 출력 비교와 USI의 데이터 출력은 PORT 레지스터를 바꾸지 않고 핀 출력을 대신한다. 덮어쓰기는 주변장치별로 따로 기록하므로 한 주변장치가 출력을 꺼도 다른 주변장치의 출력은 남는다. 덮어쓰기를 직접 거는 API는 공개하지 않는다.
 
-- `AVRPortConfig.modulatorPins`는 출력 비교 변조기가 있는 핀의 비트 마스크다. 이런 핀을 둘이 덮어쓰면 PORT 비트가 0일 때 AND, 1일 때 OR이다. ATmega2560 PB7이 해당한다. ATmega328P에는 없다.
+- `AVRPortConfig.overrideRules`는 한 핀을 둘 이상이 덮어쓸 때의 합성 규칙이다. 값은 핀의 비트 마스크다.
+  - `modulatorPins`: PORT 비트가 0이면 AND, 1이면 OR이다. `atmega2560`의 PB7(OC0A·OC1C)이 해당한다.
+  - `orPins`: PORT 비트와 상관없이 OR이다.
 - `AVRUSI`의 출력은 `dataPin`에 나온다. 3선 모드는 USIDR bit 7을 내고, 2선 모드는 USIDR bit 7이나 PORT 비트가 0이면 low를 낸다.
 
 합성 규칙은 [핀 출력 덮어쓰기](https://github.com/cp949/avr8js/blob/main/docs/design/05-pin-override.md)에 있다.
@@ -221,7 +223,7 @@ cpu.addWriteHook(0x3e, 0xff, (value) => {
 
 ## 지원 칩
 
-- 칩 설정 묶음은 ATmega328P용 `atmega328p`와 ATmega2560용 `atmega2560`을 제공한다. 타입은 `AVRChipConfig`다.
+- 칩 설정 묶음은 ATmega328P용 `atmega328p`, ATmega2560용 `atmega2560`, ATtiny85용 `attiny85`를 제공한다. 타입은 `AVRChipConfig`다.
 - 다른 AVR 칩은 설정 객체의 주소와 벡터를 직접 채워 구성한다.
 - `progMem`이 128KB보다 크면 22비트 PC로 실행한다.
   - 호출 명령과 인터럽트가 복귀 주소를 3바이트로 저장한다.
@@ -270,13 +272,54 @@ while (cpu.cycles < 100) {
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
   - ADC 차동 입력. 채널 표에 없어 선택하면 0V를 읽는다.
   - 타이머 입력 캡처(ICPn), Timer2의 비동기 모드.
-  - 외부 메모리 인터페이스(XMEM). RAMEND(`0x21FF`) 뒤에 쓴 값은 버리고 읽으면 0이다.
+  - 외부 메모리 인터페이스(XMEM). RAMEND(`0x21FF`) 뒤에 쓴 값은 버린다. 프로그램이 LD·LDS로 읽으면 0이다.
   - JTAG. `ResetCause.JTAG`로 리셋하면 JTRF만 남는다.
   - 포트에 없는 핀(PG6, PG7)의 비트는 일반 메모리처럼 저장한다.
 
-### ATtiny
+### ATtiny85
 
-- ATtiny 계열은 `ATtinyTimer1`과 `AVRUSI`를 함께 쓴다.
+PB1을 켠다.
+
+```js
+import {
+  ATtinyTimer1,
+  AVRIOPort,
+  AVRTimer,
+  CPU,
+  PinState,
+  attiny85,
+  avrInstruction,
+} from '@cp949/avr8js';
+
+const { memory, timers, ports, attinyTimer1 } = attiny85;
+const program = new Uint16Array(memory.flashBytes / 2);
+program.set([
+  0x9ab9, // sbi 0x17, 1 ; DDRB1 = 1
+  0x9ac1, // sbi 0x18, 1 ; PORTB1 = 1
+  0xcfff, // rjmp .-2
+]);
+
+const cpu = new CPU(program, memory);
+const portB = new AVRIOPort(cpu, ports.portB);
+new AVRTimer(cpu, timers.timer0);
+new ATtinyTimer1(cpu, attinyTimer1);
+
+portB.addListener(() => {
+  console.log('PB1:', portB.pinState(1) === PinState.High ? 'HIGH' : 'LOW');
+});
+
+while (cpu.cycles < 100) {
+  avrInstruction(cpu);
+  cpu.tick();
+}
+```
+
+- Timer1은 `AVRTimer`가 아니라 `ATtinyTimer1`로 만든다.
+- USI는 설정 객체가 없다. `new AVRUSI(cpu, portB, ports.portB.PIN, dataPin, clockPin)`으로 만든다.
+- `eeprom`의 쓰기·지우기 시간은 8MHz 기준의 사이클 수다. 다른 주파수로 실행하면 `eraseCycles`와 `writeCycles`를 바꾼다.
+- 아직 에뮬레이션하지 않는 것은 다음과 같다.
+  - ADC. `AVRADC`는 ATtiny85의 REFS2 위치(ADMUX bit 4)를 읽지 못해 설정이 없다.
+  - 아날로그 비교기, Timer1의 PLL 클록과 데드타임 발생기, 반전 출력(OC1A·OC1B의 상보 핀).
 
 ## avr8js에서 옮겨 오기
 
@@ -307,7 +350,7 @@ import { CPU, avrInstruction } from '@cp949/avr8js';
 | `ExternalClockListener` 타입                                            | `PinEdgeListener`                                      |
 | `port.timerOverridePin(pin, mode)`, `port.openCollector`                | 없음. 라이브러리 내부 API다.                           |
 
-`attinyTimer1Config`는 이름과 값이 같다.
+`attinyTimer1Config`는 `attiny85.attinyTimer1`로 옮겼다.
 
 명령어 플래그, 사이클 타이밍, 주변장치 레지스터 동작이 데이터시트 기준으로 바뀌었다. 바뀐 동작은 [CHANGELOG](https://github.com/cp949/avr8js/blob/main/packages/avr8js/CHANGELOG.md)에 있다.
 

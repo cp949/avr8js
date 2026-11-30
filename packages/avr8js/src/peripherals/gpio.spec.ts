@@ -3,10 +3,11 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { atmega328p } from '../chips/atmega328p';
+import { attiny85 } from '../chips/attiny85';
 import { CPU } from '../cpu/cpu';
 import { avrInstruction } from '../cpu/instruction';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
-import { AVRIOPort, PinOverrideMode, PinState } from './gpio';
+import { AVRIOPort, PinOverrideMode, PinState, type AVRPortConfig } from './gpio';
 
 const { portB: portBConfig, portC: portCConfig, portD: portDConfig } = atmega328p.ports;
 
@@ -719,32 +720,7 @@ describe('GPIO', () => {
 
     function createTinyPort() {
       const cpu = new CPU(new Uint16Array(1024));
-      const port = new AVRIOPort(cpu, {
-        PIN: 0x36,
-        DDR: 0x37,
-        PORT: 0x38,
-        pinChange: {
-          PCIE: 5,
-          PCICR: GIMSK,
-          PCIFR: GIFR,
-          PCMSK: TINY_PCMSK,
-          pinChangeInterrupt: TINY_PCINT0_VECTOR,
-          mask: 0x3f,
-          offset: 0,
-        },
-        externalInterrupts: [
-          null,
-          null,
-          {
-            EICR: MCUCR,
-            EIMSK: GIMSK,
-            EIFR: GIFR,
-            index: 6,
-            iscOffset: 0,
-            interrupt: TINY_INT0_VECTOR,
-          },
-        ],
-      });
+      const port = new AVRIOPort(cpu, attiny85.ports.portB);
       const acceptInterrupt = () => {
         cpu.data[SREG] = 0x80;
         cpu.tick();
@@ -862,16 +838,7 @@ describe('GPIO 쓰기 훅 등록', () => {
   it('외부 인터럽트 설정 레지스터에서는 ISC 비트만 소유한다', () => {
     const MCUCR = 0x55;
     const cpu = new CPU(new Uint16Array(16));
-    const portB = new AVRIOPort(cpu, {
-      PIN: 0x36,
-      DDR: 0x37,
-      PORT: 0x38,
-      externalInterrupts: [
-        null,
-        null,
-        { EICR: MCUCR, EIMSK: 0x5b, EIFR: 0x5a, index: 6, iscOffset: 0, interrupt: 1 },
-      ],
-    });
+    const portB = new AVRIOPort(cpu, attiny85.ports.portB);
     // PUD(0x40)는 소유자가 없다. 다른 훅이 true를 돌려줘도 쓴 값이 남아야 한다.
     const other: number[] = [];
     cpu.addWriteHook(MCUCR, 0x38, (value) => {
@@ -990,9 +957,9 @@ describe('GPIO 쓰기 훅 등록', () => {
   describe('overridePin 소유자', () => {
     const { Clear, Enable, None, Set: SetPin, Toggle } = PinOverrideMode;
 
-    function createPort(modulatorPins?: number) {
+    function createPort(overrideRules?: AVRPortConfig['overrideRules']) {
       const cpu = new CPU(new Uint16Array(16));
-      const port = new AVRIOPort(cpu, { ...portBConfig, modulatorPins });
+      const port = new AVRIOPort(cpu, { ...portBConfig, overrideRules });
       cpu.writeData(DDRB, 0xff);
       const level = (pin: number) => (port.pinState(pin) === PinState.High ? 1 : 0);
       return { cpu, port, level };
@@ -1022,7 +989,37 @@ describe('GPIO 쓰기 훅 등록', () => {
       expect(level(0)).toBe(1);
     });
 
-    it('에뮬레이터 정책: 변조기가 아닌 핀의 소유자가 둘이면 가장 최근에 덮어쓴 값을 낸다', () => {
+    // ATtiny85 데이터시트 Table 10-5: PB0·PB1의 PVOV는 출력 신호의 OR이다. PORT 비트는 들어가지 않는다.
+    it.each([
+      { portBit: 0, a: 0, b: 0, out: 0 },
+      { portBit: 0, a: 1, b: 0, out: 1 },
+      { portBit: 0, a: 0, b: 1, out: 1 },
+      { portBit: 1, a: 0, b: 0, out: 0 },
+      { portBit: 1, a: 1, b: 0, out: 1 },
+    ])('OR 핀의 출력: PORT=$portBit, 두 값=$a, $b → $out', ({ portBit, a, b, out }) => {
+      const { cpu, port, level } = createPort({ orPins: 1 << 1 });
+      port.overridePin({}, 1, a ? SetPin : Clear);
+      port.overridePin({}, 1, b ? SetPin : Clear);
+
+      cpu.writeData(PORTB, portBit << 1);
+
+      expect(level(1)).toBe(out);
+    });
+
+    it('OR 핀은 소유자의 갱신 순서와 상관없고 하나가 남으면 그 값을 낸다', () => {
+      const { port, level } = createPort({ orPins: 1 << 1 });
+      const first = {};
+      const second = {};
+      port.overridePin(first, 1, SetPin);
+      port.overridePin(second, 1, Clear);
+      port.overridePin(second, 1, Clear);
+      expect(level(1)).toBe(1);
+
+      port.overridePin(first, 1, None);
+      expect(level(1)).toBe(0);
+    });
+
+    it('에뮬레이터 정책: 합성 규칙이 없는 핀의 소유자가 둘이면 가장 최근에 덮어쓴 값을 낸다', () => {
       const { port, level } = createPort();
       const first = {};
       const second = {};
@@ -1081,8 +1078,8 @@ describe('GPIO 쓰기 훅 등록', () => {
       { port: 1, a: 1, b: 0, out: 1 },
       { port: 1, a: 0, b: 1, out: 1 },
       { port: 1, a: 1, b: 1, out: 1 },
-    ])('변조기 핀의 출력: PORT=$port, 두 값=$a·$b → $out', ({ port: portBit, a, b, out }) => {
-      const { cpu, port, level } = createPort(1 << 7);
+    ])('변조기 핀의 출력: PORT=$port, 두 값=$a, $b → $out', ({ port: portBit, a, b, out }) => {
+      const { cpu, port, level } = createPort({ modulatorPins: 1 << 7 });
       port.overridePin({}, 7, a ? SetPin : Clear);
       port.overridePin({}, 7, b ? SetPin : Clear);
 
@@ -1094,7 +1091,7 @@ describe('GPIO 쓰기 훅 등록', () => {
     });
 
     it('변조기 핀도 소유자가 하나만 남으면 그 값을 낸다', () => {
-      const { cpu, port, level } = createPort(1 << 7);
+      const { cpu, port, level } = createPort({ modulatorPins: 1 << 7 });
       const first = {};
       const second = {};
       cpu.writeData(PORTB, 0x80);
