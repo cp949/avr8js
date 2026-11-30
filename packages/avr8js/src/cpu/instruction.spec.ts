@@ -395,11 +395,12 @@ describe('avrInstruction', () => {
    */
 
   // 명령어 매뉴얼 FMULSU의 SREG 표: Z는 결과가 0x0000일 때 1, C는 시프트 전 곱의 bit15다.
+  // 제목의 첫 열은 부호 있는 Rd와 부호 없는 Rr의 값이다.
   it.each([
-    [0x00, 0x05, 0x0000, SREG_Z],
-    [0x03, 0x05, 0x001e, 0],
-    [0xff, 0x80, 0xff00, SREG_C],
-  ])('FMULSU %i * %i의 결과와 Z·C 플래그', (rd, rr, result, expectedSreg) => {
+    ['0 * 5', 0x00, 0x05, 0x0000, SREG_Z],
+    ['3 * 5', 0x03, 0x05, 0x001e, 0],
+    ['-1 * 128', 0xff, 0x80, 0xff00, SREG_C],
+  ])('FMULSU %s의 결과와 Z·C 플래그', (_values, rd, rr, result, expectedSreg) => {
     loadProgram('FMULSU r16, r17');
     cpu.data[r16] = rd;
     cpu.data[r17] = rr;
