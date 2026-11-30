@@ -481,6 +481,19 @@ describe('GPIO', () => {
 
       expect(cpu.pc).toEqual(PC_INT_PCINT0);
     });
+
+    it('EIFR에 INTF0을 써도 같은 비트 위치의 PCIF0과 대기 PCINT를 유지한다', () => {
+      const { cpu, portB, acceptInterrupt } = createPorts();
+      cpu.writeData(PCICR, 1 << PCIE0);
+      cpu.writeData(PCMSK0, 1 << PCINT3);
+      portB.setPin(PB3, true);
+
+      cpu.writeData(EIFR, 1 << INT0);
+      expect(cpu.data[PCIFR]).toEqual(1 << PCIE0);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(PC_INT_PCINT0);
+    });
   });
 
   // ATtiny85는 GIMSK 하나에 INT0(bit6)과 PCIE(bit5)가 함께 있어 PCICR과 EIMSK의 주소가 같다.

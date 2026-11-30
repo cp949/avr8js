@@ -365,6 +365,18 @@ describe('SPI', () => {
       expect(cpu.data[SPSR] & SPIF).toEqual(SPIF);
     });
 
+    it('reset 전에 읽은 SPSR로는 reset 뒤의 SPIF를 지우지 않는다', () => {
+      const { cpu, spi, transfer } = createSPI();
+      transfer();
+      cpu.readData(SPSR);
+
+      spi.reset();
+      spi.completeTransfer(0x01);
+      cpu.readData(SPDR);
+
+      expect(cpu.data[SPSR] & SPIF).toEqual(SPIF);
+    });
+
     it('WCOL이 선 SPSR을 읽고 SPDR에 접근하면 WCOL을 지운다', () => {
       const { cpu } = createSPI();
       cpu.writeData(SPDR, 0x50);
