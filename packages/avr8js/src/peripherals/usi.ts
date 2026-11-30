@@ -61,12 +61,16 @@ export class AVRUSI {
       }
     });
     const updateOutput = () => {
-      const oldValue = cpu.data[PORT];
-      const newValue =
-        cpu.data[USIDR] & 0x80 ? oldValue | (1 << dataPin) : oldValue & ~(1 << dataPin);
-      cpu.writeHooks[PORT](newValue, oldValue, PORT, 0xff);
-      if (newValue & 0x80 && !(cpu.data[PIN] & 0x80)) {
-        cpu.data[USISR] |= USIDC; // Shout output HIGH (pulled-up), but input is LOW
+      const msb = !!(cpu.data[USIDR] & 0x80);
+      // USIWM=00은 출력을 끈다. 데이터 핀은 일반 포트로 동작한다.
+      if (cpu.data[USICR] & (USIWM1 | USIWM0)) {
+        const oldValue = cpu.data[PORT];
+        const newValue = msb ? oldValue | (1 << dataPin) : oldValue & ~(1 << dataPin);
+        cpu.writeHooks[PORT](newValue, oldValue, PORT, 0xff);
+      }
+      // USIDC는 USIDR bit7이 데이터 핀의 실제 값과 다르면 1이다.
+      if (msb !== !!(cpu.data[PIN] & (1 << dataPin))) {
+        cpu.data[USISR] |= USIDC;
       } else {
         cpu.data[USISR] &= ~USIDC;
       }
@@ -95,15 +99,19 @@ export class AVRUSI {
       cpu.clearInterruptByFlag(this.OVF, value);
       return true;
     };
-    cpu.writeHooks[USICR] = (value: number) => {
+    cpu.writeHooks[USICR] = (value: number, oldValue: number) => {
       cpu.data[USICR] = value & ~(USICLK | USITC);
       cpu.updateInterruptEnable(this.START, value);
       cpu.updateInterruptEnable(this.OVF, value);
-      const clockSrc = value & ((USICS1 | USICS0) >> 2);
-      const mode = value & ((USIWM1 | USIWM0) >> 4);
+      const clockSrc = (value & (USICS1 | USICS0)) >> 2;
+      const mode = (value & (USIWM1 | USIWM0)) >> 4;
       const usiClk = value & USICLK;
       port.openCollector = mode >= 2 ? 1 << dataPin : 0;
       const inputValue = cpu.data[PIN] & (1 << dataPin) ? 1 : 0;
+      // 출력을 켜면 USIDR bit7이 데이터 핀에 연결된다.
+      if (mode && !(oldValue & (USIWM1 | USIWM0))) {
+        updateOutput();
+      }
       if (usiClk && !clockSrc) {
         shift(inputValue);
         count();
@@ -120,8 +128,9 @@ export class AVRUSI {
           }
           count();
         }
-        return true;
       }
+      // USICLK·USITC는 스트로브 비트라 저장하지 않는다. false를 돌려주면 writeData가 원래 값을 저장한다.
+      return true;
     };
   }
 }
