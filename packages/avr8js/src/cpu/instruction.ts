@@ -461,6 +461,10 @@ for (let opcode = 0; opcode < decodeTable.length; opcode++) {
   decodeTable[opcode] = decode(opcode);
 }
 
+/**
+ * cpu.pc의 명령 하나를 실행하고 PC와 사이클 수를 갱신한다.
+ * 다음 워드를 읽는 주소도 PC처럼 플래시 크기에서 감긴다. skip 명령과 2워드 명령이 해당한다.
+ */
 export function avrInstruction(cpu: CPU) {
   const opcode = cpu.progMem[cpu.pc];
   // 지연은 직전의 SEI·RETI에만 적용한다. tick() 호출 횟수와 무관하게 다음 명령에서 풀린다.
@@ -600,7 +604,10 @@ export function avrInstruction(cpu: CPU) {
     }
     case Instruction.CALL: {
       /* CALL, 1001 010k kkkk 111k kkkk kkkk kkkk kkkk */
-      const k = cpu.progMem[cpu.pc + 1] | ((opcode & 1) << 16) | ((opcode & 0x1f0) << 13);
+      const k =
+        cpu.progMem[cpu.pc + 1 === cpu.progMem.length ? 0 : cpu.pc + 1] |
+        ((opcode & 1) << 16) |
+        ((opcode & 0x1f0) << 13);
       const { pc22Bits } = cpu;
       pushReturnAddress(cpu, cpu.pc + 2, pc22Bits ? 3 : 2);
       cpu.pc = k - 1;
@@ -680,7 +687,7 @@ export function avrInstruction(cpu: CPU) {
     case Instruction.CPSE: {
       /* CPSE, 0001 00rd dddd rrrr */
       if (cpu.data[(opcode & 0x1f0) >> 4] === cpu.data[(opcode & 0xf) | ((opcode & 0x200) >> 5)]) {
-        const nextOpcode = cpu.progMem[cpu.pc + 1];
+        const nextOpcode = cpu.progMem[cpu.pc + 1 === cpu.progMem.length ? 0 : cpu.pc + 1];
         const skipSize = isTwoWordInstruction(nextOpcode) ? 2 : 1;
         cpu.pc += skipSize;
         cpu.cycles += skipSize;
@@ -819,7 +826,11 @@ export function avrInstruction(cpu: CPU) {
     }
     case Instruction.JMP: {
       /* JMP, 1001 010k kkkk 110k kkkk kkkk kkkk kkkk */
-      cpu.pc = (cpu.progMem[cpu.pc + 1] | ((opcode & 1) << 16) | ((opcode & 0x1f0) << 13)) - 1;
+      cpu.pc =
+        (cpu.progMem[cpu.pc + 1 === cpu.progMem.length ? 0 : cpu.pc + 1] |
+          ((opcode & 1) << 16) |
+          ((opcode & 0x1f0) << 13)) -
+        1;
       cpu.cycles += 2;
       break;
     }
@@ -857,7 +868,7 @@ export function avrInstruction(cpu: CPU) {
     case Instruction.LDS: {
       /* LDS, 1001 000d dddd 0000 kkkk kkkk kkkk kkkk */
       cpu.cycles++;
-      const value = cpu.readData(cpu.progMem[cpu.pc + 1]);
+      const value = cpu.readData(cpu.progMem[cpu.pc + 1 === cpu.progMem.length ? 0 : cpu.pc + 1]);
       cpu.data[(opcode & 0x1f0) >> 4] = value;
       cpu.pc++;
       break;
@@ -1183,7 +1194,7 @@ export function avrInstruction(cpu: CPU) {
       /* SBIC, 1001 1001 AAAA Abbb */
       const value = cpu.readData(((opcode & 0xf8) >> 3) + 32);
       if (!(value & (1 << (opcode & 7)))) {
-        const nextOpcode = cpu.progMem[cpu.pc + 1];
+        const nextOpcode = cpu.progMem[cpu.pc + 1 === cpu.progMem.length ? 0 : cpu.pc + 1];
         const skipSize = isTwoWordInstruction(nextOpcode) ? 2 : 1;
         cpu.cycles += skipSize;
         cpu.pc += skipSize;
@@ -1194,7 +1205,7 @@ export function avrInstruction(cpu: CPU) {
       /* SBIS, 1001 1011 AAAA Abbb */
       const value = cpu.readData(((opcode & 0xf8) >> 3) + 32);
       if (value & (1 << (opcode & 7))) {
-        const nextOpcode = cpu.progMem[cpu.pc + 1];
+        const nextOpcode = cpu.progMem[cpu.pc + 1 === cpu.progMem.length ? 0 : cpu.pc + 1];
         const skipSize = isTwoWordInstruction(nextOpcode) ? 2 : 1;
         cpu.cycles += skipSize;
         cpu.pc += skipSize;
@@ -1221,7 +1232,7 @@ export function avrInstruction(cpu: CPU) {
     case Instruction.SBRC: {
       /* SBRC, 1111 110r rrrr 0bbb */
       if (!(cpu.data[(opcode & 0x1f0) >> 4] & (1 << (opcode & 7)))) {
-        const nextOpcode = cpu.progMem[cpu.pc + 1];
+        const nextOpcode = cpu.progMem[cpu.pc + 1 === cpu.progMem.length ? 0 : cpu.pc + 1];
         const skipSize = isTwoWordInstruction(nextOpcode) ? 2 : 1;
         cpu.cycles += skipSize;
         cpu.pc += skipSize;
@@ -1231,7 +1242,7 @@ export function avrInstruction(cpu: CPU) {
     case Instruction.SBRS: {
       /* SBRS, 1111 111r rrrr 0bbb */
       if (cpu.data[(opcode & 0x1f0) >> 4] & (1 << (opcode & 7))) {
-        const nextOpcode = cpu.progMem[cpu.pc + 1];
+        const nextOpcode = cpu.progMem[cpu.pc + 1 === cpu.progMem.length ? 0 : cpu.pc + 1];
         const skipSize = isTwoWordInstruction(nextOpcode) ? 2 : 1;
         cpu.cycles += skipSize;
         cpu.pc += skipSize;
@@ -1256,7 +1267,7 @@ export function avrInstruction(cpu: CPU) {
     case Instruction.STS: {
       /* STS, 1001 001d dddd 0000 kkkk kkkk kkkk kkkk */
       const value = cpu.data[(opcode & 0x1f0) >> 4];
-      const addr = cpu.progMem[cpu.pc + 1];
+      const addr = cpu.progMem[cpu.pc + 1 === cpu.progMem.length ? 0 : cpu.pc + 1];
       cpu.writeData(addr, value);
       cpu.pc++;
       cpu.cycles++;
