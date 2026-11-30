@@ -1,0 +1,32 @@
+# 추가 검증
+
+Node 단위 테스트 밖의 빌드, 브라우저, 소비자 경계를 다룬다. 테스트 작성 판단은 [테스트 작성과 유지](./testing.md)를 따른다.
+
+## 브라우저 검사
+
+`pnpm check:browser`는 Vite 프로덕션 번들을 Chromium에서 연다. Monaco 로더와 컴파일 API 응답은 로컬에서 대체한다. 컴파일 실패 후 다시 실행하고, 번들이 실제 AVR8js 실행기를 시작하고 중지하는지 확인한다.
+
+```sh
+pnpm --filter @avr8js/demo exec playwright-core install --only-shell chromium
+pnpm check:browser
+```
+
+실행기 수명 변경, 데모에서 AVR8js를 불러오는 방식 변경, Vite 빌드 변경에서 이 검사를 실행한다. 실제 Monaco CDN, 외부 컴파일 서비스, 물리 장비는 각각 별도 통합 범위다.
+
+## tarball과 패키지 소비
+
+```sh
+pnpm build
+pnpm check:package
+```
+
+`scripts/check-package.mjs`는 현재 산출물을 tarball로 묶어 격리한 디렉터리에 설치한다. CommonJS 진입점을 실행한다. ESM·타입 진입점 파일과 라이선스 포함 여부를 확인한다. Vite 데모의 빌드와 타입 검사는 동일한 ESM·타입 진입점을 소비한다. CI는 Node 매트릭스에서 포맷, lint, 타입 검사, 단위 테스트, 빌드와 함께 확인한다.
+
+## 명령어 벤치마크
+
+```sh
+pnpm benchmark:prepare
+pnpm benchmark
+```
+
+명령어 변환기나 실행 루프를 바꾼 경우 두 명령을 차례로 실행한다. 생성 파일은 Git에서 제외한다. 처리량 수치는 같은 장비, Node 버전, 입력으로 비교한다.

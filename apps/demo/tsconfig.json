@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "target": "ES2018",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2018", "DOM"],
+    "strictNullChecks": false,
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "*.spec.ts"]
+}

@@ -1,0 +1,47 @@
+{
+  "name": "avr8js",
+  "version": "0.21.1",
+  "main": "dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/esm/index.d.ts",
+  "author": "Uri Shaked <uri@urishaked.com>",
+  "repository": "https://github.com/wokwi/avr8js",
+  "license": "MIT",
+  "description": "Arduino (8-bit AVR) simulator, written in JavaScript and runs in the browser / Node.js",
+  "keywords": [
+    "Arduino",
+    "Arduino Uno",
+    "AVR",
+    "8 bit",
+    "MCU",
+    "simulation",
+    "simulator",
+    "ATmega",
+    "ATmega328p",
+    "microcontroller"
+  ],
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "rimraf dist && tsc --sourceMap false && tsc -m commonjs --outDir dist/cjs --sourceMap false",
+    "check-types": "tsc --noEmit -p tsconfig.spec.json",
+    "test": "vitest run",
+    "test:watch": "vitest watch",
+    "benchmark:prepare": "tsx benchmark/convert-instructions.ts",
+    "benchmark": "tsx benchmark/index.ts",
+    "clean": "rimraf dist",
+    "prepack": "pnpm build"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.11",
+    "oxfmt": "0.80.0",
+    "rimraf": "6.1.2",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3",
+    "vitest": "4.1.11"
+  },
+  "engines": {
+    "node": ">= 20.19.0"
+  }
+}

@@ -7,3 +7,9 @@ _works/
 node_modules
 dist
 *.log
+
+.turbo/
+.pnpm-store/
+coverage/
+*.tsbuildinfo
+.worktrees/

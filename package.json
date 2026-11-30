@@ -1,70 +1,44 @@
 {
-  "name": "avr8js",
-  "version": "0.21.1",
-  "main": "dist/cjs/index.js",
-  "module": "./dist/esm/index.js",
-  "types": "./dist/esm/index.d.ts",
-  "author": "Uri Shaked <uri@urishaked.com>",
-  "repository": "https://github.com/wokwi/avr8js",
-  "license": "MIT",
-  "description": "Arduino (8-bit AVR) simulator, written in JavaScript and runs in the browser / Node.js",
-  "keywords": [
-    "Arduino",
-    "Arduino Uno",
-    "AVR",
-    "8 bit",
-    "MCU",
-    "simulation",
-    "simulator",
-    "ATmega",
-    "ATmega328p",
-    "microcontroller"
-  ],
+  "name": "avr8js-workspace",
+  "private": true,
   "scripts": {
-    "build": "rimraf dist && tsc --sourceMap false && tsc -m commonjs --outDir dist/cjs --sourceMap false",
-    "build:demo": "vite build demo",
-    "prepare": "husky && npm run build",
-    "start": "vite demo",
-    "lint": "oxlint src demo",
-    "test": "npm run lint && vitest run",
-    "test:watch": "vitest",
-    "benchmark:prepare": "tsx benchmark/convert-instructions.ts",
-    "benchmark": "tsx benchmark/index.ts",
-    "lint:fix": "oxlint --fix src demo",
+    "build": "turbo run build",
+    "build:demo": "turbo run build --filter=@avr8js/demo",
+    "dev": "turbo watch dev --filter=@avr8js/demo",
+    "start": "pnpm dev",
+    "check-types": "turbo run check-types",
+    "test": "turbo run test",
+    "test:watch": "turbo run test:watch",
+    "lint": "oxlint packages/avr8js/src apps/demo scripts",
+    "lint:fix": "oxlint --fix packages/avr8js/src apps/demo scripts",
     "format": "oxfmt",
-    "format:check": "oxfmt --check"
+    "format:check": "oxfmt --check",
+    "verify": "pnpm lint && pnpm format:check && turbo run check-types test build",
+    "clean": "turbo run clean",
+    "benchmark:prepare": "pnpm --filter avr8js benchmark:prepare",
+    "benchmark": "pnpm --filter avr8js benchmark",
+    "check:package": "node scripts/check-package.mjs",
+    "changeset": "changeset",
+    "prepare": "husky",
+    "check:browser": "pnpm build:demo && pnpm --filter @avr8js/demo check:browser"
   },
-  "files": [
-    "dist"
-  ],
   "devDependencies": {
-    "@types/node": "^22.0.0",
-    "@wokwi/elements": "^1.9.1",
-    "husky": "^9.1.7",
-    "lint-staged": "^16.2.7",
+    "@changesets/cli": "2.29.8",
+    "husky": "9.1.7",
+    "lint-staged": "16.2.7",
     "oxfmt": "0.80.0",
     "oxlint": "1.95.0",
-    "rimraf": "^6.1.2",
-    "tsx": "^4.21.0",
-    "typescript": "^5.9.3",
-    "vite": "^7.3.1",
-    "vitest": "^4.0.18"
+    "turbo": "2.11.13"
   },
   "lint-staged": {
-    "{src,demo}/**/*.{js,jsx,ts,tsx}": [
+    "packages/avr8js/benchmark/**/*.ts": "oxfmt",
+    "{packages/avr8js/src,apps/demo,scripts}/**/*.{js,jsx,mjs,ts,tsx}": [
       "oxlint --fix",
       "oxfmt"
-    ],
-    "benchmark/**/*.ts": "oxfmt"
+    ]
   },
   "engines": {
-    "node": ">= 20.19.0",
-    "npm": ">= 10.0.0"
+    "node": ">= 20.19.0"
   },
-  "alias": {
-    "avr8js": "./src"
-  },
-  "browserslist": [
-    "last 1 Chrome versions"
-  ]
+  "packageManager": "pnpm@12.15.0"
 }

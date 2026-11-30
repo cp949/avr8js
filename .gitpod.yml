@@ -1,11 +1,11 @@
 tasks:
-  - init: npm install
-    command: npm run start
+  - init: npm install -g pnpm@12.15.0 && pnpm install --frozen-lockfile
+    command: pnpm dev
 
 vscode:
   extensions:
     - oxc.oxc-vscode
 
 ports:
-  - port: 1234
+  - port: 5173
     onOpen: open-preview
