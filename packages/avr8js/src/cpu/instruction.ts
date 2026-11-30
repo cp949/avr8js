@@ -148,6 +148,7 @@ export function avrInstruction(cpu: CPU) {
     const R = cpu.readData((A >> 3) + 32);
     const mask = 1 << b;
     cpu.writeData((A >> 3) + 32, R & ~mask, mask);
+    cpu.cycles++;
   } else if ((opcode & 0xfe0f) === 0x9400) {
     /* COM, 1001 010d dddd 0000 */
     const d = (opcode & 0x1f0) >> 4;

@@ -234,7 +234,8 @@ describe('avrInstruction', () => {
     cpu.data[0x2c] = 0b11111111;
     avrInstruction(cpu);
     expect(cpu.pc).toEqual(1);
-    expect(cpu.cycles).toEqual(1);
+    // AVR Instruction Set Manual의 CBI 사이클 표: AVRe는 2사이클이다.
+    expect(cpu.cycles).toEqual(2);
     expect(cpu.data[0x2c]).toEqual(0b11011111);
   });
 
