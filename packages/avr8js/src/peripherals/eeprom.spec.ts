@@ -295,6 +295,27 @@ describe('EEPROM', () => {
       expect(backend.memory[16]).toEqual(0xff);
     });
 
+    it('앞선 쓰기의 완료 이벤트가 밀려도 새로 시작한 쓰기의 EEPE를 지우지 않는다', () => {
+      const { cpu, backend, elapse, startWrite } = createEEPROM();
+      startWrite();
+      // 쓰기 시간은 지났지만 완료 이벤트는 아직 실행되지 않았다.
+      cpu.cycles += 10000000;
+
+      cpu.writeData(EEDR, 0x66);
+      cpu.writeData(EEARL, 16);
+      cpu.writeData(EECR, EEMPE);
+      cpu.writeData(EECR, EEPE);
+      expect(backend.memory[16]).toEqual(0x66);
+      // 앞선 완료 이벤트가 남아 있으면 이 tick에서 실행된다.
+      elapse(0);
+      expect(cpu.data[EECR] & EEPE).toEqual(EEPE);
+
+      // tick은 호출마다 이벤트 하나를 실행한다. EEMPE 해제와 쓰기 완료를 차례로 실행한다.
+      elapse(10000000);
+      elapse(0);
+      expect(cpu.data[EECR] & EEPE).toEqual(0);
+    });
+
     it('EERE는 무시한다: 읽지 않고 CPU를 멈추지 않으며 EEPE를 유지한다', () => {
       const { cpu, backend, startWrite } = createEEPROM();
       backend.memory[16] = 0x42;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) Uri Shaked and contributors
 
-import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRClockEventCallback, AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u16, u32, u8 } from '../types';
 
 export interface EEPROMBackend {
@@ -74,6 +74,9 @@ export class AVREEPROM {
   private writeEnabledCycles = 0;
 
   private writeCompleteCycles = 0;
+
+  // 진행 중인 쓰기를 끝내는 클록 이벤트
+  private writeCompleteEvent: AVRClockEventCallback | null = null;
 
   // Interrupts
   private EER: AVRInterruptConfig = {
@@ -150,7 +153,12 @@ export class AVREEPROM {
         // 쓰기 중에는 ready 인터럽트를 요청하지 않는다. 쓰기 전에 대기 중이던 요청도 거둔다.
         this.cpu.clearInterrupt(this.EER, false);
 
-        this.cpu.addClockEvent(() => {
+        // 앞선 쓰기의 완료 이벤트가 아직 남아 있으면 새 쓰기의 EEPE를 일찍 지운다. 먼저 취소한다.
+        if (this.writeCompleteEvent) {
+          this.cpu.clearClockEvent(this.writeCompleteEvent);
+        }
+        this.writeCompleteEvent = this.cpu.addClockEvent(() => {
+          this.writeCompleteEvent = null;
           this.cpu.setInterruptFlag(this.EER);
         }, this.writeCompleteCycles - this.cpu.cycles);
 
