@@ -2,7 +2,8 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
-import { AVRIOPort } from './gpio';
+import { AVRIOPort, PinOverrideMode } from './gpio';
+import { clearRegisters } from './reset';
 
 const USICR = 0x2d;
 const USISR = 0x2e;
@@ -46,7 +47,6 @@ export class AVRUSI {
 
   constructor(cpu: CPU, port: AVRIOPort, portPin: number, dataPin: number, clockPin: number) {
     const PIN = portPin;
-    const PORT = PIN + 2;
     port.addListener((value) => {
       const twoWire = (cpu.data[USICR] & USIWM1) === USIWM1;
       if (twoWire) {
@@ -60,14 +60,19 @@ export class AVRUSI {
         }
       }
     });
+    const outputOwner = {};
     const updateOutput = () => {
       const msb = !!(cpu.data[USIDR] & 0x80);
-      // USIWM=00은 출력을 끈다. 데이터 핀은 일반 포트로 동작한다.
-      if (cpu.data[USICR] & (USIWM1 | USIWM0)) {
-        const oldValue = cpu.data[PORT];
-        const newValue = msb ? oldValue | (1 << dataPin) : oldValue & ~(1 << dataPin);
-        cpu.writeData(PORT, newValue);
+      const wireMode = cpu.data[USICR] & (USIWM1 | USIWM0);
+      // 출력은 PORTB를 바꾸지 않고 핀을 덮어쓴다(Table 15-1).
+      let mode = PinOverrideMode.None; // USIWM=00은 출력을 끈다.
+      if (wireMode === USIWM0) {
+        mode = msb ? PinOverrideMode.Set : PinOverrideMode.Clear;
+      } else if (wireMode & USIWM1) {
+        // 2선은 USIDR 출력이나 PORT 비트가 0이면 low다. 출력이 1이면 PORT를 따른다.
+        mode = msb ? PinOverrideMode.None : PinOverrideMode.Clear;
       }
+      port.overridePin(outputOwner, dataPin, mode);
       // USIDC는 USIDR bit7이 데이터 핀의 실제 값과 다르면 1이다.
       if (msb !== !!(cpu.data[PIN] & (1 << dataPin))) {
         cpu.data[USISR] |= USIDC;
@@ -108,8 +113,8 @@ export class AVRUSI {
       const usiClk = value & USICLK;
       port.openCollector = mode >= 2 ? 1 << dataPin : 0;
       const inputValue = cpu.data[PIN] & (1 << dataPin) ? 1 : 0;
-      // 출력을 켜면 USIDR bit7이 데이터 핀에 연결된다.
-      if (mode && !(oldValue & (USIWM1 | USIWM0))) {
+      // 동작 모드를 바꾸면 데이터 핀의 출력 방식이 바뀐다.
+      if ((value ^ oldValue) & (USIWM1 | USIWM0)) {
         updateOutput();
       }
       if (usiClk && !clockSrc) {
@@ -131,6 +136,13 @@ export class AVRUSI {
       }
       // USICLK·USITC는 스트로브 비트라 저장하지 않는다. false를 돌려주면 writeData가 원래 값을 저장한다.
       return true;
+    });
+    cpu.addResetListener(() => {
+      cpu.clearInterrupt(this.START);
+      cpu.clearInterrupt(this.OVF);
+      clearRegisters(cpu, USICR, USISR, USIDR, USIBR);
+      port.openCollector = 0;
+      port.overridePin(outputOwner, dataPin, PinOverrideMode.None);
     });
   }
 }

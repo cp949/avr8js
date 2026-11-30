@@ -230,4 +230,16 @@ describe('ADC', () => {
       expect(cpu.data[ADCSRA]).toEqual(ADEN | ADIE | ADIF);
     });
   });
+
+  it('변환 중에 CPU를 리셋해도 새 변환을 시작할 수 있다', () => {
+    const { cpu, finishConversion } = createADC();
+    cpu.writeData(ADCSRA, ADEN | ADSC);
+
+    cpu.reset();
+    cpu.writeData(ADCSRA, ADEN | ADSC);
+    finishConversion();
+
+    expect(cpu.data[ADCSRA] & ADSC).toBe(0);
+    expect(cpu.data[ADCSRA] & ADIF).toBe(ADIF);
+  });
 });

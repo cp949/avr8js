@@ -2,8 +2,8 @@
 // Copyright (c) Uri Shaked and contributors
 
 export { atmega328p } from './chips/atmega328p';
-export type { AVRChipConfig, AVRChipMemory } from './chips/types';
-export { CPU } from './cpu/cpu';
+export type { AVRChipConfig, AVRChipMemory, AVRCPUConfig } from './chips/types';
+export { CPU, ResetCause } from './cpu/cpu';
 export type {
   AVRBootLayout,
   AVRClockEventCallback,
@@ -13,6 +13,7 @@ export type {
   CPUMemoryReadHook,
   CPUMemoryReadHooks,
   CPUOptions,
+  CPUResetListener,
 } from './cpu/cpu';
 export { avrInstruction } from './cpu/instruction';
 export { avrInterrupt } from './cpu/interrupt';
@@ -27,9 +28,11 @@ export type {
   AVRExternalInterrupt,
   AVRPinChangeInterrupt,
   AVRPortConfig,
-  ExternalClockListener,
   GPIOListener,
+  PinEdgeListener,
 } from './peripherals/gpio';
+export { AVRResetController } from './peripherals/reset';
+export type { ResetConfig } from './peripherals/reset';
 export { AVRSPI } from './peripherals/spi';
 export type { SPIByteTransferCallback, SPIConfig, SPITransferCallback } from './peripherals/spi';
 export { AVRTimer } from './peripherals/timer';

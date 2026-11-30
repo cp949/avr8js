@@ -10,7 +10,7 @@
  */
 
 import { AVRClock } from '..';
-import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRInterruptConfig, CPU, ResetCause } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 
 export interface WatchdogConfig {
@@ -71,6 +71,10 @@ export class AVRWatchdog {
         if (this.cpu.cycles >= this.changeEnabledCycles) {
           value = (value & ~WDTCSR_PROTECT_MASK) | (oldValue & WDTCSR_PROTECT_MASK);
         }
+        // WDRF가 서 있는 동안에는 WDE를 내릴 수 없다(11.9.2).
+        if (this.cpu.data[config.MCUSR] & MCUSR_WDRF) {
+          value |= WDTCSR_WDE;
+        }
         this.enabledValue = !!(value & WDTCSR_WDE || value & WDTCSR_WDIE);
         this.cpu.data[WDTCSR] = value;
       }
@@ -80,14 +84,45 @@ export class AVRWatchdog {
       }
 
       if (this.enabled && !this.scheduled) {
-        // 첫 만료 전 재쓰기가 같은 콜백을 다시 큐에 넣지 않도록 예약 시점에 표시한다.
-        this.scheduled = true;
-        this.cpu.addClockEvent(this.checkWatchdog, this.watchdogTimeout - this.cpu.cycles);
+        this.schedule();
       }
 
       this.cpu.clearInterruptByFlag(this.Watchdog, value);
       return true;
     });
+    // AVRClock을 인자로 받으므로 클록의 리셋 리스너가 먼저 실행된다.
+    cpu.addResetListener((cause) => this.reset(cause));
+  }
+
+  private reset(cause: ResetCause) {
+    const { MCUSR, WDTCSR } = this.config;
+    this.changeEnabledCycles = 0;
+    this.enabledValue = false;
+    // CPU.reset()이 예약한 이벤트를 지웠다.
+    this.scheduled = false;
+    this.cpu.clearInterrupt(this.Watchdog);
+
+    // WDRF는 AVRResetController가 없어도 남긴다. 컨트롤러가 먼저 기록한 값과 같다.
+    if (cause === ResetCause.Watchdog) {
+      this.cpu.data[MCUSR] |= MCUSR_WDRF;
+    } else if (cause === ResetCause.PowerOn) {
+      this.cpu.data[MCUSR] &= ~MCUSR_WDRF;
+    }
+
+    // WDE는 WDRF를 따른다. WDRF가 남으면 리셋값 주기로 다시 동작한다.
+    const forced = !!(this.cpu.data[MCUSR] & MCUSR_WDRF);
+    this.cpu.data[WDTCSR] = forced ? WDTCSR_WDE : 0;
+    if (forced) {
+      this.enabledValue = true;
+      this.resetWatchdog();
+      this.schedule();
+    }
+  }
+
+  private schedule() {
+    // 첫 만료 전 재쓰기가 같은 콜백을 다시 큐에 넣지 않도록 예약 시점에 표시한다.
+    this.scheduled = true;
+    this.cpu.addClockEvent(this.checkWatchdog, this.watchdogTimeout - this.cpu.cycles);
   }
 
   resetWatchdog() {
@@ -106,17 +141,14 @@ export class AVRWatchdog {
         if (wdtcsr & WDTCSR_WDIE) {
           this.cpu.data[this.config.WDTCSR] &= ~WDTCSR_WDIE;
         } else {
-          this.cpu.reset();
-          this.scheduled = false;
-          this.cpu.data[this.config.MCUSR] |= MCUSR_WDRF;
+          this.cpu.reset(ResetCause.Watchdog);
           return;
         }
       }
       this.resetWatchdog();
     }
     if (this.enabled) {
-      this.scheduled = true;
-      this.cpu.addClockEvent(this.checkWatchdog, this.watchdogTimeout - this.cpu.cycles);
+      this.schedule();
     } else {
       this.scheduled = false;
     }

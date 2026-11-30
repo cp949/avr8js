@@ -1,19 +1,32 @@
 // check-package.mjs가 tarball을 설치한 디렉터리에 복사해 타입 검사한다. 실행하지 않는다.
 // 패키지 사용자가 deep import 없이 공개 진입점의 타입만으로 주변장치를 연결할 수 있어야 한다.
 
-import { atmega328p, AVRIOPort, AVRSPI, AVRUSART, CPU } from '@cp949/avr8js';
+import {
+  atmega328p,
+  AVRIOPort,
+  AVRResetController,
+  AVRSPI,
+  AVRUSART,
+  CPU,
+  ResetCause,
+} from '@cp949/avr8js';
+import * as avr8js from '@cp949/avr8js';
 import type {
   AVRBootLayout,
   AVRChipConfig,
   AVRChipMemory,
   AVRClockEventCallback,
+  AVRCPUConfig,
   AVRFuses,
   AVRInterruptConfig,
+  AVRPortConfig,
   CPUMemoryHook,
   CPUMemoryReadHook,
   CPUMemoryReadHooks,
   CPUOptions,
-  ExternalClockListener,
+  CPUResetListener,
+  PinEdgeListener,
+  ResetConfig,
   SPIByteTransferCallback,
   TimerDividers,
   USARTConfig,
@@ -59,12 +72,35 @@ export function connectPeripherals(cpu: CPU, spi: AVRSPI, port: AVRIOPort) {
   const onByte: SPIByteTransferCallback = (value) => spi.completeTransfer(value);
   spi.onByte = onByte;
 
-  const clockListener: ExternalClockListener = (pinValue) => !pinValue;
-  port.externalClockListeners[0] = clockListener;
+  const edgeListener: PinEdgeListener = (pinValue) => !pinValue;
+  const unsubscribe: () => void = port.addPinEdgeListener(0, edgeListener);
+  unsubscribe();
+
+  // 출력 덮어쓰기와 리셋 연결은 라이브러리 내부 API라 배포 타입에 없다.
+  // @ts-expect-error 내부 API
+  port.overridePin({}, 0, 2);
+  // @ts-expect-error 덮어쓰기 모드는 내부 API의 인자라 공개하지 않는다.
+  void avr8js.PinOverrideMode;
+  // @ts-expect-error 내부 API
+  port.openCollector = 0;
+  // @ts-expect-error 내부 API
+  port.reset();
+  // @ts-expect-error 내부 API
+  cpu.onIOReset = null;
+  // @ts-expect-error 내부 API
+  cpu.portAttachedListeners.clear();
+  const modulatorPort: AVRPortConfig = { ...atmega328p.ports.portB, modulatorPins: 0x80 };
+
+  const resetListener: CPUResetListener = (cause) => cause === ResetCause.Watchdog;
+  cpu.addResetListener(resetListener);
+  const resetConfig: ResetConfig = atmega328p.cpu.reset;
+  new AVRResetController(cpu, resetConfig);
+  cpu.reset(ResetCause.External);
+  cpu.reset();
 
   const { timer0 } = atmega328p.timers;
   const dividers: TimerDividers = { ...timer0.dividers, 5: 128 };
-  return { ...timer0, dividers };
+  return { ...timer0, dividers, modulatorPort };
 }
 
 export function createCPU() {
@@ -79,5 +115,14 @@ export function createCPU() {
 export function defineChip(): AVRChipConfig {
   const memory: AVRChipMemory = { flashBytes: 0x2000, dataBytes: 0x260, eepromBytes: 512 };
   const { adc, eeprom, watchdog, clock } = atmega328p;
-  return { name: 'custom', memory, timers: {}, ports: {}, adc, eeprom, watchdog, clock };
+  const cpu: AVRCPUConfig = {
+    reset: {
+      MCUSR: 0x54,
+      flags: { [ResetCause.PowerOn]: 1 },
+      ioStart: 0x20,
+      ioEnd: 0x5f,
+      preservedRegisters: [],
+    },
+  };
+  return { name: 'custom', memory, cpu, timers: {}, ports: {}, adc, eeprom, watchdog, clock };
 }

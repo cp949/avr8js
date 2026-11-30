@@ -3,6 +3,7 @@
 
 import { AVRClockEventCallback, AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u16, u32, u8 } from '../types';
+import { clearRegisters } from './reset';
 
 export interface EEPROMBackend {
   readMemory(addr: u16): u8;
@@ -65,6 +66,9 @@ export class AVREEPROM {
 
   private writeCompleteCycles = 0;
 
+  // 진행 중인 쓰기의 EEPM1:0
+  private writeModeBits = 0;
+
   // 진행 중인 쓰기를 끝내는 클록 이벤트
   private writeCompleteEvent: AVRClockEventCallback | null = null;
 
@@ -125,6 +129,7 @@ export class AVREEPROM {
         }
 
         const eedr = this.cpu.data[EEDR];
+        this.writeModeBits = eecr & (EEPM0 | EEPM1);
 
         this.writeCompleteCycles = this.cpu.cycles;
 
@@ -147,10 +152,7 @@ export class AVREEPROM {
         if (this.writeCompleteEvent) {
           this.cpu.clearClockEvent(this.writeCompleteEvent);
         }
-        this.writeCompleteEvent = this.cpu.addClockEvent(() => {
-          this.writeCompleteEvent = null;
-          this.cpu.setInterruptFlag(this.EER);
-        }, this.writeCompleteCycles - this.cpu.cycles);
+        this.scheduleWriteComplete();
 
         // When EEPE has been set, the CPU is halted for two cycles before the
         // next instruction is executed.
@@ -159,5 +161,29 @@ export class AVREEPROM {
 
       return true;
     });
+    cpu.addResetListener(() => this.reset());
+  }
+
+  // 리셋은 진행 중인 쓰기를 멈추지 않는다. 쓰기 중이 아닐 때만 EEPM1:0이 0이 된다(8.6.3).
+  private reset() {
+    const { EECR, EEDR, EEARL, EEARH } = this.config;
+    this.writeEnabledCycles = 0;
+    // CPU.reset()이 완료 이벤트를 지웠다.
+    this.writeCompleteEvent = null;
+    this.cpu.clearInterrupt(this.EER, false);
+    clearRegisters(this.cpu, EECR, EEDR, EEARL, EEARH);
+    if (this.cpu.cycles < this.writeCompleteCycles) {
+      this.cpu.data[EECR] = EEPE | this.writeModeBits;
+      this.scheduleWriteComplete();
+    } else {
+      this.writeCompleteCycles = 0;
+    }
+  }
+
+  private scheduleWriteComplete() {
+    this.writeCompleteEvent = this.cpu.addClockEvent(() => {
+      this.writeCompleteEvent = null;
+      this.cpu.setInterruptFlag(this.EER);
+    }, this.writeCompleteCycles - this.cpu.cycles);
   }
 }

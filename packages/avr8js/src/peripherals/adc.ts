@@ -11,6 +11,7 @@
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
+import { clearRegisters } from './reset';
 
 export enum ADCReference {
   AVCC,
@@ -164,6 +165,17 @@ export class AVRADC {
       // true가 아니면 writeData가 쓴 값을 그대로 다시 저장한다.
       return true;
     });
+    cpu.addResetListener(() => this.reset());
+  }
+
+  // channelValues와 기준 전압은 칩 밖의 값이라 그대로 둔다.
+  private reset() {
+    const { ADMUX, ADCSRA, ADCSRB, ADCL, ADCH, DIDR0 } = this.config;
+    // 변환 완료 이벤트는 CPU.reset()이 지웠다.
+    this.converting = false;
+    this.conversionCycles = 25;
+    this.cpu.clearInterrupt(this.ADC);
+    clearRegisters(this.cpu, ADMUX, ADCSRA, ADCSRB, ADCL, ADCH, DIDR0);
   }
 
   completeADCRead(value: number) {

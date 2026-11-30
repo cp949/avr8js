@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { CPU } from '../cpu/cpu';
-import { AVRIOPort } from './gpio';
+import { AVRIOPort, PinState } from './gpio';
 import { AVRUSI } from './usi';
 
 const SREG = 95;
@@ -182,37 +182,97 @@ describe('USI', () => {
       expect(cpu.data[PORTB]).toEqual(0);
     });
 
+    // 15.5.4 Table 15-1: 출력은 PORTB 비트를 덮어쓰고 레지스터는 바꾸지 않는다.
     it.each([
-      { mode: '3선', wm: USIWM0 },
-      { mode: '2선', wm: USIWM1 },
-    ])('$mode 모드는 USIDR bit7을 데이터 핀 출력으로 보낸다', ({ wm }) => {
+      { mode: '3선', wm: USIWM0, portBit: 0 },
+      { mode: '2선', wm: USIWM1, portBit: DATA_BIT },
+    ])(
+      '$mode 모드는 USIDR bit7을 데이터 핀 출력으로 보내고 PORTB를 바꾸지 않는다',
+      ({ wm, portBit }) => {
+        const { cpu } = createUSI();
+        cpu.writeData(DDRB, DATA_BIT);
+        cpu.writeData(PORTB, portBit);
+        cpu.writeData(USICR, wm);
+
+        cpu.writeData(USIDR, 0x80);
+        expect([cpu.data[PINB] & DATA_BIT, cpu.data[PORTB]]).toEqual([DATA_BIT, portBit]);
+
+        cpu.writeData(USIDR, 0x7f);
+        expect([cpu.data[PINB] & DATA_BIT, cpu.data[PORTB]]).toEqual([0, portBit]);
+      },
+    );
+
+    it('3선 모드의 출력 중에 PORTB를 써도 데이터 핀은 USIDR bit7을 낸다', () => {
       const { cpu } = createUSI();
       cpu.writeData(DDRB, DATA_BIT);
-      cpu.writeData(USICR, wm);
+      cpu.writeData(USICR, USIWM0);
+      cpu.writeData(USIDR, 0);
+
+      cpu.writeData(PORTB, DATA_BIT);
+
+      expect(cpu.data[PINB] & DATA_BIT).toEqual(0);
+    });
+
+    it('3선 모드에서 데이터 핀이 입력이면 풀업은 PORTB가 정한다', () => {
+      const { cpu, port } = createUSI();
+      cpu.writeData(PORTB, DATA_BIT);
+      cpu.writeData(USICR, USIWM0);
+
+      cpu.writeData(USIDR, 0);
+
+      expect(port.pinState(DATA_PIN)).toBe(PinState.InputPullUp);
+    });
+
+    it('2선 모드는 USIDR bit7이 1이어도 PORTB 비트가 0이면 데이터 핀을 low로 낸다', () => {
+      const { cpu, port } = createUSI();
+      cpu.writeData(DDRB, DATA_BIT);
+      cpu.writeData(USICR, USIWM1);
 
       cpu.writeData(USIDR, 0x80);
-      expect(cpu.data[PORTB] & DATA_BIT).toEqual(DATA_BIT);
 
-      cpu.writeData(USIDR, 0x7f);
-      expect(cpu.data[PORTB] & DATA_BIT).toEqual(0);
+      expect(port.pinState(DATA_PIN)).toBe(PinState.Low);
     });
 
     it.each([
-      { value: '0x80', usidr: 0x80, portBefore: 0, portAfter: DATA_BIT },
-      { value: '0x7f', usidr: 0x7f, portBefore: DATA_BIT, portAfter: 0 },
+      { value: '0x80', usidr: 0x80, wm: USIWM0, portBit: 0, level: DATA_BIT },
+      { value: '0x7f', usidr: 0x7f, wm: USIWM1, portBit: DATA_BIT, level: 0 },
     ])(
       '출력을 끈 채 USIDR=$value 값을 쓴 뒤 USIWM을 켜면 bit7이 바로 출력된다',
-      ({ usidr, portBefore, portAfter }) => {
+      ({ usidr, wm, portBit, level }) => {
         const { cpu } = createUSI();
         cpu.writeData(DDRB, DATA_BIT);
-        cpu.writeData(PORTB, portBefore);
+        cpu.writeData(PORTB, portBit);
         cpu.writeData(USIDR, usidr);
 
-        cpu.writeData(USICR, USIWM1);
+        cpu.writeData(USICR, wm);
 
-        expect(cpu.data[PORTB] & DATA_BIT).toEqual(portAfter);
+        expect(cpu.data[PINB] & DATA_BIT).toEqual(level);
       },
     );
+
+    it('USIWM=00으로 끄면 데이터 핀은 PORTB 값을 낸다', () => {
+      const { cpu } = createUSI();
+      cpu.writeData(DDRB, DATA_BIT);
+      cpu.writeData(PORTB, DATA_BIT);
+      cpu.writeData(USICR, USIWM0);
+      cpu.writeData(USIDR, 0);
+
+      cpu.writeData(USICR, 0);
+
+      expect(cpu.data[PINB] & DATA_BIT).toEqual(DATA_BIT);
+    });
+
+    it('3선에서 2선으로 바꾸면 출력 방식도 바로 바뀐다', () => {
+      const { cpu } = createUSI();
+      cpu.writeData(DDRB, DATA_BIT);
+      cpu.writeData(USIDR, 0x80);
+      cpu.writeData(USICR, USIWM0);
+      expect(cpu.data[PINB] & DATA_BIT).toEqual(DATA_BIT);
+
+      cpu.writeData(USICR, USIWM1);
+
+      expect(cpu.data[PINB] & DATA_BIT).toEqual(0);
+    });
 
     it.each([
       { usiwm: '00', state: '끈다', wm: 0, openCollector: 0 },

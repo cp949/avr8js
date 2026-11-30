@@ -10,6 +10,7 @@
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { PinOverrideMode } from './gpio';
+import { clearRegisters } from './reset';
 import { TimerClock } from './timer-clock';
 import { registerTimerInterrupts } from './timer-interrupts';
 
@@ -109,6 +110,9 @@ export class ATtinyTimer1 {
   private ocrA = 0;
   private ocrB = 0;
   private ocrC = 0;
+  // 핀 덮어쓰기의 소유자
+  private readonly ownerA = {};
+  private readonly ownerB = {};
 
   private readonly OVF: AVRInterruptConfig = {
     address: this.config.ovfInterrupt,
@@ -201,6 +205,26 @@ export class ATtinyTimer1 {
     });
 
     registerTimerInterrupts(cpu, [this.OVF, this.OCFA, this.OCFB]);
+    cpu.addResetListener(() => this.reset());
+  }
+
+  private reset() {
+    const { cpu, config } = this;
+    this.clock.reset();
+    for (const interrupt of [this.OVF, this.OCFA, this.OCFB]) {
+      cpu.clearInterrupt(interrupt);
+      cpu.data[config.TIMSK] &= ~interrupt.enableMask;
+    }
+    const { TCCR1, GTCCR, TCNT1, OCR1A, OCR1B, OCR1C } = config;
+    clearRegisters(cpu, TCCR1, TCNT1, OCR1A, OCR1B, OCR1C);
+    cpu.data[GTCCR] &= ~GTCCR_TIMER1_MASK;
+    this.tcnt = 0;
+    this.tcntNext = 0;
+    this.tcntUpdated = false;
+    this.ocrA = 0;
+    this.ocrB = 0;
+    this.ocrC = 0;
+    this.updateCompConfig();
   }
 
   private get tccr1() {
@@ -361,7 +385,12 @@ export class ATtinyTimer1 {
       default:
         return;
     }
-    this.cpu.gpioByPort[this.config.compPortB]?.timerOverridePin(pin, mode);
+    this.overrideCompPin(channel, pin, mode);
+  }
+
+  private overrideCompPin(channel: 'A' | 'B', pin: u8, mode: PinOverrideMode) {
+    const owner = channel === 'A' ? this.ownerA : this.ownerB;
+    this.cpu.gpioByPort[this.config.compPortB]?.overridePin(owner, pin, mode);
   }
 
   private updateCompPinPwm(channel: 'A' | 'B', active: boolean) {
@@ -370,17 +399,17 @@ export class ATtinyTimer1 {
     const pin = channel === 'A' ? this.config.compPinA : this.config.compPinB;
     const isSet = active !== (com === 3);
     const mode = isSet ? PinOverrideMode.Set : PinOverrideMode.Clear;
-    this.cpu.gpioByPort[this.config.compPortB]?.timerOverridePin(pin, mode);
+    this.overrideCompPin(channel, pin, mode);
   }
 
   private updateCompConfig() {
-    const port = this.cpu.gpioByPort[this.config.compPortB];
-    if (!port) return;
-    port.timerOverridePin(
+    this.overrideCompPin(
+      'A',
       this.config.compPinA,
       this.comA ? PinOverrideMode.Enable : PinOverrideMode.None,
     );
-    port.timerOverridePin(
+    this.overrideCompPin(
+      'B',
       this.config.compPinB,
       this.comB ? PinOverrideMode.Enable : PinOverrideMode.None,
     );

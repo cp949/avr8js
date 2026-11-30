@@ -6,7 +6,7 @@ import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
 import { avrInstruction } from '../cpu/instruction';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
-import { AVRIOPort, PinOverrideMode } from './gpio';
+import { AVRIOPort, PinOverrideMode, PinState } from './gpio';
 import { AVRTimer } from './timer';
 import { ATtinyTimer1, attinyTimer1Config } from './timer-attiny';
 
@@ -643,11 +643,11 @@ describe('timer', () => {
 
     // Listen to Port B's internal callback
     const portD = new AVRIOPort(cpu, portDConfig);
-    const gpioCallback = vi.spyOn(portD, 'timerOverridePin');
+    const gpioCallback = vi.spyOn(portD, 'overridePin');
 
     cpu.writeData(TCCR0B, FOC0B);
 
-    expect(gpioCallback).toHaveBeenCalledWith(5, PinOverrideMode.Clear);
+    expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 5, PinOverrideMode.Clear);
   });
 
   describe('Fast PWM mode', () => {
@@ -679,20 +679,20 @@ describe('timer', () => {
 
       // Listen to Port D's internal callback
       const portD = new AVRIOPort(cpu, portDConfig);
-      const gpioCallback = vi.spyOn(portD, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portD, 'overridePin');
 
       const runner = new TestProgramRunner(cpu);
 
       runner.runToAddress(labels.beforeMatch);
       expect(cpu.readData(TCNT0)).toEqual(0xfd);
       expect(gpioCallback).toHaveBeenCalledTimes(1);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Enable); // OC0A: Enable
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Enable); // OC0A: Enable
       gpioCallback.mockClear();
 
       runner.runToAddress(labels.afterMatch);
       expect(cpu.readData(TCNT0)).toEqual(0xfe);
       expect(gpioCallback).toHaveBeenCalledTimes(1);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Set); // OC0A: Set
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Set); // OC0A: Set
       gpioCallback.mockClear();
 
       runner.runToAddress(labels.beforeBottom);
@@ -703,7 +703,7 @@ describe('timer', () => {
       runner.runToAddress(labels.afterBottom);
       expect(cpu.readData(TCNT0)).toEqual(0x0);
       expect(gpioCallback).toHaveBeenCalledTimes(1);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Clear); // OC0A: Clear
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Clear); // OC0A: Clear
     });
 
     it('should toggle OC0A on Compare Match when COM0An = 1 (issue #78)', () => {
@@ -732,20 +732,20 @@ describe('timer', () => {
 
       // Listen to Port D's internal callback
       const portD = new AVRIOPort(cpu, portDConfig);
-      const gpioCallback = vi.spyOn(portD, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portD, 'overridePin');
 
       const runner = new TestProgramRunner(cpu);
 
       runner.runToAddress(labels.beforeMatch);
       expect(cpu.readData(TCNT0)).toEqual(0xfd);
       expect(gpioCallback).toHaveBeenCalledTimes(1);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Enable); // OC0A: Enable
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Enable); // OC0A: Enable
       gpioCallback.mockClear();
 
       runner.runToAddress(labels.afterMatch);
       expect(cpu.readData(TCNT0)).toEqual(0xfe);
       expect(gpioCallback).toHaveBeenCalledTimes(1);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Toggle); // OC0A: Toggle
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Toggle); // OC0A: Toggle
       gpioCallback.mockClear();
 
       runner.runToAddress(labels.afterOverflow);
@@ -778,20 +778,20 @@ describe('timer', () => {
 
       // Listen to Port D's internal callback
       const portD = new AVRIOPort(cpu, portDConfig);
-      const gpioCallback = vi.spyOn(portD, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portD, 'overridePin');
 
       const runner = new TestProgramRunner(cpu);
 
       // First, run with the bit set and assert that the Pin Override was enabled (OC0A connected)
       runner.runToAddress(labels.beforeClearWGM02);
       expect(gpioCallback).toHaveBeenCalledTimes(1);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Enable);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Enable);
       gpioCallback.mockClear();
 
       // Now clear WGM02 and observe that Pin Override was disabled (OC0A disconnected)
       runner.runToAddress(labels.afterClearWGM02);
       expect(gpioCallback).toHaveBeenCalledTimes(1);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.None);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.None);
       gpioCallback.mockClear();
     });
   });
@@ -852,19 +852,19 @@ describe('timer', () => {
 
       // Listen to Port D's internal callback
       const portD = new AVRIOPort(cpu, portDConfig);
-      const gpioCallback = vi.spyOn(portD, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portD, 'overridePin');
 
       const nopCount = lines.filter((line) => line.bytes == nopOpCode).length;
       const runner = new TestProgramRunner(cpu);
       runner.runInstructions(instructionCount - nopCount);
 
       expect(cpu.readData(TCNT0)).toEqual(0xfd);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Enable);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Enable);
       gpioCallback.mockClear();
 
       runner.runInstructions(1);
       expect(cpu.readData(TCNT0)).toEqual(0xfe);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Clear);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Clear);
       gpioCallback.mockClear();
 
       runner.runInstructions(1);
@@ -873,7 +873,7 @@ describe('timer', () => {
 
       runner.runInstructions(1);
       expect(cpu.readData(TCNT0)).toEqual(0xfe);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Set);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Set);
     });
 
     it('should toggle OC0A when TCNT0=OCR0A and COM0An=1 (issue #78)', () => {
@@ -899,18 +899,18 @@ describe('timer', () => {
 
       // Listen to Port D's internal callback
       const portD = new AVRIOPort(cpu, portDConfig);
-      const gpioCallback = vi.spyOn(portD, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portD, 'overridePin');
 
       const runner = new TestProgramRunner(cpu);
 
       runner.runToAddress(labels.beforeMatch);
       expect(cpu.readData(TCNT0)).toEqual(0xfd);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Enable);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Enable);
       gpioCallback.mockClear();
 
       runner.runToAddress(labels.afterMatch);
       expect(cpu.readData(TCNT0)).toEqual(0xfe);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Toggle);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Toggle);
       gpioCallback.mockClear();
     });
 
@@ -932,7 +932,7 @@ describe('timer', () => {
 
       // Listen to Port D's internal callback
       const portD = new AVRIOPort(cpu, portDConfig);
-      const gpioCallback = vi.spyOn(portD, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portD, 'overridePin');
 
       const runner = new TestProgramRunner(cpu);
       runner.runInstructions(instructionCount);
@@ -960,16 +960,16 @@ describe('timer', () => {
 
       // Listen to Port D's internal callback
       const portD = new AVRIOPort(cpu, portDConfig);
-      const gpioCallback = vi.spyOn(portD, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portD, 'overridePin');
 
       const runner = new TestProgramRunner(cpu);
       runner.runInstructions(instructionCount);
 
       expect(cpu.readData(TCNT0)).toEqual(0x11);
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Enable);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Enable);
 
       // Verify that Compare Match has occured and set the OC0A pin (PD6 on ATmega328p)
-      expect(gpioCallback).toHaveBeenCalledWith(6, PinOverrideMode.Set);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Set);
     });
 
     it('should only update OCR0A when TCNT0=TOP in PWM Phase Correct mode (issue #76)', () => {
@@ -1252,19 +1252,19 @@ describe('timer', () => {
 
       // Listen to Port B's internal callback
       const portB = new AVRIOPort(cpu, portBConfig);
-      const gpioCallback = vi.spyOn(portB, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portB, 'overridePin');
 
       const nopCount = lines.filter((line) => line.bytes == nopOpCode).length;
       const runner = new TestProgramRunner(cpu);
       runner.runInstructions(instructionCount - nopCount);
 
       expect(cpu.readData(TCNT1)).toEqual(0x49);
-      expect(gpioCallback).toHaveBeenCalledWith(2, PinOverrideMode.Enable);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 2, PinOverrideMode.Enable);
       gpioCallback.mockClear();
 
       runner.runInstructions(1);
       expect(cpu.readData(TCNT1)).toEqual(0x4a);
-      expect(gpioCallback).toHaveBeenCalledWith(2, PinOverrideMode.Toggle);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 2, PinOverrideMode.Toggle);
     });
 
     it('should toggle OC1C on Compare Match', () => {
@@ -1298,19 +1298,19 @@ describe('timer', () => {
 
       // Listen to Port B's internal callback
       const portB = new AVRIOPort(cpu, portBConfig);
-      const gpioCallback = vi.spyOn(portB, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portB, 'overridePin');
 
       const nopCount = lines.filter((line) => line.bytes == nopOpCode).length;
       const runner = new TestProgramRunner(cpu);
       runner.runInstructions(instructionCount - nopCount);
 
       expect(cpu.readData(TCNT1)).toEqual(0x49);
-      expect(gpioCallback).toHaveBeenCalledWith(3, PinOverrideMode.Enable);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 3, PinOverrideMode.Enable);
       gpioCallback.mockClear();
 
       runner.runInstructions(1);
       expect(cpu.readData(TCNT1)).toEqual(0x4a);
-      expect(gpioCallback).toHaveBeenCalledWith(3, PinOverrideMode.Toggle);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 3, PinOverrideMode.Toggle);
     });
 
     it('should toggle OC1C on when writing 1 to FOC1C', () => {
@@ -1326,11 +1326,11 @@ describe('timer', () => {
 
       // Listen to Port B's internal callback
       const portB = new AVRIOPort(cpu, portBConfig);
-      const gpioCallback = vi.spyOn(portB, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portB, 'overridePin');
 
       cpu.writeData(TCCR1C, FOC1C);
 
-      expect(gpioCallback).toHaveBeenCalledWith(3, PinOverrideMode.Toggle);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 3, PinOverrideMode.Toggle);
     });
 
     it('should not toggle OC1C on when writing 1 to FOC1C in PWM mode', () => {
@@ -1346,7 +1346,7 @@ describe('timer', () => {
 
       // Listen to Port B's internal callback
       const portB = new AVRIOPort(cpu, portBConfig);
-      const gpioCallback = vi.spyOn(portB, 'timerOverridePin');
+      const gpioCallback = vi.spyOn(portB, 'overridePin');
 
       cpu.writeData(TCCR1C, FOC1C);
 
@@ -1505,5 +1505,70 @@ describe('timer', () => {
       cpu.tick();
       expect(cpu.readData(TCNT0)).toEqual(1);
     });
+  });
+
+  it('CPU를 리셋하면 TCNT0은 0이고 분주 선택을 다시 쓰기 전까지 늘지 않는다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    new AVRTimer(cpu, timer0Config);
+    cpu.writeData(TCCR0B, CS00);
+    cpu.cycles = 1;
+    cpu.tick();
+    cpu.cycles = 50;
+    cpu.tick();
+    expect(cpu.readData(TCNT0)).toBeGreaterThan(0);
+
+    cpu.reset();
+    cpu.cycles += 40;
+    cpu.tick();
+
+    expect(cpu.readData(TCNT0)).toBe(0);
+    expect(cpu.data[TCCR0B]).toBe(0);
+  });
+
+  it('타이머를 만들고 외부 클록을 선택한 뒤에 포트를 만들어도 T0 에지를 센다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    new AVRTimer(cpu, timer0Config);
+    cpu.writeData(TCCR0B, 7); // T0 상승 에지
+    cpu.cycles = 1;
+    cpu.tick();
+
+    const portD = new AVRIOPort(cpu, portDConfig);
+    portD.setPin(4, true);
+
+    expect(cpu.readData(TCNT0)).toBe(1);
+  });
+
+  it('T0 핀을 함께 쓰는 타이머 둘은 모두 에지를 세고 한쪽을 정지해도 다른 쪽은 센다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    const portD = new AVRIOPort(cpu, portDConfig);
+    new AVRTimer(cpu, timer0Config);
+    new AVRTimer(cpu, { ...timer1Config, externalClockPin: 4 });
+    cpu.writeData(TCCR0B, 7);
+    cpu.writeData(0x81, 7); // TCCR1B
+    cpu.cycles = 1;
+    cpu.tick();
+    cpu.tick();
+    portD.setPin(4, true);
+    expect([cpu.readData(TCNT0), cpu.readData(0x84)]).toEqual([1, 1]);
+
+    cpu.writeData(TCCR0B, 0);
+    cpu.cycles = 2;
+    cpu.tick();
+    portD.setPin(4, false);
+    portD.setPin(4, true);
+
+    expect([cpu.readData(TCNT0), cpu.readData(0x84)]).toEqual([1, 2]);
+  });
+
+  it('출력 비교를 연결하지 않은 채널의 FOC는 핀을 덮어쓰지 않는다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    new AVRTimer(cpu, timer0Config);
+    const portD = new AVRIOPort(cpu, portDConfig);
+    cpu.writeData(0x2a, 1 << 6); // DDRD
+
+    cpu.writeData(TCCR0B, 1 << 7); // FOC0A, COM0A=00
+    cpu.writeData(0x2b, 1 << 6); // PORTD
+
+    expect(portD.pinState(6)).toBe(PinState.High);
   });
 });

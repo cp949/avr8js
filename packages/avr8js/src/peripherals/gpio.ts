@@ -11,6 +11,7 @@
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
+import { clearRegisters } from './reset';
 
 export interface AVRExternalInterrupt {
   /** either EICRA or EICRB, depending on which register holds the ISCx0/ISCx1 bits for this interrupt */
@@ -47,10 +48,17 @@ export interface AVRPortConfig {
   // Interrupt settings
   pinChange?: AVRPinChangeInterrupt;
   externalInterrupts: (AVRExternalInterrupt | null)[];
+
+  /**
+   * 출력 비교 변조기가 있는 핀의 비트 마스크. 이런 핀을 둘 이상이 덮어쓰면 PORT 비트가 0일 때 AND,
+   * 1일 때 OR로 합친다. ATmega2560 PB7(OC0A·OC1C)이 해당한다.
+   */
+  modulatorPins?: u8;
 }
 
 export type GPIOListener = (value: u8, oldValue: u8) => void;
-export type ExternalClockListener = (pinValue: boolean) => void;
+/** 핀의 PIN 값이 바뀔 때 호출한다. 인자는 바뀐 레벨이다. */
+export type PinEdgeListener = (pinValue: boolean) => void;
 
 export enum PinState {
   Low,
@@ -68,6 +76,13 @@ export enum PinOverrideMode {
   Toggle,
 }
 
+// 한 소유자가 덮어쓰는 핀과 핀별 출력 값
+interface PinOverrideSlot {
+  readonly owner: object;
+  active: u8;
+  value: u8;
+}
+
 // PCICR·PCIFR·EIMSK·EIFR 훅은 모든 포트를 함께 처리하므로 CPU마다 한 번만 등록한다.
 const sharedInterruptRegisters = new WeakMap<CPU, Set<u16>>();
 
@@ -79,17 +94,35 @@ enum InterruptMode {
 }
 
 export class AVRIOPort {
-  readonly externalClockListeners: (ExternalClockListener | null)[] = [];
-
+  // 핀별 에지 리스너. 알리는 중에 바뀌어도 안전하도록 배열을 새로 만들어 교체한다.
+  private readonly pinEdgeListeners: (readonly { listener: PinEdgeListener }[] | undefined)[] = [];
+  // 에지 리스너가 있는 핀. PIN이 바뀔 때마다 배열을 조회하지 않도록 비트로 거른다.
+  private listenedPins: u8 = 0;
   private readonly externalInts: (AVRInterruptConfig | null)[];
   private readonly PCINT: AVRInterruptConfig | null;
   private listeners: GPIOListener[] = [];
   private pinValue: u8 = 0;
+  // 덮어쓰기 합성 결과. writeGpio는 이 값만 읽는다.
+  // overrideMask는 덮어쓰지 않는 핀의 비트가 1이다.
   private overrideMask: u8 = 0xff;
   private overrideValue: u8 = 0;
+  // 변조기로 합치는 핀. modulatorOr는 PORT=1일 때, modulatorAnd는 PORT=0일 때의 출력이다.
+  private modulatedPins: u8 = 0;
+  private modulatorOr: u8 = 0;
+  private modulatorAnd: u8 = 0;
+  // 처음 덮어쓴 순서. 소유자는 포트마다 몇 개뿐이라 선형 탐색한다.
+  private readonly overrideSlots: PinOverrideSlot[] = [];
+  // 핀마다 가장 최근에 덮어쓴 소유자
+  private readonly latestOverrides: (PinOverrideSlot | undefined)[] = [];
   private lastValue: u8 = 0;
   private lastDdr: u8 = 0;
   private lastPin: u8 = 0;
+
+  /**
+   * 열린 드레인으로 동작하는 핀의 비트 마스크. USI의 2선 모드가 정한다.
+   *
+   * @internal
+   */
   openCollector: u8 = 0;
 
   constructor(
@@ -169,6 +202,43 @@ export class AVRIOPort {
       this.attachInterruptHook(PCICR, 'mask');
       this.attachInterruptHook(PCIFR, 'flag');
     }
+
+    // 리스너가 이 포트를 바로 쓸 수 있도록 생성을 마친 뒤에 알린다.
+    for (const listener of cpu.portAttachedListeners) {
+      listener(this);
+    }
+  }
+
+  /**
+   * 포트를 입력으로 되돌리고 이 포트의 외부 인터럽트·PCINT 레지스터와 요청을 지운다.
+   * `CPU.reset()`이 다른 리셋 리스너보다 먼저 호출한다. 외부에서 구동한 핀 값과 리스너는 유지한다.
+   *
+   * @internal
+   */
+  reset() {
+    const { cpu } = this;
+    const { DDR, PORT, externalInterrupts, pinChange } = this.portConfig;
+    // 인터럽트 설정을 먼저 지운다. 그래야 아래의 핀 변화가 인터럽트를 만들지 않는다.
+    externalInterrupts.forEach((externalConfig, pin) => {
+      const external = this.externalInts[pin];
+      if (external && externalConfig) {
+        const { EICR, EIMSK, EIFR, iscOffset } = externalConfig;
+        external.constant = false;
+        cpu.clearInterrupt(external);
+        clearRegisters(cpu, EIMSK, EIFR);
+        if (EICR) {
+          // ATtiny85 MCUCR에는 다른 모듈의 비트가 있어 ISC 비트만 지운다.
+          cpu.data[EICR] &= ~(0x3 << iscOffset);
+        }
+      }
+    });
+    if (pinChange && this.PCINT) {
+      cpu.clearInterrupt(this.PCINT);
+      clearRegisters(cpu, pinChange.PCICR, pinChange.PCIFR, pinChange.PCMSK);
+    }
+    clearRegisters(cpu, DDR, PORT);
+    this.writeGpio(0, 0);
+    this.updatePinRegister(0);
   }
 
   addListener(listener: GPIOListener) {
@@ -177,6 +247,34 @@ export class AVRIOPort {
 
   removeListener(listener: GPIOListener) {
     this.listeners = this.listeners.filter((l) => l !== listener);
+  }
+
+  /**
+   * 핀의 PIN 값이 바뀔 때 호출할 리스너를 등록한다. 외부 입력(`setPin`)과 출력 핀의 변화를 모두 알린다.
+   * 핀 하나에 여러 개를 등록할 수 있고 등록 순서대로 호출한다.
+   * `CPU.reset()`은 등록을 지우지 않는다.
+   *
+   * 리스너가 같은 포트의 핀을 바꾸면 새 변화를 먼저 알린 뒤 처음 변화의 남은 알림을 이어 간다.
+   *
+   * @param pin 핀 번호 0~7
+   * @returns 이 등록만 해제하는 함수
+   * @throws RangeError `pin`이 범위를 벗어난 경우
+   */
+  addPinEdgeListener(pin: number, listener: PinEdgeListener): () => void {
+    if (!Number.isInteger(pin) || pin < 0 || pin > 7) {
+      throw new RangeError(`Pin must be an integer between 0 and 7: ${pin}`);
+    }
+    // 같은 함수를 두 번 등록해도 해제 함수가 자기 등록만 지우도록 감싼다.
+    const entry = { listener };
+    this.pinEdgeListeners[pin] = [...(this.pinEdgeListeners[pin] ?? []), entry];
+    this.listenedPins |= 1 << pin;
+    return () => {
+      const remaining = this.pinEdgeListeners[pin]?.filter((item) => item !== entry);
+      this.pinEdgeListeners[pin] = remaining;
+      if (!remaining?.length) {
+        this.listenedPins &= ~(1 << pin);
+      }
+    };
   }
 
   /**
@@ -214,50 +312,115 @@ export class AVRIOPort {
   }
 
   /**
-   * Internal method - do not call this directly!
-   * Used by the timer compare output units to override GPIO pins.
+   * 주변장치가 핀 출력을 PORT 대신 정한다. 덮어쓰기는 `owner`별로 따로 기록하고 `None`은
+   * 그 소유자의 덮어쓰기만 푼다. 합성 규칙은 docs/design/05-pin-override.md에 있다.
+   *
+   * @param owner 덮어쓰는 주체. 객체의 동일성으로 구별한다.
+   * @internal
    */
-  timerOverridePin(pin: u8, mode: PinOverrideMode) {
-    const { cpu, portConfig } = this;
+  overridePin(owner: object, pin: u8, mode: PinOverrideMode) {
+    const { cpu, portConfig, overrideSlots } = this;
     const pinMask = 1 << pin;
-    if (mode === PinOverrideMode.None) {
-      this.overrideMask |= pinMask;
-      this.overrideValue &= ~pinMask;
-    } else {
-      this.overrideMask &= ~pinMask;
-      switch (mode) {
-        case PinOverrideMode.Enable:
-          this.overrideValue &= ~pinMask;
-          this.overrideValue |= cpu.data[portConfig.PORT] & pinMask;
-          break;
-        case PinOverrideMode.Set:
-          this.overrideValue |= pinMask;
-          break;
-        case PinOverrideMode.Clear:
-          this.overrideValue &= ~pinMask;
-          break;
-        case PinOverrideMode.Toggle:
-          this.overrideValue ^= pinMask;
-          break;
+    let slot: PinOverrideSlot | undefined;
+    for (const item of overrideSlots) {
+      if (item.owner === owner) {
+        slot = item;
+        break;
       }
     }
+    if (mode === PinOverrideMode.None) {
+      if (!slot || !(slot.active & pinMask)) {
+        return;
+      }
+      slot.active &= ~pinMask;
+      slot.value &= ~pinMask;
+    } else {
+      if (!slot) {
+        slot = { owner, active: 0, value: 0 };
+        overrideSlots.push(slot);
+      }
+      slot.active |= pinMask;
+      switch (mode) {
+        case PinOverrideMode.Enable:
+          slot.value = (slot.value & ~pinMask) | (cpu.data[portConfig.PORT] & pinMask);
+          break;
+        case PinOverrideMode.Set:
+          slot.value |= pinMask;
+          break;
+        case PinOverrideMode.Clear:
+          slot.value &= ~pinMask;
+          break;
+        case PinOverrideMode.Toggle:
+          slot.value ^= pinMask;
+          break;
+      }
+      this.latestOverrides[pin] = slot;
+    }
+    this.composeOverride(pin);
     const ddrMask = cpu.data[portConfig.DDR];
     this.writeGpio(cpu.data[portConfig.PORT], ddrMask);
     this.updatePinRegister(ddrMask);
   }
 
+  // 한 핀의 소유자들을 합쳐 writeGpio가 읽는 마스크와 값을 갱신한다.
+  private composeOverride(pin: u8) {
+    const pinMask = 1 << pin;
+    let count = 0;
+    let anyValue = 0;
+    let allValue = pinMask;
+    let winner: PinOverrideSlot | undefined;
+    for (const slot of this.overrideSlots) {
+      if (slot.active & pinMask) {
+        count++;
+        anyValue |= slot.value & pinMask;
+        allValue &= slot.value;
+        winner = slot;
+      }
+    }
+    const latest = this.latestOverrides[pin];
+    if (latest && latest.active & pinMask) {
+      winner = latest;
+    }
+    this.overrideMask |= pinMask;
+    this.overrideValue &= ~pinMask;
+    this.modulatedPins &= ~pinMask;
+    this.modulatorOr &= ~pinMask;
+    this.modulatorAnd &= ~pinMask;
+    if (!winner) {
+      return;
+    }
+    this.overrideMask &= ~pinMask;
+    this.overrideValue |= winner.value & pinMask;
+    if (count > 1 && (this.portConfig.modulatorPins ?? 0) & pinMask) {
+      this.modulatedPins |= pinMask;
+      this.modulatorOr |= anyValue;
+      this.modulatorAnd |= allValue;
+    }
+  }
+
   private updatePinRegister(ddr: u8) {
     const newPin = (this.pinValue & ~ddr) | (this.lastValue & ddr);
     this.cpu.data[this.portConfig.PIN] = newPin;
-    if (this.lastPin !== newPin) {
+    const changed = this.lastPin ^ newPin;
+    if (changed) {
+      // 리스너가 핀을 바꾸면 이 함수가 다시 실행된다. 같은 에지를 또 알리지 않도록 먼저 갱신한다.
+      this.lastPin = newPin;
       for (let index = 0; index < 8; index++) {
-        if ((newPin & (1 << index)) !== (this.lastPin & (1 << index))) {
+        if (changed & (1 << index)) {
           const value = !!(newPin & (1 << index));
           this.toggleInterrupt(index, value);
-          this.externalClockListeners[index]?.(value);
+          if (this.listenedPins & (1 << index)) {
+            this.notifyPinEdge(index, value);
+          }
         }
       }
-      this.lastPin = newPin;
+    }
+  }
+
+  // updatePinRegister를 작게 유지하려고 분리한다. listenedPins에 있는 핀만 호출한다.
+  private notifyPinEdge(pin: number, value: boolean) {
+    for (const { listener } of this.pinEdgeListeners[pin]!) {
+      listener(value);
     }
   }
 
@@ -386,7 +549,13 @@ export class AVRIOPort {
   }
 
   private writeGpio(value: u8, ddr: u8) {
-    const newValue = (((value & this.overrideMask) | this.overrideValue) & ddr) | (value & ~ddr);
+    let output = (value & this.overrideMask) | this.overrideValue;
+    const { modulatedPins } = this;
+    if (modulatedPins) {
+      output =
+        (output & ~modulatedPins) | (value & this.modulatorOr) | (~value & this.modulatorAnd);
+    }
+    const newValue = (output & ddr) | (value & ~ddr);
     const prevValue = this.lastValue;
     if (newValue !== prevValue || ddr !== this.lastDdr) {
       this.lastValue = newValue;

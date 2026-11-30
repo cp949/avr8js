@@ -6,6 +6,7 @@
  * 참고: http://ww1.microchip.com/downloads/en/DeviceDoc/ATmega48A-PA-88A-PA-168A-PA-328-P-DS-DS40002061A.pdf
  */
 
+import { ResetCause } from '../cpu/cpu';
 import { ADCConfig, ADCMuxConfiguration, ADCMuxInputType, ADCReference } from '../peripherals/adc';
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
@@ -19,7 +20,7 @@ import type { AVRTimerConfig, TimerDividers } from '../peripherals/timer';
 import type { TWIConfig } from '../peripherals/twi';
 import type { USARTConfig } from '../peripherals/usart';
 import type { WatchdogConfig } from '../peripherals/watchdog';
-import type { AVRChipConfig } from './types';
+import type { AVRChipConfig, AVRCPUConfig } from './types';
 
 const INT0: AVRExternalInterrupt = {
   EICR: 0x69,
@@ -303,10 +304,30 @@ const clock: AVRClockConfig = {
   CLKPR: 0x61,
 };
 
+/** 보정값이 기종마다 다른 OSCCAL. 리셋으로 0이 되지 않는다. */
+const OSCCAL = 0x66;
+
+const cpu: AVRCPUConfig = {
+  reset: {
+    MCUSR: 0x54,
+    flags: {
+      [ResetCause.PowerOn]: 0x01, // PORF
+      [ResetCause.External]: 0x02, // EXTRF
+      [ResetCause.BrownOut]: 0x04, // BORF
+      [ResetCause.Watchdog]: 0x08, // WDRF
+    },
+    ioStart: 0x20,
+    ioEnd: 0xff,
+    // PINx는 핀의 실제 값이고 CLKPR의 초기값은 CKDIV8 퓨즈가 정한다.
+    preservedRegisters: [portB.PIN, portC.PIN, portD.PIN, clock.CLKPR, OSCCAL],
+  },
+};
+
 /** ATmega328P 설정 묶음 */
 export const atmega328p = {
   name: 'ATmega328P',
   memory: { flashBytes: 0x8000, dataBytes: 0x900, eepromBytes: 1024 },
+  cpu,
   timers: { timer0, timer1, timer2 },
   ports: { portB, portC, portD },
   usarts: { usart0 },

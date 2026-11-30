@@ -55,6 +55,17 @@ export interface AVRInterruptConfig {
 
 export type AVRClockEventCallback = () => void;
 
+/** 리셋 원인 */
+export enum ResetCause {
+  PowerOn,
+  External,
+  BrownOut,
+  Watchdog,
+  JTAG,
+}
+
+export type CPUResetListener = (cause: ResetCause) => void;
+
 /** 퓨즈 바이트와 잠금 비트 바이트. 비트가 0이면 프로그램된 상태다. */
 export interface AVRFuses {
   /** low 퓨즈 바이트 */
@@ -145,6 +156,7 @@ export class CPU {
   // 주소별로 writeData가 호출하는 함수. 소유자가 하나면 그 훅이고 둘 이상이면 분배 함수다.
   private readonly writeHooks: (CPUMemoryHook | undefined)[] = [];
   private readonly writeHookOwners: (WriteHookOwner[] | undefined)[] = [];
+  private readonly resetListeners: CPUResetListener[] = [];
   // oxlint-disable-next-line unicorn/no-new-array -- 인터럽트 인덱스용 길이를 확보한다.
   private readonly pendingInterrupts: (AVRInterruptConfig | null)[] = new Array(MAX_INTERRUPTS);
   private nextClockEvent: AVRClockEventEntry | null = null;
@@ -168,6 +180,20 @@ export class CPU {
 
   readonly gpioPorts = new Set<AVRIOPort>();
   readonly gpioByPort: AVRIOPort[] = [];
+
+  /**
+   * `AVRIOPort`가 생성을 마치면 호출한다. 포트보다 먼저 만든 주변장치가 핀을 연결할 때 쓴다.
+   *
+   * @internal
+   */
+  readonly portAttachedListeners = new Set<(port: AVRIOPort) => void>();
+
+  /**
+   * 리셋의 첫 단계에서 I/O 레지스터를 초기화한다. `AVRResetController`가 채운다.
+   *
+   * @internal
+   */
+  onIOReset: CPUResetListener | null = null;
 
   /**
    * This function is called by the WDR instruction. The Watchdog peripheral attaches
@@ -203,13 +229,35 @@ export class CPU {
     this.reset();
   }
 
-  reset() {
+  /**
+   * 칩을 리셋한다. 사이클 카운터, 레지스터 파일, SRAM, 플래시는 그대로다.
+   * 순서는 docs/design/03-reset.md의 "순서" 절에 있다.
+   */
+  reset(cause: ResetCause = ResetCause.PowerOn) {
+    this.onIOReset?.(cause);
+    this.data[95] = 0; // SREG
     this.SP = this.data.length - 1;
     this.pc = 0;
     this.pendingInterrupts.fill(null);
     this.interruptDelay = false;
     this.nextInterrupt = -1;
+    this.maxInterrupt = 0;
     this.nextClockEvent = null;
+    // 포트는 리셋과 동시에 입력이 된다. 다른 주변장치가 출력 덮어쓰기를 풀기 전에 초기화한다.
+    for (const port of this.gpioPorts) {
+      port.reset();
+    }
+    for (const listener of this.resetListeners) {
+      listener(cause);
+    }
+  }
+
+  /**
+   * 리셋 때 호출할 함수를 등록한다. 등록 순서대로 호출하고, 리셋은 등록을 지우지 않는다.
+   * 생성자의 초기화는 리스너를 호출하지 않는다.
+   */
+  addResetListener(listener: CPUResetListener) {
+    this.resetListeners.push(listener);
   }
 
   readData(addr: number) {

@@ -10,6 +10,7 @@ import type { ADCConfig } from '../peripherals/adc';
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type { AVRPortConfig } from '../peripherals/gpio';
+import type { ResetConfig } from '../peripherals/reset';
 import type { SPIConfig } from '../peripherals/spi';
 import type { AVRTimerConfig } from '../peripherals/timer';
 import type { TWIConfig } from '../peripherals/twi';
@@ -26,6 +27,12 @@ export interface AVRChipMemory {
 
   /** EEPROM 바이트 수 */
   eepromBytes: number;
+}
+
+/** 기종별 CPU 설정 */
+export interface AVRCPUConfig {
+  /** `AVRResetController` 설정 */
+  reset: ResetConfig;
 }
 
 /** 한 AVR 기종의 설정 묶음 */
@@ -63,11 +70,11 @@ export interface AVRChipConfig {
   /** 시스템 클록 분주 설정 */
   clock: AVRClockConfig;
 
+  /** 기종별 CPU 설정 */
+  cpu: AVRCPUConfig;
+
   /** 전원 관리 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
   power?: never;
-
-  /** 기종별 CPU 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
-  cpu?: never;
 
   /** 자기 프로그래밍(SPM) 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
   spm?: never;

@@ -3,6 +3,7 @@
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
+import { clearRegisters } from './reset';
 
 export interface TWIEventHandler {
   start(repeated: boolean): void;
@@ -145,6 +146,16 @@ export class AVRTWI {
       // true가 아니면 writeData가 쓴 값을 그대로 저장해 지운 TWINT가 되살아난다.
       return true;
     });
+    cpu.addResetListener(() => this.reset());
+  }
+
+  // 생성 직후의 상태로 되돌린다. eventHandler가 가진 버스 상태는 호스트가 관리한다.
+  private reset() {
+    const { TWBR, TWCR, TWSR, TWDR, TWAR, TWAMR } = this.config;
+    this.busy = false;
+    this.cpu.clearInterrupt(this.TWI);
+    clearRegisters(this.cpu, TWBR, TWCR, TWSR, TWDR, TWAR, TWAMR);
+    this.setStatus(STATUS_TWI_IDLE);
   }
 
   get prescaler() {

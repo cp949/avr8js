@@ -11,6 +11,7 @@
 
 import { AVRClockEventCallback, AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
+import { clearRegisters } from './reset';
 
 export interface USARTConfig {
   rxCompleteInterrupt: u8;
@@ -184,9 +185,17 @@ export class AVRUSART {
       this.onConfigurationChange?.();
       return true;
     });
+    cpu.addResetListener(() => this.reset());
   }
 
+  /** 레지스터와 수신 상태를 초기값으로 되돌린다. `CPU.reset()`이 호출한다. */
   reset() {
+    const { UBRRL, UBRRH, UDR } = this.config;
+    // 요청을 거두면 플래그도 지워진다. UDRE는 초기값이 1이라 레지스터를 쓰기 전에 거둔다.
+    this.cpu.clearInterrupt(this.RXC);
+    this.cpu.clearInterrupt(this.UDRE);
+    this.cpu.clearInterrupt(this.TXC);
+    clearRegisters(this.cpu, UBRRL, UBRRH, UDR);
     this.cpu.data[this.config.UCSRA] = UCSRA_UDRE;
     this.cpu.data[this.config.UCSRB] = 0;
     this.cpu.data[this.config.UCSRC] = UCSRC_UCSZ1 | UCSRC_UCSZ0; // default: 8 bits per byte

@@ -256,4 +256,21 @@ describe('Watchdog', () => {
     expect(cpu.pc).not.toEqual(0);
     expect(cpu.data[R20]).toEqual(55); // assert that `ldi r20, 55` ran
   });
+
+  it('워치독 리셋 뒤에도 WDRF가 남아 있으면 워치독이 다시 만료된다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    const clock = new AVRClock(cpu, 16e6, clockConfig);
+    new AVRWatchdog(cpu, watchdogConfig, clock);
+    cpu.writeData(WDTCSR, WDCE | WDE);
+    cpu.writeData(WDTCSR, WDE);
+    cpu.cycles = 256000;
+    cpu.tick();
+    expect(cpu.readData(WDTCSR) & WDE).toBe(WDE);
+
+    // 11.9.2: WDRF가 서 있는 동안 WDE는 1이고 WDP는 리셋값(16ms)이다.
+    cpu.pc = 7;
+    cpu.cycles += 256000;
+    cpu.tick();
+    expect(cpu.pc).toBe(0);
+  });
 });

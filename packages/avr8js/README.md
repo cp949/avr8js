@@ -3,7 +3,7 @@
 JavaScript와 TypeScript에서 AVR 8비트 마이크로컨트롤러를 에뮬레이션한다. 브라우저와 Node.js에서 실행한다.
 
 - CPU 명령어와 인터럽트를 실행한다.
-- 타이머, GPIO, USART, SPI, TWI, USI, ADC, EEPROM, 워치독을 에뮬레이션한다.
+- 타이머, GPIO, USART, SPI, TWI, USI, ADC, EEPROM, 워치독, 리셋 원인을 에뮬레이션한다.
 - 컴파일된 AVR 기계어는 호출자가 공급한다. 외부 회로 시뮬레이션과 화면 표시도 호출자가 구현한다.
 
 ## 설치
@@ -93,19 +93,20 @@ while (cpu.cycles < 1_600_000) {
 
 주변장치는 `CPU`를 받아 생성한다. 설정 객체가 레지스터 주소와 인터럽트 벡터를 정한다. 설정은 칩 설정 묶음에서 가져온다.
 
-| 주변장치         | 클래스         | `atmega328p`의 설정               |
-| ---------------- | -------------- | --------------------------------- |
-| 8·16비트 타이머  | `AVRTimer`     | `timers.timer0` ~ `timers.timer2` |
-| ATtiny Timer1    | `ATtinyTimer1` | 묶음 밖의 `attinyTimer1Config`    |
-| GPIO 포트        | `AVRIOPort`    | `ports.portB` ~ `ports.portD`     |
-| USART            | `AVRUSART`     | `usarts.usart0`                   |
-| SPI              | `AVRSPI`       | `spi`                             |
-| TWI(I2C)         | `AVRTWI`       | `twi`                             |
-| USI              | `AVRUSI`       | 없음. 포트와 핀 번호를 받는다     |
-| ADC              | `AVRADC`       | `adc`                             |
-| EEPROM           | `AVREEPROM`    | `eeprom`                          |
-| 시스템 클록 분주 | `AVRClock`     | `clock`                           |
-| 워치독           | `AVRWatchdog`  | `watchdog`                        |
+| 주변장치         | 클래스               | `atmega328p`의 설정               |
+| ---------------- | -------------------- | --------------------------------- |
+| 8·16비트 타이머  | `AVRTimer`           | `timers.timer0` ~ `timers.timer2` |
+| ATtiny Timer1    | `ATtinyTimer1`       | 묶음 밖의 `attinyTimer1Config`    |
+| GPIO 포트        | `AVRIOPort`          | `ports.portB` ~ `ports.portD`     |
+| USART            | `AVRUSART`           | `usarts.usart0`                   |
+| SPI              | `AVRSPI`             | `spi`                             |
+| TWI(I2C)         | `AVRTWI`             | `twi`                             |
+| USI              | `AVRUSI`             | 없음. 포트와 핀 번호를 받는다     |
+| ADC              | `AVRADC`             | `adc`                             |
+| EEPROM           | `AVREEPROM`          | `eeprom`                          |
+| 시스템 클록 분주 | `AVRClock`           | `clock`                           |
+| 워치독           | `AVRWatchdog`        | `watchdog`                        |
+| 리셋 원인        | `AVRResetController` | `cpu.reset`                       |
 
 - 설정 인자에는 기본값이 없다. `AVRClock`과 `AVREEPROM`도 설정을 넘겨야 한다.
 - 같은 주변장치를 한 `CPU`에 두 번 만들면 쓰기 훅이 겹쳐 예외를 던진다.
@@ -113,6 +114,54 @@ while (cpu.cycles < 1_600_000) {
 - 외부 장치와는 콜백과 메서드로 연결한다. 예: `AVRIOPort.addListener`, `AVRUSART.onByteTransmit`, `AVRSPI.onByte`, `AVRTWI.eventHandler`.
 - EEPROM 저장소는 `EEPROMBackend`를 구현해 바꾼다. 메모리 구현은 `EEPROMMemoryBackend`다.
 - 공개 API 전체는 [`src/index.ts`](https://github.com/cp949/avr8js/blob/main/packages/avr8js/src/index.ts)에 있다.
+
+## 리셋
+
+`cpu.reset(cause)`은 칩을 리셋한다. `cause`를 생략하면 `ResetCause.PowerOn`이다. 워치독 시스템 리셋은 `ResetCause.Watchdog`으로 같은 함수를 부른다.
+
+```js
+import { AVRResetController, CPU, ResetCause, atmega328p } from '@cp949/avr8js';
+
+const cpu = new CPU(new Uint16Array(atmega328p.memory.flashBytes / 2), atmega328p.memory);
+new AVRResetController(cpu, atmega328p.cpu.reset);
+
+cpu.addResetListener((cause) => console.log('리셋:', ResetCause[cause]));
+cpu.reset(ResetCause.External);
+
+console.log(cpu.readData(atmega328p.cpu.reset.MCUSR)); // PORF | EXTRF = 3
+```
+
+- 라이브러리 주변장치는 리셋에서 자기 레지스터와 내부 상태를 초기값으로 되돌린다.
+- `AVRResetController`를 만들면 나머지 I/O 레지스터도 0이 되고 MCUSR에 리셋 원인이 남는다. 만들지 않으면 주변장치가 없는 레지스터는 리셋 전 값이 남는다.
+- `cpu.cycles`, 레지스터 파일, SRAM, 리스너와 콜백, `setPin`으로 구동한 값, EEPROM 내용은 그대로다.
+- 직접 만든 외부 장치 모델은 `cpu.addResetListener`로 초기화한다.
+- WDRF가 1인 동안에는 WDE를 내릴 수 없고 워치독이 계속 동작한다. 펌웨어는 MCUSR의 WDRF를 지운 뒤 워치독을 끈다.
+- 퓨즈(CKDIV8, WDTON), 전압에 따른 Brown-out 감지, 리셋 지연은 에뮬레이션하지 않는다.
+
+순서와 주변장치별 결과는 [리셋](https://github.com/cp949/avr8js/blob/main/docs/design/03-reset.md)에 있다.
+
+## 핀 입력
+
+`port.addListener`는 출력 변화를 받는다. 한 핀의 레벨 변화는 `port.addPinEdgeListener`로 받는다. `setPin`으로 만든 외부 입력과 출력 핀의 변화를 모두 알린다.
+
+```js
+const unsubscribe = portB.addPinEdgeListener(0, (level) => {
+  console.log('PB0:', level ? 'HIGH' : 'LOW');
+});
+portB.setPin(0, true); // PB0: HIGH
+unsubscribe();
+```
+
+호출 순서와 리스너 안에서 핀을 바꾸는 경우의 규칙은 [핀 입력 구독](https://github.com/cp949/avr8js/blob/main/docs/design/04-pin-input.md)에 있다.
+
+## 핀 출력 덮어쓰기
+
+타이머의 출력 비교와 USI의 데이터 출력은 PORT 레지스터를 바꾸지 않고 핀 출력을 대신한다. 덮어쓰기는 주변장치별로 따로 기록하므로 한 주변장치가 출력을 꺼도 다른 주변장치의 출력은 남는다. 덮어쓰기를 직접 거는 API는 공개하지 않는다.
+
+- `AVRPortConfig.modulatorPins`는 출력 비교 변조기가 있는 핀의 비트 마스크다. 이런 핀을 둘이 덮어쓰면 PORT 비트가 0일 때 AND, 1일 때 OR이다. ATmega2560 PB7이 해당한다. ATmega328P에는 없다.
+- `AVRUSI`의 출력은 `dataPin`에 나온다. 3선 모드는 USIDR bit 7을 내고, 2선 모드는 USIDR bit 7이나 PORT 비트가 0이면 low를 낸다.
+
+합성 규칙은 [핀 출력 덮어쓰기](https://github.com/cp949/avr8js/blob/main/docs/design/05-pin-override.md)에 있다.
 
 ## 쓰기 훅
 
@@ -163,6 +212,9 @@ import { CPU, avrInstruction } from '@cp949/avr8js';
 | `new AVRClock(cpu, freqHz)`, `new AVREEPROM(cpu, backend)`              | 설정 인자를 함께 넘긴다.                               |
 | `cpu.writeHooks[addr] = hook`                                           | `cpu.addWriteHook(addr, mask, hook)`                   |
 | `CPUMemoryHooks` 타입                                                   | 없음                                                   |
+| `port.externalClockListeners[pin] = listener`                           | `port.addPinEdgeListener(pin, listener)`               |
+| `ExternalClockListener` 타입                                            | `PinEdgeListener`                                      |
+| `port.timerOverridePin(pin, mode)`, `port.openCollector`                | 없음. 라이브러리 내부 API다.                           |
 
 `attinyTimer1Config`는 이름과 값이 같다.
 

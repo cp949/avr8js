@@ -3,6 +3,7 @@
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
+import { clearRegisters } from './reset';
 
 export interface SPIConfig {
   spiInterrupt: u8;
@@ -103,11 +104,16 @@ export class AVRSPI {
       cpu.data[SPSR] = (cpu.data[SPSR] & ~SPSR_SPI2X) | (value & SPSR_SPI2X);
       return true;
     });
+    cpu.addResetListener(() => this.reset());
   }
 
+  /** 레지스터와 전송 상태를 초기값으로 되돌린다. `CPU.reset()`이 호출한다. */
   reset() {
+    const { SPCR, SPSR, SPDR } = this.config;
     this.transmissionActive = false;
     this.clearFlagsOnAccess = false;
+    this.cpu.clearInterrupt(this.SPI);
+    clearRegisters(this.cpu, SPCR, SPSR, SPDR);
   }
 
   private accessDataRegister() {

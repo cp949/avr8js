@@ -7,6 +7,7 @@
     "removeComments": false,
     "sourceMap": true,
     "declaration": true,
+    "stripInternal": true,
     "rootDir": "src",
     "outDir": "dist/esm",
     "lib": ["es2015"]

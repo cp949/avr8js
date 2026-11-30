@@ -11,6 +11,7 @@
 
 import { CPU } from '../cpu/cpu';
 import { u16, u32 } from '../types';
+import { clearRegisters } from './reset';
 
 const CLKPCE = 128;
 
@@ -42,17 +43,30 @@ export class AVRClock {
       } else if (this.clockEnabledCycles && this.clockEnabledCycles >= cpu.cycles) {
         this.clockEnabledCycles = 0;
         const index = clkpr & 0xf;
-        const oldPrescaler = this.prescalerValue;
-        this.prescalerValue = prescalers[index];
+        this.setPrescaler(prescalers[index]);
         this.cpu.data[this.config.CLKPR] = index;
-        if (oldPrescaler !== this.prescalerValue) {
-          this.cyclesDelta =
-            (cpu.cycles + this.cyclesDelta) * (oldPrescaler / this.prescalerValue) - cpu.cycles;
-        }
       }
 
       return true;
     });
+    cpu.addResetListener(() => this.reset());
+  }
+
+  // CKDIV8 퓨즈는 해석하지 않는다. 프로그램하지 않은 값처럼 분주 1로 돌아간다.
+  private reset() {
+    this.clockEnabledCycles = 0;
+    this.setPrescaler(1);
+    clearRegisters(this.cpu, this.config.CLKPR);
+  }
+
+  // 경과 시간이 이어지도록 cyclesDelta를 맞춘다.
+  private setPrescaler(value: number) {
+    const oldPrescaler = this.prescalerValue;
+    this.prescalerValue = value;
+    if (oldPrescaler !== value) {
+      const { cycles } = this.cpu;
+      this.cyclesDelta = (cycles + this.cyclesDelta) * (oldPrescaler / value) - cycles;
+    }
   }
 
   get frequency() {

@@ -11,7 +11,8 @@
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
-import { AVRIOPort, PinOverrideMode } from './gpio';
+import { PinOverrideMode } from './gpio';
+import { clearRegisters } from './reset';
 import { TimerClock } from './timer-clock';
 import { registerTimerInterrupts } from './timer-interrupts';
 
@@ -204,8 +205,13 @@ export class AVRTimer {
   private compC!: CompBitsValue;
   private tcntUpdated = false;
   private countingUp = true;
-  private externalClockPort?: AVRIOPort;
-  private externalClockRisingEdge = false;
+  // 핀 덮어쓰기의 소유자. 채널마다 다른 객체다.
+  private readonly ownerA = {};
+  private readonly ownerB = {};
+  private readonly ownerC = {};
+  // 외부 클록을 선택한 동안의 에지 방향. 선택하지 않았으면 undefined다.
+  private externalClockRisingEdge?: boolean;
+  private externalClockUnsubscribe?: () => void;
 
   // This is the temporary register used to access 16-bit registers (section 16.3 of the datasheet)
   private highByteTemp: u8 = 0;
@@ -330,16 +336,45 @@ export class AVRTimer {
       });
     }
     // 채널 C가 없는 타이머는 OCFC 설정이 0이라 등록하지 않는다.
-    registerTimerInterrupts(
-      cpu,
-      config.compCInterrupt
-        ? [this.OVF, this.OCFA, this.OCFB, this.OCFC]
-        : [this.OVF, this.OCFA, this.OCFB],
-    );
+    registerTimerInterrupts(cpu, this.interrupts);
+    if (config.externalClockPort && !cpu.gpioByPort[config.externalClockPort]) {
+      cpu.portAttachedListeners.add((port) => {
+        if (port.portConfig.PORT === config.externalClockPort) {
+          this.connectExternalClock();
+        }
+      });
+    }
+    cpu.addResetListener(() => this.reset());
   }
 
+  private get interrupts(): [AVRInterruptConfig, ...AVRInterruptConfig[]] {
+    return this.config.compCInterrupt
+      ? [this.OVF, this.OCFA, this.OCFB, this.OCFC]
+      : [this.OVF, this.OCFA, this.OCFB];
+  }
+
+  /**
+   * 레지스터와 카운터를 초기값으로 되돌리고 핀 덮어쓰기와 외부 클록 구독을 푼다.
+   * `CPU.reset()`이 호출한다.
+   */
   reset() {
+    const { cpu, config } = this;
     this.clock.reset();
+    this.externalClockRisingEdge = undefined;
+    this.connectExternalClock();
+    for (const interrupt of this.interrupts) {
+      cpu.clearInterrupt(interrupt);
+      cpu.data[config.TIMSK] &= ~interrupt.enableMask;
+    }
+    const { TCCRA, TCCRB, TCCRC, TCNT, OCRA, OCRB, OCRC, ICR } = config;
+    clearRegisters(cpu, TCCRA, TCCRB, TCCRC, TCNT, OCRA, OCRB, OCRC, ICR);
+    if (config.bits === 16) {
+      // 8비트 타이머에서는 다음 주소가 다른 레지스터다.
+      for (const address of [TCNT, OCRA, OCRB, OCRC, ICR]) {
+        clearRegisters(cpu, address && address + 1);
+      }
+    }
+    this.highByteTemp = 0;
     this.ocrA = 0;
     this.nextOcrA = 0;
     this.ocrB = 0;
@@ -350,7 +385,14 @@ export class AVRTimer {
     this.tcnt = 0;
     this.tcntNext = 0;
     this.tcntUpdated = false;
-    this.countingUp = false;
+    this.countingUp = true;
+    this.compA = 0;
+    this.compB = 0;
+    this.compC = 0;
+    this.updateWGMConfig();
+    this.updateCompA(PinOverrideMode.None);
+    this.updateCompB(PinOverrideMode.None);
+    this.updateCompC(PinOverrideMode.None);
   }
 
   get TCCRA() {
@@ -506,21 +548,27 @@ export class AVRTimer {
   };
 
   private updateExternalClock(selection: number, divider: number) {
+    const external =
+      !divider &&
+      (selection === ExternalClockMode.FallingEdge || selection === ExternalClockMode.RisingEdge);
+    this.externalClockRisingEdge = external
+      ? selection === ExternalClockMode.RisingEdge
+      : undefined;
+    this.connectExternalClock();
+  }
+
+  // 외부 클록을 선택했고 포트가 있으면 구독한다. 포트가 나중에 생기면 다시 호출된다.
+  private connectExternalClock() {
+    this.externalClockUnsubscribe?.();
+    this.externalClockUnsubscribe = undefined;
     const { externalClockPort, externalClockPin } = this.config;
-    if (externalClockPort && !this.externalClockPort) {
-      this.externalClockPort = this.cpu.gpioByPort[externalClockPort];
+    if (this.externalClockRisingEdge === undefined || !externalClockPort) {
+      return;
     }
-    if (this.externalClockPort) {
-      this.externalClockPort.externalClockListeners[externalClockPin] = null;
-      if (
-        !divider &&
-        (selection === ExternalClockMode.FallingEdge || selection === ExternalClockMode.RisingEdge)
-      ) {
-        this.externalClockPort.externalClockListeners[externalClockPin] =
-          this.externalClockCallback;
-        this.externalClockRisingEdge = selection === ExternalClockMode.RisingEdge;
-      }
-    }
+    this.externalClockUnsubscribe = this.cpu.gpioByPort[externalClockPort]?.addPinEdgeListener(
+      externalClockPin,
+      this.externalClockCallback,
+    );
   }
 
   private externalClockCallback = (value: boolean) => {
@@ -634,6 +682,11 @@ export class AVRTimer {
   }
 
   private updateCompPin(compValue: CompBitsValue, pinName: 'A' | 'B' | 'C', bottom = false) {
+    // COM=00이면 출력 비교가 핀에 연결되지 않는다. FOC도 핀을 덮어쓰지 않는다.
+    if (!compValue) {
+      return;
+    }
+
     let newValue: PinOverrideMode = PinOverrideMode.None;
     const invertingMode = compValue === 3;
     const isSet = this.countingUp === invertingMode;
@@ -675,18 +728,18 @@ export class AVRTimer {
   private updateCompA(value: PinOverrideMode) {
     const { compPortA, compPinA } = this.config;
     const port = this.cpu.gpioByPort[compPortA];
-    port?.timerOverridePin(compPinA, value);
+    port?.overridePin(this.ownerA, compPinA, value);
   }
 
   private updateCompB(value: PinOverrideMode) {
     const { compPortB, compPinB } = this.config;
     const port = this.cpu.gpioByPort[compPortB];
-    port?.timerOverridePin(compPinB, value);
+    port?.overridePin(this.ownerB, compPinB, value);
   }
 
   private updateCompC(value: PinOverrideMode) {
     const { compPortC, compPinC } = this.config;
     const port = this.cpu.gpioByPort[compPortC];
-    port?.timerOverridePin(compPinC, value);
+    port?.overridePin(this.ownerC, compPinC, value);
   }
 }

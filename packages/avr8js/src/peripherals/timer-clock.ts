@@ -34,10 +34,12 @@ export class TimerClock<ClockSelect extends number> {
     this.cpu.updateClockEvent(this.readCount(), 0);
   }
 
+  /** 예약한 카운트 이벤트를 지우고 생성 직후 상태로 되돌린다. */
   reset() {
+    this.cpu.clearClockEvent(this.readCount());
     this.divider = 0;
     this.lastCycle = 0;
-    this.dividerUpdatePending = true;
+    this.dividerUpdatePending = false;
   }
 
   resetPrescaler() {
