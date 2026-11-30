@@ -887,6 +887,24 @@ describe('avrInstruction', () => {
     expect(cpu.data[SREG]).toEqual(SREG_I);
   });
 
+  it.each([
+    ['RET', SREG_C],
+    ['RETI', SREG_C | SREG_I],
+  ])('%s는 22비트 복귀 주소 0x10000을 복원한다', (instruction, expectedSreg) => {
+    cpu = new CPU(new Uint16Array(0x20000));
+    loadProgram(instruction);
+    cpu.SP = 0x90;
+    cpu.data.set([0x01, 0x00, 0x00], 0x91);
+    cpu.data[SREG] = SREG_C;
+
+    avrInstruction(cpu);
+
+    expect(cpu.pc).toBe(0x10000);
+    expect(cpu.SP).toBe(0x93);
+    expect(cpu.cycles).toBe(5);
+    expect(cpu.SREG).toBe(expectedSreg);
+  });
+
   it('should execute `RJMP 2` instruction', () => {
     loadProgram('RJMP 2');
     avrInstruction(cpu);

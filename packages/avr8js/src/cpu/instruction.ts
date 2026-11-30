@@ -546,20 +546,22 @@ export function avrInstruction(cpu: CPU) {
     const { pc22Bits } = cpu;
     const i = cpu.dataView.getUint16(93, true) + (pc22Bits ? 3 : 2);
     cpu.dataView.setUint16(93, i, true);
-    cpu.pc = (cpu.data[i - 1] << 8) + cpu.data[i] - 1;
+    let returnAddress = (cpu.data[i - 1] << 8) + cpu.data[i];
     if (pc22Bits) {
-      cpu.pc |= cpu.data[i - 2] << 16;
+      returnAddress |= cpu.data[i - 2] << 16;
     }
+    cpu.pc = returnAddress - 1;
     cpu.cycles += pc22Bits ? 4 : 3;
   } else if (opcode === 0x9518) {
     /* RETI, 1001 0101 0001 1000 */
     const { pc22Bits } = cpu;
     const i = cpu.dataView.getUint16(93, true) + (pc22Bits ? 3 : 2);
     cpu.dataView.setUint16(93, i, true);
-    cpu.pc = (cpu.data[i - 1] << 8) + cpu.data[i] - 1;
+    let returnAddress = (cpu.data[i - 1] << 8) + cpu.data[i];
     if (pc22Bits) {
-      cpu.pc |= cpu.data[i - 2] << 16;
+      returnAddress |= cpu.data[i - 2] << 16;
     }
+    cpu.pc = returnAddress - 1;
     cpu.cycles += pc22Bits ? 4 : 3;
     cpu.data[95] |= 0x80; // Enable interrupts
   } else if ((opcode & 0xf000) === 0xc000) {
