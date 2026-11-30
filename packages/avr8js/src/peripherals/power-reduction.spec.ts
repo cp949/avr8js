@@ -563,14 +563,15 @@ describe('통신 정지', () => {
     expect(cpu.data[UBRRL]).toBe(0);
   });
 
-  it('에뮬레이터 정책: 정지 중 UDR0을 읽어도 RXC와 수신 바이트가 남는다', () => {
+  it('에뮬레이터 정책: 정지 중 UDR0을 읽으면 수신 FIFO 머리 값을 꺼내지 않고 돌려준다', () => {
     const { cpu, usart, UCSRA, UDR } = createUsart();
     usart.writeByte(0x42, true);
     cpu.writeData(PRR, PRUSART0);
-    cpu.readData(UDR);
+    expect(cpu.readData(UDR)).toBe(0x42);
     expect(cpu.data[UCSRA] & RXC).toBe(RXC);
     cpu.writeData(PRR, 0);
     expect(cpu.readData(UDR)).toBe(0x42);
+    expect(cpu.data[UCSRA] & RXC).toBe(0);
   });
 
   it('에뮬레이터 정책: 정지 중 writeByte로 넣은 바이트는 재개 뒤 한 프레임 시간에 RXC를 세운다', () => {

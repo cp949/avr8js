@@ -189,6 +189,23 @@ CKDIV8은 `AVRClock`의 주파수와 워치독 만료에만 반영된다. `AVRUS
   - 시프트 레지스터가 비어 있으면 UDR에 쓰는 즉시 호출된다.
   - 앞 프레임을 보내는 중이면 그 프레임이 끝날 때 `cpu.tick()` 안에서 호출된다.
   - TXEN이 0이면 켤 때까지 호출되지 않는다.
+  - 두 번째 인자 `bit8`은 9비트 문자의 TXB8이다. 5~7비트 문자는 쓰지 않는 상위 비트가 0이다.
+- 수신 버퍼는 2단 FIFO다. 읽지 않은 프레임 3개까지 잃지 않는다. FE, DOR, UPE, RXB8은 FIFO 머리 프레임의 값이다.
+  - `writeByte(value, immediate, options)`로 프레임을 넣는다. `options`로 정지 비트 오류와 패리티 오류를 줄 수 있다. 9비트 문자는 `value`의 bit 8이 RXB8이다.
+  - MPCM이 1이면 주소 프레임만 받는다.
+
+```js
+usart.writeByte(0x41, false, { firstStopBit: false }); // 한 프레임 뒤 FE가 선 0x41이 들어온다.
+```
+
+- 동기 모드(UMSEL=01)는 `fCPU/(2(UBRR+1))` 보율의 마스터로 동작한다. 외부 XCK 클록을 쓰는 슬레이브는 지원하지 않는다.
+- MSPIM(UMSEL=11)은 USART를 SPI 마스터로 쓴다. UDR에 쓰면 `onMspimTransfer`가 MOSI를 받고 돌려준 MISO가 전송 끝에 수신 FIFO에 들어간다. 콜백이 없으면 MISO는 0xFF다. `onByteTransmit`와 `onLineTransmit`는 불리지 않는다.
+  - MSPIM에서는 `stopBits`, `parityEnabled`, `parityOdd`가 의미가 없다.
+
+```js
+usart.onMspimTransfer = (mosi) => flash.transfer(mosi); // 돌려준 값이 MISO다.
+```
+
 - `AVRTWI`는 펌웨어가 TWEN을 끄면 진행 중인 동작을 끊는다. 늦게 호출한 `complete*`는 무시한다.
 - `AVRUSI`의 USISIF와 USIOIF는 펌웨어가 1을 써야 지워진다.
 

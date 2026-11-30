@@ -63,6 +63,8 @@ import type {
   USARTConfig,
   USARTConfigurationChangeCallback,
   USARTLineTransmitCallback,
+  USARTMspimTransferCallback,
+  USARTReceiveOptions,
   USARTTransmitCallback,
 } from '@cp949/avr8js';
 
@@ -93,12 +95,17 @@ export function connectPeripherals(cpu: CPU, spi: AVRSPI, port: AVRIOPort) {
 
   const usartConfig: USARTConfig = { ...atmega328p.usarts.usart0 };
   const usart = new AVRUSART(cpu, usartConfig, 16e6);
-  const onByteTransmit: USARTTransmitCallback = (value) => value.toFixed();
+  const onByteTransmit: USARTTransmitCallback = (value, bit8) => (bit8 ? value | 0x100 : value);
   const onLineTransmit: USARTLineTransmitCallback = (line) => line.trim();
   const onConfigurationChange: USARTConfigurationChangeCallback = () => {};
   usart.onByteTransmit = onByteTransmit;
   usart.onLineTransmit = onLineTransmit;
   usart.onConfigurationChange = onConfigurationChange;
+  const onMspimTransfer: USARTMspimTransferCallback = (mosi) => mosi ^ 0xff;
+  usart.onMspimTransfer = onMspimTransfer;
+  const receiveOptions: USARTReceiveOptions = { firstStopBit: false, parityError: true };
+  const accepted: boolean = usart.writeByte(0x1a5, true, receiveOptions);
+  void accepted;
 
   const onByte: SPIByteTransferCallback = (value) => spi.completeTransfer(value);
   spi.onByte = onByte;

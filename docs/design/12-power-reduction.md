@@ -34,7 +34,7 @@ PRR 비트로 주변장치 하나의 클록을 멈추는 계약이다. 소스는
   - 여러 훅이 나눠 쓰는 주소(TIFRn·TIMSKn, ATtiny85 TIFR·TIMSK·GTCCR, ADCSRB)에서는 소유 비트만 이전 값으로 남는다([쓰기 훅](02-write-hooks.md)).
   - TWI의 TWBR·TWAR에도 쓰기 훅을 건다. 멈추지 않았으면 쓴 값을 그대로 저장한다.
 - 읽기: 그 주변장치의 읽기 훅을 부르지 않은 것처럼 `cpu.data[addr]`를 돌려준다. 그래서 읽기 부수 효과가 없다.
-  - 대상: `AVRTimer`의 TCNTn·ICRn과 상위 바이트·TIFRn, `ATtinyTimer1`의 TCNT1, `AVRUSART`의 UDRn, `AVRSPI`의 SPSR·SPDR, `AVRADC`의 ADCL·ADCH.
+  - 대상: `AVRTimer`의 TCNTn·ICRn과 상위 바이트·TIFRn, `ATtinyTimer1`의 TCNT1, `AVRUSART`의 UDRn(수신 FIFO 머리 값), `AVRSPI`의 SPSR·SPDR, `AVRADC`의 ADCL·ADCH.
   - 읽기 훅을 이어 건 주소는 자기 몫만 건너뛰고 앞 훅은 부른다.
 - 다른 클래스가 소유한 비트는 막지 않는다. DIDRn(`AVRIOPort`), ADCSRB의 ACME, ACSR(비교기)이 해당한다.
 

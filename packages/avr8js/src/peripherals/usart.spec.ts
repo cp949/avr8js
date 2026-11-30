@@ -6,7 +6,7 @@ import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
 import { avrInstruction } from '../cpu/instruction';
 import { asmProgram } from '../utils/test-utils';
-import { AVRUSART } from './usart';
+import { AVRUSART, USARTReceiveOptions } from './usart';
 
 const { usart0: usart0Config } = atmega328p.usarts;
 
@@ -38,6 +38,14 @@ const UDRE = 0x20;
 const USBS = 0x08;
 const UPM0 = 0x10;
 const UPM1 = 0x20;
+const FE = 0x10;
+const DOR = 0x08;
+const UPE = 0x04;
+const RXB8 = 0x02;
+const TXB8 = 0x01;
+const UMSEL_SYNC = 0x40;
+const UMSEL_RESERVED = 0x80;
+const UMSEL_MSPIM = 0xc0;
 
 // Interrupt address
 const PC_INT_RXC = 0x24;
@@ -190,7 +198,7 @@ describe('USART', () => {
     usart.onByteTransmit = vi.fn();
     cpu.writeData(UCSR0B, TXEN);
     cpu.writeData(UDR0, 0x61);
-    expect(usart.onByteTransmit).toHaveBeenCalledWith(0x61);
+    expect(usart.onByteTransmit).toHaveBeenCalledWith(0x61, false);
   });
 
   describe('txEnable/rxEnable', () => {
@@ -417,6 +425,197 @@ describe('USART', () => {
       cpu.data[SREG] = 0x80; // SREG: I-------
       cpu.tick();
       expect(cpu.pc).toEqual(0);
+    });
+  });
+
+  // 데이터시트 20.7.4, 20.11.1: 수신 버퍼는 2단 FIFO이고 오류 플래그와 RXB8은 프레임과 함께 저장된다.
+  describe('수신 FIFO와 오류 플래그', () => {
+    function createReceiver(ucsrb = RXEN, ucsrc = UCSZ1 | UCSZ0) {
+      const cpu = new CPU(new Uint16Array(1024));
+      const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      cpu.writeData(UCSR0C, ucsrc);
+      cpu.writeData(UCSR0B, ucsrb);
+      const advance = () => {
+        cpu.cycles += 1000; // UBRR=0의 어떤 프레임보다 길다.
+        cpu.tick();
+      };
+      const receive = (value: number, options?: USARTReceiveOptions) => {
+        expect(usart.writeByte(value, false, options)).toBe(true);
+        advance();
+      };
+      const flags = () => cpu.data[UCSR0A] & (RXC | FE | DOR | UPE);
+      // 읽기 직전의 FE·DOR·UPE와 읽은 값
+      const read = () => [cpu.data[UCSR0A] & (FE | DOR | UPE), cpu.readData(UDR0)];
+      return { cpu, usart, advance, receive, flags, read };
+    }
+
+    it('읽지 않고 3프레임을 받으면 1, 2, 3 순서로 읽히고 RXC는 마지막 읽기에서 지워진다', () => {
+      const { cpu, receive, read } = createReceiver();
+      receive(1);
+      receive(2);
+      receive(3);
+
+      expect(read()).toEqual([0, 1]);
+      expect(cpu.data[UCSR0A] & RXC).toEqual(RXC);
+      expect([read(), read()]).toEqual([
+        [0, 2],
+        [0, 3],
+      ]);
+      expect(cpu.data[UCSR0A] & RXC).toEqual(0);
+    });
+
+    it('읽지 않고 4프레임을 받으면 셋째를 잃고 넷째가 머리일 때 DOR이 1이다', () => {
+      const { receive, read } = createReceiver();
+      [1, 2, 3, 4].forEach((value) => receive(value));
+
+      const [, , fourth] = [read(), read(), read()];
+
+      expect(fourth).toEqual([DOR, 4]);
+    });
+
+    it('에뮬레이터 정책: 넘친 뒤 잃은 프레임보다 앞선 프레임이 머리인 동안 DOR은 0이다', () => {
+      const { receive, read } = createReceiver();
+      [1, 2, 3, 4].forEach((value) => receive(value));
+
+      expect([read(), read()]).toEqual([
+        [0, 1],
+        [0, 2],
+      ]);
+    });
+
+    it('대기 프레임은 다음 프레임이 시작할 때 잃는다', () => {
+      const { usart, advance, receive, read } = createReceiver();
+      [1, 2, 3].forEach((value) => receive(value));
+
+      usart.writeByte(4);
+      const first = read();
+      advance();
+
+      expect([first, read(), read()]).toEqual([
+        [0, 1],
+        [0, 2],
+        [DOR, 4],
+      ]);
+    });
+
+    it('다음 프레임이 시작하기 전에 읽으면 대기 프레임이 FIFO로 들어가 잃지 않는다', () => {
+      const { receive, read } = createReceiver();
+      [1, 2, 3].forEach((value) => receive(value));
+
+      const first = read();
+      receive(4);
+
+      expect([first, read(), read(), read()]).toEqual([
+        [0, 1],
+        [0, 2],
+        [0, 3],
+        [0, 4],
+      ]);
+    });
+
+    it('첫 정지 비트가 0인 프레임은 FE가 서고 UDR을 읽으면 다음 프레임의 FE가 된다', () => {
+      const { receive, read } = createReceiver();
+      receive(1, { firstStopBit: false });
+      receive(2);
+
+      expect([read(), read()]).toEqual([
+        [FE, 1],
+        [0, 2],
+      ]);
+    });
+
+    it.each([
+      ['UPM=10이면 UPE가 선다', UPM1, UPE],
+      ['UPM=01(예약)이면 UPE가 서지 않는다', UPM0, 0],
+    ])('패리티 오류 프레임: %s', (_name, upm, expected) => {
+      const { flags, receive } = createReceiver(RXEN, upm | UCSZ1 | UCSZ0);
+      receive(1, { parityError: true });
+
+      expect(flags()).toEqual(RXC | expected);
+    });
+
+    it('UCSRA 쓰기는 FE·DOR·UPE를 바꾸지 않는다', () => {
+      const { cpu, flags, receive } = createReceiver(RXEN, UPM1 | UCSZ1 | UCSZ0);
+      receive(1, { firstStopBit: false, parityError: true });
+
+      cpu.writeData(UCSR0A, 0);
+      expect(flags()).toEqual(RXC | FE | UPE);
+      cpu.writeData(UCSR0A, FE | DOR | UPE);
+      expect(flags()).toEqual(RXC | FE | UPE);
+    });
+
+    it('9비트 프레임의 bit 8은 RXB8로 읽히고 UDR을 읽으면 다음 프레임의 값이 된다', () => {
+      const { cpu, receive } = createReceiver(RXEN | UCSZ2);
+      receive(0x1a5);
+      receive(0x0a5);
+
+      expect([cpu.data[UCSR0B] & RXB8, cpu.readData(UDR0)]).toEqual([RXB8, 0xa5]);
+      expect([cpu.data[UCSR0B] & RXB8, cpu.readData(UDR0)]).toEqual([0, 0xa5]);
+    });
+
+    it('에뮬레이터 정책: 8비트 프레임은 bit 8을 버리고 RXB8은 0이다', () => {
+      const { cpu, receive } = createReceiver();
+      receive(0x1a5);
+
+      expect([cpu.data[UCSR0B] & RXB8, cpu.readData(UDR0)]).toEqual([0, 0xa5]);
+    });
+
+    it('에뮬레이터 정책: 빈 수신 버퍼의 UDR 읽기는 0이고 UCSRA를 바꾸지 않는다', () => {
+      const { cpu } = createReceiver();
+
+      expect(cpu.readData(UDR0)).toEqual(0);
+      expect(cpu.data[UCSR0A]).toEqual(UDRE);
+    });
+
+    it('수신기를 끄면 FIFO, 대기 프레임, 잃은 프레임 기록과 RXC·FE·DOR·UPE·RXB8을 지운다', () => {
+      const { cpu, flags, receive, read } = createReceiver(RXEN | UCSZ2, UPM1 | UCSZ1 | UCSZ0);
+      receive(0x101, { firstStopBit: false, parityError: true });
+      receive(2);
+      receive(3);
+      receive(4); // 3을 잃는다. 4는 대기 칸에 남고 DOR 대기가 켜져 있다.
+
+      cpu.writeData(UCSR0B, UCSZ2);
+      expect([flags(), cpu.data[UCSR0B] & RXB8, cpu.data[UDR0]]).toEqual([0, 0, 0]);
+
+      cpu.writeData(UCSR0B, RXEN | UCSZ2);
+      receive(5);
+      expect([read(), read()]).toEqual([
+        [0, 5],
+        [0, 0],
+      ]);
+    });
+
+    it('MPCM이 켜진 9비트 수신은 bit 8이 0인 데이터 프레임을 버리고 onRxComplete는 부른다', () => {
+      const { cpu, usart, flags, receive } = createReceiver(RXEN | UCSZ2);
+      const onRxComplete = vi.fn();
+      usart.onRxComplete = onRxComplete;
+      cpu.writeData(UCSR0A, MPCM0);
+
+      receive(0x042);
+      expect([flags(), onRxComplete.mock.calls.length]).toEqual([0, 1]);
+      receive(0x142);
+      expect([flags(), cpu.data[UCSR0B] & RXB8]).toEqual([RXC, RXB8]);
+    });
+
+    it.each([
+      ['MPCM=1이면 버린다', MPCM0, 0],
+      ['MPCM=0이면 FE로 받는다', 0, RXC | FE],
+    ])('8비트에서 첫 정지 비트가 0인 프레임: %s', (_name, ucsra, expected) => {
+      const { cpu, flags, receive } = createReceiver();
+      cpu.writeData(UCSR0A, ucsra);
+
+      receive(0x42, { firstStopBit: false });
+
+      expect(flags()).toEqual(expected);
+    });
+
+    it('onRxComplete 안에서 리셋하면 받은 프레임이 남지 않는다', () => {
+      const { cpu, usart } = createReceiver();
+      usart.onRxComplete = () => cpu.reset();
+
+      usart.writeByte(0x42, true);
+
+      expect([cpu.data[UCSR0A], cpu.data[UCSR0B], cpu.readData(UDR0)]).toEqual([UDRE, 0, 0]);
     });
   });
 
@@ -694,6 +893,70 @@ describe('USART', () => {
 
       expect(cpu.data[UCSR0B]).toEqual(0xfd);
     });
+
+    // 20.6.2: 9번째 비트는 UDR에 쓰기 전에 TXB8에 써야 한다. TXB8을 잡는 시점은 문장이 없다.
+    it('에뮬레이터 정책: 9비트 송신은 UDR에 쓰는 순간의 TXB8을 bit8로 넘긴다', () => {
+      const { cpu, usart, advance } = createTransmitter(TXEN | UCSZ2 | TXB8);
+      const onByteTransmit = vi.fn();
+      usart.onByteTransmit = onByteTransmit;
+
+      cpu.writeData(UDR0, 0x41);
+      cpu.writeData(UCSR0B, TXEN | UCSZ2);
+      cpu.writeData(UDR0, 0x42);
+      cpu.writeData(UCSR0B, TXEN | UCSZ2 | TXB8);
+      advance(1000);
+
+      expect(onByteTransmit.mock.calls).toEqual([
+        [0x41, true],
+        [0x42, false],
+      ]);
+    });
+
+    // 20.11.1: 5~7비트 문자의 쓰지 않는 상위 비트는 송신기가 무시한다.
+    it.each([
+      ['7비트', UCSZ1, 0x41],
+      ['8비트', UCSZ1 | UCSZ0, 0xc1],
+    ])('%s 송신에서 UDR에 쓴 0xC1은 문자 크기로 잘려 넘어간다', (_name, ucsrc, expected) => {
+      const { cpu, usart } = createTransmitter();
+      const onByteTransmit = vi.fn();
+      usart.onByteTransmit = onByteTransmit;
+      cpu.writeData(UCSR0C, ucsrc);
+
+      cpu.writeData(UDR0, 0xc1);
+
+      expect(onByteTransmit).toHaveBeenCalledExactlyOnceWith(expected, false);
+    });
+
+    it('onByteTransmit 안에서 리셋하면 리셋 전 문자가 줄 버퍼에 남지 않는다', () => {
+      const { cpu, usart, advance } = createTransmitter();
+      const onLineTransmit = vi.fn();
+      usart.onLineTransmit = onLineTransmit;
+      usart.onByteTransmit = () => {
+        usart.onByteTransmit = null;
+        cpu.reset();
+      };
+      cpu.writeData(UDR0, 0x58); // 'X'
+
+      cpu.writeData(UCSR0B, TXEN);
+      for (const value of [0x4f, 0x4b, 0x0a]) {
+        cpu.writeData(UDR0, value);
+        advance();
+      }
+
+      expect(onLineTransmit).toHaveBeenCalledExactlyOnceWith('OK');
+    });
+
+    it('UDRE 감시자가 리셋하면 그 송신 값을 onByteTransmit에 넘기지 않는다', () => {
+      const { cpu, sent } = createTransmitter();
+      cpu.writeData(UDR0, 0x41);
+      cpu.writeData(UDR0, 0x42); // UDRE가 0이 된다.
+      cpu.watchInterruptFlag(UCSR0A, UDRE, () => cpu.reset());
+
+      cpu.cycles += FRAME_CYCLES;
+      cpu.tick(); // 0x42를 옮기며 UDRE가 선다.
+
+      expect([sent, cpu.data[UCSR0A]]).toEqual([[0x41], UDRE]);
+    });
   });
 
   // 데이터시트 8.5는 SBI·CBI가 지정한 비트만 바꾼다고 적고, 20.9.1은 SBI·CBI가 TXC를 지울 수 있다고 적는다.
@@ -739,6 +1002,239 @@ describe('USART', () => {
 
       expect(cpu.data[UBRR0H]).toEqual(0);
       expect(usart.baudRate).toEqual(1e6);
+    });
+  });
+
+  // 데이터시트 Table 20-1, Table 20-8, 21장: UMSEL로 동기 모드와 MSPIM을 고른다.
+  describe('동기 모드와 MSPIM', () => {
+    const DDRD = 0x2a;
+    const UDORD = 0x04;
+    const UCPHA = 0x02;
+
+    function createUsart() {
+      const cpu = new CPU(new Uint16Array(1024));
+      const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      const advance = (cycles: number) => {
+        cpu.cycles += cycles;
+        cpu.tick();
+      };
+      // UDR 쓰기부터 TXC까지의 사이클
+      const cyclesToTxc = () => {
+        const start = cpu.cycles;
+        cpu.writeData(UDR0, 0x55);
+        while (!(cpu.data[UCSR0A] & TXC)) {
+          advance(1);
+        }
+        return cpu.cycles - start;
+      };
+      return { cpu, usart, advance, cyclesToTxc };
+    }
+
+    /** UBRR=0 MSPIM. 한 전송은 16사이클이다. */
+    function createMspim(ucsrb = TXEN | RXEN) {
+      const { cpu, usart, advance } = createUsart();
+      cpu.writeData(UCSR0C, UMSEL_MSPIM);
+      cpu.writeData(UCSR0B, ucsrb);
+      const mosi: number[] = [];
+      usart.onMspimTransfer = (value) => {
+        mosi.push(value);
+        return value + 0x10;
+      };
+      return { cpu, usart, advance, mosi };
+    }
+
+    it('동기 모드의 baudRate는 f/(2(UBRR+1))이고 U2X를 무시한다', () => {
+      const { cpu, usart } = createUsart();
+      cpu.writeData(UCSR0C, UMSEL_SYNC | UCSZ1 | UCSZ0);
+      cpu.writeData(UBRR0L, 7);
+      expect(usart.baudRate).toEqual(1e6);
+      cpu.writeData(UCSR0A, U2X0);
+      expect(usart.baudRate).toEqual(1e6);
+    });
+
+    it.each([0, 0x10])(
+      '에뮬레이터 정책: 동기 모드 8N1, UBRR=0의 프레임은 DDRD=%i여도 20사이클이다',
+      (ddrd) => {
+        const { cpu, cyclesToTxc } = createUsart();
+        cpu.writeData(DDRD, ddrd);
+        cpu.writeData(UCSR0C, UMSEL_SYNC | UCSZ1 | UCSZ0);
+        cpu.writeData(UCSR0B, TXEN);
+        expect(cyclesToTxc()).toEqual(20);
+      },
+    );
+
+    it('MSPIM은 UCSZ2와 상관없이 8비트 문자다', () => {
+      const { cpu, usart } = createUsart();
+      cpu.writeData(UCSR0B, UCSZ2);
+      cpu.writeData(UCSR0C, UMSEL_MSPIM | UDORD | UCPHA);
+      expect(usart.bitsPerChar).toEqual(8);
+    });
+
+    it('MSPIM 전송은 2(UBRR+1)×8사이클이고 남아 있던 패리티·정지 비트 설정을 쓰지 않는다', () => {
+      const { cpu, cyclesToTxc } = createUsart();
+      cpu.writeData(UCSR0C, UPM1 | USBS | UCSZ1 | UCSZ0);
+      cpu.writeData(UCSR0C, UMSEL_MSPIM);
+      cpu.writeData(UBRR0L, 3);
+      cpu.writeData(UCSR0B, TXEN);
+      expect(cyclesToTxc()).toEqual(64);
+    });
+
+    it('MSPIM은 onMspimTransfer에 MOSI를 넘기고 돌려받은 MISO를 전송 끝에 UDR로 읽는다', () => {
+      const { cpu, usart, advance, mosi } = createMspim();
+      usart.onByteTransmit = vi.fn();
+      usart.onLineTransmit = vi.fn();
+
+      cpu.writeData(UDR0, 0x0a);
+      advance(15);
+      expect([mosi, cpu.data[UCSR0A] & RXC]).toEqual([[0x0a], 0]);
+      advance(1);
+
+      expect([cpu.data[UCSR0A] & RXC, cpu.readData(UDR0)]).toEqual([RXC, 0x1a]);
+      expect(usart.onByteTransmit).not.toHaveBeenCalled();
+      expect(usart.onLineTransmit).not.toHaveBeenCalled();
+    });
+
+    it('MSPIM 16비트 전송은 두 MISO를 순서대로 받고 TXC는 둘째 전송 끝에 한 번 선다', () => {
+      const { cpu, advance, mosi } = createMspim();
+      cpu.writeData(UDR0, 0x01);
+      cpu.writeData(UDR0, 0x02);
+
+      advance(16);
+      expect([mosi, cpu.data[UCSR0A] & (RXC | TXC)]).toEqual([[0x01, 0x02], RXC]);
+      advance(16);
+      expect(cpu.data[UCSR0A] & (RXC | TXC)).toEqual(RXC | TXC);
+      expect([cpu.readData(UDR0), cpu.readData(UDR0)]).toEqual([0x11, 0x12]);
+    });
+
+    it('MSPIM에서 수신기가 꺼져 있으면 전송은 하고 RXC는 서지 않는다', () => {
+      const { cpu, advance, mosi } = createMspim(TXEN);
+      cpu.writeData(UDR0, 0x01);
+      advance(16);
+      expect([mosi, cpu.data[UCSR0A] & (RXC | TXC)]).toEqual([[0x01], TXC]);
+    });
+
+    it('MSPIM에서 읽지 않고 4번 전송하면 셋째 MISO를 잃고 FE·DOR·UPE는 0이다', () => {
+      const { cpu, advance } = createMspim();
+      const read = () => [cpu.data[UCSR0A] & (FE | DOR | UPE), cpu.readData(UDR0)];
+      for (const value of [1, 2, 3, 4]) {
+        cpu.writeData(UDR0, value);
+        advance(16);
+      }
+      expect([read(), read(), read()]).toEqual([
+        [0, 0x11],
+        [0, 0x12],
+        [0, 0x14],
+      ]);
+    });
+
+    // 21.6.1: MSPIM에서 FE·DOR·UPE는 항상 0으로 읽힌다.
+    it('MSPIM으로 바꾸면 FIFO에 남은 프레임의 FE·UPE도 0으로 읽히고 되돌리면 다시 보인다', () => {
+      const { cpu, usart } = createUsart();
+      cpu.writeData(UCSR0C, UPM1 | UCSZ1 | UCSZ0);
+      cpu.writeData(UCSR0B, RXEN | TXEN);
+      usart.writeByte(0x41, true, { firstStopBit: false, parityError: true });
+
+      cpu.writeData(UCSR0C, UMSEL_MSPIM);
+      const inMspim = cpu.data[UCSR0A] & (FE | DOR | UPE);
+      cpu.writeData(UCSR0C, UCSZ1 | UCSZ0);
+
+      expect([inMspim, cpu.data[UCSR0A] & (FE | DOR | UPE)]).toEqual([0, FE | UPE]);
+    });
+
+    // 20.7.6, 21.6.2: 수신기를 끄면 진행 중인 수신 데이터는 사라진다.
+    it.each([
+      ['전송 중에', false],
+      ['onMspimTransfer 안에서', true],
+    ])(
+      'MSPIM %s 수신기를 껐다 켜면 그 전송의 MISO는 FIFO에 들어가지 않는다',
+      (_name, inCallback) => {
+        const { cpu, usart, advance } = createMspim();
+        const toggleReceiver = () => {
+          cpu.writeData(UCSR0B, TXEN);
+          cpu.writeData(UCSR0B, TXEN | RXEN);
+        };
+        usart.onMspimTransfer = () => {
+          if (inCallback) {
+            toggleReceiver();
+          }
+          return 0x33;
+        };
+
+        cpu.writeData(UDR0, 0x01);
+        advance(8);
+        if (!inCallback) {
+          toggleReceiver();
+        }
+        advance(8);
+
+        expect([cpu.data[UCSR0A] & (RXC | TXC), cpu.readData(UDR0)]).toEqual([TXC, 0]);
+      },
+    );
+
+    it('에뮬레이터 정책: onMspimTransfer가 없으면 MISO는 0xFF다', () => {
+      const { cpu, usart, advance } = createMspim();
+      usart.onMspimTransfer = null;
+      cpu.writeData(UDR0, 0x01);
+      advance(16);
+      expect(cpu.readData(UDR0)).toEqual(0xff);
+    });
+
+    it('MSPIM에서 writeByte는 false를 돌려주고 RXC를 바꾸지 않는다', () => {
+      const { cpu, usart } = createMspim();
+      expect([usart.writeByte(0x42, true), usart.writeByte(0x42)]).toEqual([false, false]);
+      expect([cpu.data[UCSR0A] & RXC, usart.rxBusy]).toEqual([0, false]);
+    });
+
+    it('에뮬레이터 정책: UMSEL=10은 비동기와 같은 baudRate를 낸다', () => {
+      const { cpu, usart } = createUsart();
+      cpu.writeData(UCSR0C, UMSEL_RESERVED | UCSZ1 | UCSZ0);
+      cpu.writeData(UCSR0A, U2X0);
+      expect(usart.baudRate).toEqual(2e6);
+    });
+
+    it('에뮬레이터 정책: MSPIM에서 예약 비트에 쓴 값은 저장하지 않고 TXC는 1을 써서 지운다', () => {
+      const { cpu, advance } = createUsart();
+      cpu.writeData(UCSR0A, U2X0 | MPCM0);
+      cpu.writeData(UCSR0B, UCSZ2 | TXB8);
+      cpu.writeData(UCSR0C, UPM1 | USBS);
+      cpu.writeData(UCSR0C, UMSEL_MSPIM);
+
+      cpu.writeData(UCSR0B, TXEN);
+      cpu.writeData(UCSR0C, UMSEL_MSPIM | 0x3f);
+      cpu.writeData(UDR0, 0x01);
+      advance(16);
+      cpu.writeData(UCSR0A, TXC);
+
+      expect([cpu.data[UCSR0A], cpu.data[UCSR0B], cpu.data[UCSR0C]]).toEqual([
+        UDRE | U2X0 | MPCM0,
+        TXEN | UCSZ2 | TXB8,
+        UMSEL_MSPIM | UPM1 | USBS | 0x07,
+      ]);
+    });
+
+    it('onMspimTransfer 안에서 리셋하고 새 전송을 시작하면 새 전송의 MISO만 받는다', () => {
+      const { cpu, usart, advance } = createMspim();
+      usart.onMspimTransfer = () => {
+        usart.onMspimTransfer = () => 0x99;
+        cpu.reset();
+        cpu.writeData(UCSR0C, UMSEL_MSPIM);
+        cpu.writeData(UCSR0B, TXEN | RXEN);
+        cpu.writeData(UDR0, 0x02);
+        return 0x11;
+      };
+
+      cpu.writeData(UDR0, 0x01);
+      advance(16);
+
+      expect([cpu.readData(UDR0), cpu.readData(UDR0)]).toEqual([0x99, 0]);
+    });
+
+    it('MSPIM 전송 끝의 RXC 감시자가 리셋하면 TXC를 세우지 않는다', () => {
+      const { cpu, advance } = createMspim();
+      cpu.watchInterruptFlag(UCSR0A, RXC, () => cpu.reset());
+      cpu.writeData(UDR0, 0x01);
+      advance(16);
+      expect(cpu.data[UCSR0A]).toEqual(UDRE);
     });
   });
 

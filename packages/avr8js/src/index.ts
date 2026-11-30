@@ -77,6 +77,8 @@ export type {
   USARTConfig,
   USARTConfigurationChangeCallback,
   USARTLineTransmitCallback,
+  USARTMspimTransferCallback,
+  USARTReceiveOptions,
   USARTTransmitCallback,
 } from './peripherals/usart';
 export { AVRUSI } from './peripherals/usi';
