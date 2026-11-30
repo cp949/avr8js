@@ -56,6 +56,8 @@ export class AVRSPI {
   };
 
   private transmissionActive = false;
+  // 플래그가 선 SPSR을 읽으면 켠다. 다음 SPDR 접근에서 SPIF와 WCOL을 지운다.
+  private clearFlagsOnAccess = false;
 
   // Interrupts
   private SPI: AVRInterruptConfig = {
@@ -72,7 +74,19 @@ export class AVRSPI {
     private freqHz: number,
   ) {
     const { SPCR, SPSR, SPDR } = config;
+    cpu.readHooks[SPSR] = () => {
+      const value = cpu.data[SPSR];
+      if (value & (SPSR_SPIF | SPSR_WCOL)) {
+        this.clearFlagsOnAccess = true;
+      }
+      return value;
+    };
+    cpu.readHooks[SPDR] = () => {
+      this.accessDataRegister();
+      return cpu.data[SPDR];
+    };
     cpu.writeHooks[SPDR] = (value: u8) => {
+      this.accessDataRegister();
       if (!(cpu.data[SPCR] & SPCR_SPE)) {
         // SPI not enabled, ignore write
         return;
@@ -84,10 +98,6 @@ export class AVRSPI {
         return true;
       }
 
-      // Clear write collision / interrupt flags
-      cpu.data[SPSR] &= ~SPSR_WCOL;
-      this.cpu.clearInterrupt(this.SPI);
-
       this.transmissionActive = true;
       this.onByte(value);
       return true;
@@ -96,13 +106,23 @@ export class AVRSPI {
       this.cpu.updateInterruptEnable(this.SPI, value);
     };
     cpu.writeHooks[SPSR] = (value: u8) => {
-      this.cpu.data[SPSR] = value;
-      this.cpu.clearInterruptByFlag(this.SPI, value);
+      // SPI2X만 쓸 수 있다. SPIF와 WCOL은 읽기 전용이다.
+      cpu.data[SPSR] = (cpu.data[SPSR] & ~SPSR_SPI2X) | (value & SPSR_SPI2X);
+      return true;
     };
   }
 
   reset() {
     this.transmissionActive = false;
+    this.clearFlagsOnAccess = false;
+  }
+
+  private accessDataRegister() {
+    if (this.clearFlagsOnAccess) {
+      this.clearFlagsOnAccess = false;
+      this.cpu.data[this.config.SPSR] &= ~SPSR_WCOL;
+      this.cpu.clearInterrupt(this.SPI);
+    }
   }
 
   /**

@@ -248,4 +248,143 @@ describe('SPI', () => {
     cpu.tick();
     expect(cpu.readData(SPDR)).toEqual(0x88);
   });
+
+  // 데이터시트 19.5.2 SPSR: SPIF와 WCOL은 읽기 전용이고 SPI2X만 쓸 수 있다.
+  // 두 플래그는 플래그가 선 SPSR을 읽은 뒤 SPDR에 접근하면 지워진다. SPIF는 인터럽트 벡터 실행으로도 지워진다.
+  describe('SPSR 쓰기와 플래그 해제', () => {
+    const SPI_VECTOR = 0x22;
+
+    function createSPI(spcr = SPE | MSTR) {
+      const cpu = new CPU(new Uint16Array(1024));
+      const spi = new AVRSPI(cpu, spiConfig, FREQ_16MHZ);
+      cpu.writeData(SPCR, spcr);
+      // 4분주에서 한 바이트는 32사이클이다.
+      const finishTransfer = () => {
+        cpu.cycles += 32;
+        cpu.tick();
+      };
+      const transfer = () => {
+        cpu.writeData(SPDR, 0x50);
+        finishTransfer();
+      };
+      const acceptInterrupt = () => {
+        cpu.data[SREG] = 0x80;
+        cpu.tick();
+      };
+      return { cpu, spi, transfer, finishTransfer, acceptInterrupt };
+    }
+
+    it('리셋 상태에서 0xff를 써도 SPI2X만 저장한다', () => {
+      const { cpu } = createSPI();
+
+      cpu.writeData(SPSR, 0xff);
+
+      expect(cpu.data[SPSR]).toEqual(SPI2X);
+    });
+
+    it('SPSR 쓰기는 SPIF와 대기 중인 SPI 인터럽트를 유지한다', () => {
+      const { cpu, transfer, acceptInterrupt } = createSPI(SPE | MSTR | SPIE);
+      transfer();
+
+      cpu.writeData(SPSR, SPI2X);
+      expect(cpu.data[SPSR]).toEqual(SPIF | SPI2X);
+      cpu.writeData(SPSR, 0);
+      expect(cpu.data[SPSR]).toEqual(SPIF);
+      cpu.writeData(SPSR, SPIF);
+      expect(cpu.data[SPSR]).toEqual(SPIF);
+
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(SPI_VECTOR);
+    });
+
+    it('SPIF가 선 SPSR을 읽고 SPDR을 읽으면 SPIF를 지운다', () => {
+      const { cpu, transfer } = createSPI();
+      transfer();
+
+      expect(cpu.readData(SPSR)).toEqual(SPIF);
+      cpu.readData(SPDR);
+
+      expect(cpu.data[SPSR]).toEqual(0);
+    });
+
+    it('SPIF가 선 SPSR을 읽고 SPDR에 쓰면 SPIF를 지우고 다음 전송을 시작한다', () => {
+      const { cpu, spi, transfer } = createSPI();
+      transfer();
+      cpu.readData(SPSR);
+      spi.onByte = vi.fn();
+
+      cpu.writeData(SPDR, 0x51);
+
+      expect(cpu.data[SPSR]).toEqual(0);
+      expect(spi.onByte).toHaveBeenCalledWith(0x51);
+    });
+
+    it('SPSR·SPDR 절차로 SPIF를 지우면 대기 중인 인터럽트도 취소한다', () => {
+      const { cpu, transfer, acceptInterrupt } = createSPI(SPE | MSTR | SPIE);
+      transfer();
+
+      cpu.readData(SPSR);
+      cpu.readData(SPDR);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(0);
+    });
+
+    it.each([
+      { access: '읽기', run: (cpu: CPU) => cpu.readData(SPDR) },
+      { access: '쓰기', run: (cpu: CPU) => cpu.writeData(SPDR, 0x51) },
+    ])('SPSR을 읽지 않은 SPDR $access 접근은 SPIF를 유지한다', ({ run }) => {
+      const { cpu, transfer } = createSPI();
+      transfer();
+
+      run(cpu);
+
+      expect(cpu.data[SPSR] & SPIF).toEqual(SPIF);
+    });
+
+    it('SPIF가 서기 전에 읽은 SPSR로는 이후의 SPIF를 지우지 않는다', () => {
+      const { cpu, finishTransfer } = createSPI();
+      cpu.writeData(SPDR, 0x50);
+      expect(cpu.readData(SPSR)).toEqual(0);
+      finishTransfer();
+
+      cpu.readData(SPDR);
+
+      expect(cpu.data[SPSR] & SPIF).toEqual(SPIF);
+    });
+
+    it('SPSR 읽기 한 번은 다음 SPDR 접근 한 번에만 적용된다', () => {
+      const { cpu, spi, transfer } = createSPI();
+      transfer();
+      cpu.readData(SPSR);
+      cpu.readData(SPDR);
+
+      spi.completeTransfer(0x01);
+      cpu.readData(SPDR);
+
+      expect(cpu.data[SPSR] & SPIF).toEqual(SPIF);
+    });
+
+    it('WCOL이 선 SPSR을 읽고 SPDR에 접근하면 WCOL을 지운다', () => {
+      const { cpu } = createSPI();
+      cpu.writeData(SPDR, 0x50);
+      cpu.writeData(SPDR, 0x51);
+
+      expect(cpu.readData(SPSR)).toEqual(WCOL);
+      cpu.readData(SPDR);
+
+      expect(cpu.data[SPSR]).toEqual(0);
+    });
+
+    it('SPSR을 읽지 않으면 새 전송을 시작해도 WCOL을 유지한다', () => {
+      const { cpu, finishTransfer } = createSPI();
+      cpu.writeData(SPDR, 0x50);
+      cpu.writeData(SPDR, 0x51);
+      finishTransfer();
+
+      cpu.writeData(SPDR, 0x52);
+
+      expect(cpu.data[SPSR] & WCOL).toEqual(WCOL);
+    });
+  });
 });
