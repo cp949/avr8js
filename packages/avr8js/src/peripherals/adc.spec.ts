@@ -12,12 +12,33 @@ const REFS0 = 1 << 6;
 const ADCSRA = 0x7a;
 const ADEN = 1 << 7;
 const ADSC = 1 << 6;
+const ADIF = 1 << 4;
+const ADIE = 1 << 3;
 const ADPS0 = 1 << 0;
 const ADPS1 = 1 << 1;
 const ADPS2 = 1 << 2;
 
 const ADCH = 0x79;
 const ADCL = 0x78;
+
+const SREG = 95;
+const ADC_VECTOR = 0x2a;
+
+function createADC() {
+  const cpu = new CPU(new Uint16Array(1024));
+  new AVRADC(cpu, adcConfig);
+  // 프리스케일러 2에서 첫 변환은 25 ADC 클럭이다.
+  const finishConversion = () => {
+    cpu.cycles += 25 * 2;
+    cpu.tick();
+  };
+  // 전역 인터럽트를 켜고 대기 중인 인터럽트가 있으면 진입시킨다.
+  const acceptInterrupt = () => {
+    cpu.data[SREG] = 0x80;
+    cpu.tick();
+  };
+  return { cpu, finishConversion, acceptInterrupt };
+}
 
 describe('ADC', () => {
   it('should successfuly perform an ADC conversion', () => {
@@ -134,5 +155,76 @@ describe('ADC', () => {
     const low = cpu.data[R16];
     const high = cpu.data[R17];
     expect((high << 8) | low).toEqual(0); // We should read 0 since the ADC hasn't been enabled
+  });
+
+  // ATmega328P 데이터시트 24.9.2 ADCSRA: ADIF는 1을 써서 지운다. ADSC에 0을 쓰는 것은 효과가 없다.
+  describe('ADCSRA 쓰기', () => {
+    it('ADIF에 1을 쓰면 ADIF를 지운다', () => {
+      const { cpu, finishConversion } = createADC();
+      cpu.writeData(ADCSRA, ADEN | ADSC);
+      finishConversion();
+      expect(cpu.data[ADCSRA]).toEqual(ADEN | ADIF);
+
+      cpu.writeData(ADCSRA, ADEN | ADIF);
+
+      expect(cpu.data[ADCSRA]).toEqual(ADEN);
+    });
+
+    it('ADIF에 1을 쓰면 대기 중인 ADC 인터럽트를 취소한다', () => {
+      const { cpu, finishConversion, acceptInterrupt } = createADC();
+      cpu.writeData(ADCSRA, ADEN | ADSC | ADIE);
+      finishConversion();
+
+      cpu.writeData(ADCSRA, ADEN | ADIE | ADIF);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(0);
+    });
+
+    it('ADIF에 0을 쓰면 플래그와 대기 인터럽트를 유지한다', () => {
+      const { cpu, finishConversion, acceptInterrupt } = createADC();
+      cpu.writeData(ADCSRA, ADEN | ADSC | ADIE);
+      finishConversion();
+
+      cpu.writeData(ADCSRA, ADEN | ADIE);
+
+      expect(cpu.data[ADCSRA] & ADIF).toEqual(ADIF);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(ADC_VECTOR);
+    });
+
+    it('변환이 끝난 뒤 ADIE를 켜면 남아 있는 ADIF로 인터럽트가 발생한다', () => {
+      const { cpu, finishConversion, acceptInterrupt } = createADC();
+      cpu.writeData(ADCSRA, ADEN | ADSC);
+      finishConversion();
+
+      cpu.writeData(ADCSRA, ADEN | ADIE);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(ADC_VECTOR);
+    });
+
+    it('ADIE를 켜면서 ADIF에 1을 쓰면 인터럽트를 요청하지 않는다', () => {
+      const { cpu, finishConversion, acceptInterrupt } = createADC();
+      cpu.writeData(ADCSRA, ADEN | ADSC);
+      finishConversion();
+
+      cpu.writeData(ADCSRA, ADEN | ADIE | ADIF);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(0);
+      expect(cpu.data[ADCSRA] & ADIF).toEqual(0);
+    });
+
+    it('변환 중 ADSC에 0을 써도 변환이 끝날 때까지 1로 읽힌다', () => {
+      const { cpu, finishConversion } = createADC();
+      cpu.writeData(ADCSRA, ADEN | ADSC);
+
+      cpu.writeData(ADCSRA, ADEN | ADIE);
+      expect(cpu.data[ADCSRA]).toEqual(ADEN | ADSC | ADIE);
+
+      finishConversion();
+      expect(cpu.data[ADCSRA]).toEqual(ADEN | ADIE | ADIF);
+    });
   });
 });

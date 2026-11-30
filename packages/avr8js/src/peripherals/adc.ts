@@ -175,7 +175,9 @@ export class AVRADC {
       if (value & ADEN && !(oldValue & ADEN)) {
         this.conversionCycles = 25;
       }
-      cpu.data[config.ADCSRA] = value;
+      // ADIF는 이전 값을 유지하고 1을 쓸 때만 지운다. 변환 중인 ADSC는 0을 써도 유지된다.
+      cpu.data[config.ADCSRA] = (value & ~ADIF) | (oldValue & ADIF) | (this.converting ? ADSC : 0);
+      cpu.clearInterruptByFlag(this.ADC, value);
       cpu.updateInterruptEnable(this.ADC, value);
       if (!this.converting && value & ADSC) {
         if (!(value & ADEN)) {
@@ -191,8 +193,9 @@ export class AVRADC {
         const muxInput = config.muxChannels[channel] ?? fallbackMuxInput;
         this.converting = true;
         this.onADCRead(muxInput);
-        return true; // don't update
       }
+      // true가 아니면 writeData가 쓴 값을 그대로 다시 저장한다.
+      return true;
     };
   }
 
