@@ -311,20 +311,23 @@ describe('EEPROM', () => {
     });
 
     it.each([
-      { started: 0, written: EEPM1 },
-      { started: EEPM1, written: 0 },
-      { started: EEPM0, written: EEPM1 },
-    ])('EEPM=$started 모드로 쓰는 중에는 EEPM=$written 쓰기를 무시한다', ({ started, written }) => {
-      const { cpu, elapse, startWrite } = createEEPROM();
-      startWrite(started);
+      { startedBits: '00', writtenBits: '10', started: 0, written: EEPM1 },
+      { startedBits: '10', writtenBits: '00', started: EEPM1, written: 0 },
+      { startedBits: '01', writtenBits: '10', started: EEPM0, written: EEPM1 },
+    ])(
+      'EEPM1:0=$startedBits 모드로 쓰는 중에는 EEPM1:0=$writtenBits 쓰기를 무시한다',
+      ({ started, written }) => {
+        const { cpu, elapse, startWrite } = createEEPROM();
+        startWrite(started);
 
-      cpu.writeData(EECR, written);
-      expect(cpu.data[EECR] & (EEPM1 | EEPM0)).toEqual(started);
+        cpu.writeData(EECR, written);
+        expect(cpu.data[EECR] & (EEPM1 | EEPM0)).toEqual(started);
 
-      elapse(10_000_000);
-      cpu.writeData(EECR, written);
-      expect(cpu.data[EECR] & (EEPM1 | EEPM0)).toEqual(written);
-    });
+        elapse(10_000_000);
+        cpu.writeData(EECR, written);
+        expect(cpu.data[EECR] & (EEPM1 | EEPM0)).toEqual(written);
+      },
+    );
   });
 
   describe('EERE와 ready 인터럽트', () => {

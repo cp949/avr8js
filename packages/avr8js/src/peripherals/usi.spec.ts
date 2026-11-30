@@ -198,10 +198,10 @@ describe('USI', () => {
     });
 
     it.each([
-      { usidr: 0x80, portBefore: 0, portAfter: DATA_BIT },
-      { usidr: 0x7f, portBefore: DATA_BIT, portAfter: 0 },
+      { value: '0x80', usidr: 0x80, portBefore: 0, portAfter: DATA_BIT },
+      { value: '0x7f', usidr: 0x7f, portBefore: DATA_BIT, portAfter: 0 },
     ])(
-      '출력을 끈 채 USIDR=$usidr 값을 쓴 뒤 USIWM을 켜면 bit7이 바로 출력된다',
+      '출력을 끈 채 USIDR=$value 값을 쓴 뒤 USIWM을 켜면 bit7이 바로 출력된다',
       ({ usidr, portBefore, portAfter }) => {
         const { cpu } = createUSI();
         cpu.writeData(DDRB, DATA_BIT);
@@ -215,11 +215,11 @@ describe('USI', () => {
     );
 
     it.each([
-      { wm: 0, openCollector: 0 },
-      { wm: USIWM0, openCollector: 0 },
-      { wm: USIWM1, openCollector: DATA_BIT },
-      { wm: USIWM1 | USIWM0, openCollector: DATA_BIT },
-    ])('USICR=$wm 모드의 데이터 핀 open-collector 값은 $openCollector', (testCase) => {
+      { usiwm: '00', state: '끈다', wm: 0, openCollector: 0 },
+      { usiwm: '01', state: '끈다', wm: USIWM0, openCollector: 0 },
+      { usiwm: '10', state: '켠다', wm: USIWM1, openCollector: DATA_BIT },
+      { usiwm: '11', state: '켠다', wm: USIWM1 | USIWM0, openCollector: DATA_BIT },
+    ])('USIWM=$usiwm 모드는 데이터 핀 open-collector를 $state', (testCase) => {
       const { cpu, port } = createUSI();
 
       cpu.writeData(USICR, testCase.wm);
@@ -231,11 +231,11 @@ describe('USI', () => {
   describe('USIDC 출력 충돌', () => {
     // 15.5.3: USIDR bit7이 데이터 핀의 실제 값과 다르면 1이다.
     it.each([
-      { usidr: 0x80, pin: false, collision: USIDC },
-      { usidr: 0x00, pin: true, collision: USIDC },
-      { usidr: 0x80, pin: true, collision: 0 },
-      { usidr: 0x00, pin: false, collision: 0 },
-    ])('USIDR=$usidr, 데이터 핀 입력 $pin 상태의 USIDC=$collision', ({ usidr, pin, collision }) => {
+      { msb: 1, level: 0, usidc: 1, usidr: 0x80, pin: false, collision: USIDC },
+      { msb: 0, level: 1, usidc: 1, usidr: 0x00, pin: true, collision: USIDC },
+      { msb: 1, level: 1, usidc: 0, usidr: 0x80, pin: true, collision: 0 },
+      { msb: 0, level: 0, usidc: 0, usidr: 0x00, pin: false, collision: 0 },
+    ])('USIDR bit7=$msb, 데이터 핀=$level 상태의 USIDC=$usidc', ({ usidr, pin, collision }) => {
       const { cpu, port } = createUSI();
       cpu.writeData(USICR, USIWM1);
       port.setPin(DATA_PIN, pin);
