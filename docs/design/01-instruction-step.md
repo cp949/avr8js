@@ -1,0 +1,48 @@
+# 명령 실행과 tick의 호출 순서
+
+`avrInstruction`과 `CPU.tick()`이 한 단계에서 나눠 맡는 일과 호출 순서를 적는다. 소스는 `packages/avr8js/src/cpu/instruction.ts`, `cpu.ts`, `interrupt.ts`다.
+
+## 실행 루프
+
+실행 루프는 명령마다 두 함수를 이 순서로 한 번씩 호출한다.
+
+```ts
+avrInstruction(cpu);
+cpu.tick();
+```
+
+- `avrInstruction`은 `cpu.pc`의 명령 하나를 실행한다. `cpu.pc`와 `cpu.cycles`를 갱신한다.
+- `tick()`은 기한이 된 클록 이벤트를 실행한 다음 대기 중인 인터럽트를 처리한다.
+- `tick()`은 호출 한 번에 클록 이벤트를 하나만 실행한다. 기한이 같은 이벤트가 여럿이면 뒤의 이벤트는 다음 호출로 밀린다.
+- `tick()`은 호출 한 번에 인터럽트를 하나만 처리한다. 벡터 주소가 가장 낮은 요청을 고른다.
+
+주변장치는 이벤트가 밀려도 상태가 어긋나지 않게 쓴다. 예약한 이벤트를 다시 예약할 때는 앞선 이벤트를 취소한다.
+
+## SEI·RETI 뒤의 인터럽트 지연
+
+데이터시트는 `SEI` 다음 명령 하나를 대기 인터럽트보다 먼저 실행한다고 규정한다. 인터럽트에서 돌아온 뒤에도 명령 하나를 먼저 실행한다.
+
+- `avrInstruction`은 시작할 때 `cpu.interruptDelay`를 `false`로 바꾼다.
+- I가 꺼진 상태에서 실행한 `SEI`와 모든 `RETI`는 `cpu.interruptDelay`를 `true`로 바꾼다.
+- `tick()`은 `cpu.interruptDelay`가 `true`면 인터럽트를 처리하지 않는다. 클록 이벤트는 실행한다.
+- `OUT`·`STS`로 SREG의 I를 켜는 쓰기는 지연하지 않는다.
+- `CPU.reset()`은 `cpu.interruptDelay`를 `false`로 바꾼다.
+
+지연은 `tick()` 호출 횟수로 풀리지 않는다. 다음 `avrInstruction` 호출이 푼다. 명령을 실행하지 않고 `tick()`만 반복하는 루프는 지연 중인 인터럽트를 받지 못한다.
+
+## 인터럽트 진입
+
+`tick()`은 `avrInterrupt`를 호출한다.
+
+- 현재 `cpu.pc`를 복귀 주소로 스택에 저장한다.
+- SREG의 I를 끈다.
+- 16비트 PC는 4사이클, 22비트 PC는 5사이클을 더한다. 벡터에 있는 `JMP`·`RJMP`의 사이클은 그 명령을 실행할 때 더한다.
+- `AVRInterruptConfig.constant`가 `true`가 아니면 플래그와 대기 요청을 지운다. `constant`가 `true`면 주변장치가 지울 때까지 요청이 남는다.
+
+## PC 감김
+
+플래시 크기는 `CPU`에 전달한 `progMem`의 워드 수다.
+
+- `avrInstruction`은 명령을 실행한 뒤 `cpu.pc`를 플래시 크기로 감는다. 주소 0 앞으로 가는 상대 분기는 플래시 끝에서 이어진다.
+- skip 명령이 읽는 다음 명령과 2워드 명령의 둘째 워드도 감긴 주소에서 읽는다.
+- `pushReturnAddress`는 복귀 주소를 플래시 크기로 감아 저장한다.
