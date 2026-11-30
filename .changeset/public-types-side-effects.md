@@ -8,5 +8,6 @@
 - USART: `USARTConfig`, `USARTTransmitCallback`, `USARTLineTransmitCallback`, `USARTConfigurationChangeCallback`
 - SPI: `SPIByteTransferCallback`
 - GPIO: `ExternalClockListener`
+- 타이머: `TimerDividers`
 
 `package.json`에 `"sideEffects": false`를 선언한다. 이 필드를 읽는 번들러는 쓰지 않는 주변장치 모듈을 번들에서 제거할 수 있다.
