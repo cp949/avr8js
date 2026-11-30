@@ -104,6 +104,8 @@ export class AVRUSART {
     flagMask: UCSRA_UDRE,
     enableRegister: this.config.UCSRB,
     enableMask: UCSRB_UDRIE,
+    // UDRE는 UDR에 써야 지워진다. 그때까지 인터럽트 요청이 유지된다.
+    constant: true,
   };
   private TXC: AVRInterruptConfig = {
     address: this.config.txCompleteInterrupt,
@@ -136,11 +138,12 @@ export class AVRUSART {
       if (!(value & UCSRB_RXEN) && oldValue & UCSRB_RXEN) {
         cpu.clearInterrupt(this.RXC);
       }
+      // setInterruptFlag는 data[UCSRB]의 UDRIE를 읽으므로 새 값을 먼저 저장한다.
+      cpu.data[config.UCSRB] = value;
       if (value & UCSRB_TXEN && !(oldValue & UCSRB_TXEN)) {
         // Enabling the transmission - mark UDR as empty
         cpu.setInterruptFlag(this.UDRE);
       }
-      cpu.data[config.UCSRB] = value;
       if ((value & UCSRB_CFG_MASK) !== (oldValue & UCSRB_CFG_MASK)) {
         this.onConfigurationChange?.();
       }

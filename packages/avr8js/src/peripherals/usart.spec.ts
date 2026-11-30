@@ -217,7 +217,8 @@ describe('USART', () => {
       cpu.tick();
       expect(cpu.pc).toEqual(PC_INT_UDRE);
       expect(cpu.cycles).toEqual(2);
-      expect(cpu.data[UCSR0A] & UDRE).toEqual(0);
+      // 데이터시트 20.6.3: UDRE는 UDR에 써야 지워진다. 인터럽트 벡터 실행으로는 지워지지 않는다.
+      expect(cpu.data[UCSR0A] & UDRE).toEqual(UDRE);
     });
 
     it('should trigger data TX Complete interrupt if TXCIE is set', () => {
@@ -388,6 +389,65 @@ describe('USART', () => {
       expect(cpu.readData(UDR0)).toEqual(0x42);
       cpu.data[SREG] = 0x80; // SREG: I-------
       cpu.tick();
+      expect(cpu.pc).toEqual(0);
+    });
+  });
+
+  // 데이터시트 20.6.3: UDRIE가 켜져 있으면 UDRE가 1인 동안 인터럽트를 요청한다. UDRE는 UDR 쓰기로 지운다.
+  describe('UDRE 인터럽트', () => {
+    function createUSART() {
+      const cpu = new CPU(new Uint16Array(1024));
+      new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      const acceptInterrupt = () => {
+        cpu.pc = 0;
+        cpu.data[SREG] = 0x80;
+        cpu.tick();
+      };
+      return { cpu, acceptInterrupt };
+    }
+
+    it('UDR에 쓰지 않고 ISR에서 돌아오면 다시 진입한다', () => {
+      const { cpu, acceptInterrupt } = createUSART();
+      cpu.writeData(UCSR0B, UDRIE | TXEN);
+
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(PC_INT_UDRE);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(PC_INT_UDRE);
+    });
+
+    it('UDR에 쓰면 송신이 끝날 때까지 인터럽트를 요청하지 않는다', () => {
+      const { cpu, acceptInterrupt } = createUSART();
+      cpu.writeData(UCSR0B, UDRIE | TXEN);
+
+      cpu.writeData(UDR0, 0x61);
+
+      expect(cpu.data[UCSR0A] & UDRE).toEqual(0);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(0);
+      cpu.cycles += 1e6;
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(PC_INT_UDRE);
+    });
+
+    it('UDRIE를 끄면 대기 중인 인터럽트를 해제하고 UDRE는 유지한다', () => {
+      const { cpu, acceptInterrupt } = createUSART();
+      cpu.writeData(UCSR0B, UDRIE | TXEN);
+
+      cpu.writeData(UCSR0B, TXEN);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(0);
+      expect(cpu.data[UCSR0A] & UDRE).toEqual(UDRE);
+    });
+
+    it('UDRIE를 끄면서 TXEN을 켜는 쓰기는 인터럽트를 요청하지 않는다', () => {
+      const { cpu, acceptInterrupt } = createUSART();
+      cpu.writeData(UCSR0B, UDRIE);
+
+      cpu.writeData(UCSR0B, TXEN);
+      acceptInterrupt();
+
       expect(cpu.pc).toEqual(0);
     });
   });
