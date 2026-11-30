@@ -8,7 +8,7 @@
 - 묶음은 패키지 루트 진입점에서 내보낸다. 서브패스 진입점을 만들지 않는다.
 - 주변장치 생성자의 설정 인자에는 기본값을 두지 않는다.
 - 묶음의 `memory`는 `CPUOptions`로 그대로 넘길 수 있다.
-- 필수 필드의 값이 모두 확인된 기종만 묶음으로 공개한다. 현재 공개하는 묶음은 `atmega328p`다.
+- 필수 필드의 값이 모두 확인된 기종만 묶음으로 공개한다. 현재 공개하는 묶음은 `atmega328p`, `atmega2560`이다.
 - ATtiny85 묶음이 없는 동안 `attinyTimer1Config`는 개별 export로 둔다.
 
 ## 근거
@@ -27,6 +27,6 @@
 
 ## 검증
 
-- `pnpm check-types`: `atmega328p`에 필수 필드가 빠지면 실패한다.
+- `pnpm check-types`: 공개 묶음에 필수 필드가 빠지면 실패한다.
 - `pnpm check:package`: 설치한 tarball에서 `scripts/package-types-consumer.ts`가 공개 진입점의 묶음과 타입만으로 주변장치를 연결한다.
 - 기존 주변장치 spec이 기대값을 바꾸지 않고 묶음 값으로 통과한다.

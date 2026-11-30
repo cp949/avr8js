@@ -334,6 +334,31 @@ describe('avrInstruction', () => {
     expect(cpu.cycles).toBe(4);
   });
 
+  // 명령어 매뉴얼의 CALL·JMP는 22비트 k를 쓰고, ICALL·IJMP는 PC(21:16)를 0으로 만든다.
+  it.each([
+    ['CALL', 5],
+    ['JMP', 3],
+  ])('%s는 64K 워드 위의 대상으로 간다', (mnemonic, cycles) => {
+    cpu = new CPU(new Uint16Array(0x20000));
+    loadProgram(`${mnemonic} 0x2468a`);
+
+    avrInstruction(cpu);
+
+    expect(cpu.pc).toBe(0x12345);
+    expect(cpu.cycles).toBe(cycles);
+  });
+
+  it.each(['ICALL', 'IJMP'])('%s는 EIND를 보지 않고 Z로만 간다', (mnemonic) => {
+    cpu = new CPU(new Uint16Array(0x20000));
+    loadProgram(mnemonic);
+    cpu.data[EIND] = 1;
+    cpu.dataView.setUint16(Z, 0x1040, true);
+
+    avrInstruction(cpu);
+
+    expect(cpu.pc).toBe(0x1040);
+  });
+
   it('should execute `EIJMP` instruction', () => {
     cpu = new CPU(new Uint16Array(0x20000));
     loadProgram('EIJMP');

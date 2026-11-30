@@ -2,6 +2,7 @@
 // 패키지 사용자가 deep import 없이 공개 진입점의 타입만으로 주변장치를 연결할 수 있어야 한다.
 
 import {
+  atmega2560,
   atmega328p,
   AVRIOPort,
   AVRResetController,
@@ -112,6 +113,20 @@ export function createCPU() {
   const boot: AVRBootLayout = { bootSizeWords: [0x800, 0x400, 0x200, 0x100], fuseByte: 'high' };
   const options: CPUOptions = { ...memory, fuses, boot };
   return new CPU(new Uint16Array(memory.flashBytes / 2), options);
+}
+
+export function connectMega(cpu: CPU) {
+  const chip: AVRChipConfig = atmega2560;
+  const { timer5 } = atmega2560.timers;
+  const { usart3 } = atmega2560.usarts;
+  const { portL } = atmega2560.ports;
+  // @ts-expect-error ATmega2560에는 timer6이 없다.
+  void atmega2560.timers.timer6;
+  // @ts-expect-error ATmega2560에는 portI가 없다.
+  void atmega2560.ports.portI;
+  new AVRIOPort(cpu, portL);
+  new AVRUSART(cpu, usart3, 16e6);
+  return { chip, timer5 };
 }
 
 // USART·SPI·TWI가 없는 칩도 같은 묶음 타입으로 표현한다.

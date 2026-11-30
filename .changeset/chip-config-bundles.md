@@ -19,7 +19,7 @@
   - `INT0`, `INT1`, `PCINT0`, `PCINT1`, `PCINT2`: `atmega328p.ports`의 `externalInterrupts`, `pinChange`
   - `adcConfig`, `atmega328Channels`: `atmega328p.adc`, `atmega328p.adc.muxChannels`
   - `spiConfig`, `twiConfig`, `eepromConfig`, `watchdogConfig`, `clockConfig`: `atmega328p`의 `spi`, `twi`, `eeprom`, `watchdog`, `clock`
-- `portAConfig`와 `portEConfig`~`portLConfig`를 제거한다. 대체 export는 없다. `AVRPortConfig`를 직접 만든다.
+- `portAConfig`와 `portEConfig`~`portLConfig`를 제거한다. ATmega2560의 포트는 `atmega2560.ports`에 있다.
 - `new CPU(progMem, sramBytes)`가 `new CPU(progMem, options)`로 바뀐다. 기존 `sramBytes`는 `{ dataBytes: sramBytes + 0x100 }`이다. JavaScript에서 숫자를 그대로 넘기면 `TypeError`를 던진다.
 - `dataBytes`가 0x60보다 크고 0x10000 이하인 짝수가 아니면 `CPU` 생성자가 `RangeError`를 던진다.
 - `AVRClock`과 `AVREEPROM` 생성자의 설정 인자에 기본값이 없다.

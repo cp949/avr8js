@@ -21,6 +21,9 @@ const maxDataBytes = 0x10000;
 /** 프로그래밍하지 않은 퓨즈·잠금 바이트 값 */
 const unprogrammedFuse = 0xff;
 const MAX_INTERRUPTS = 128; // Enough for ATMega2560
+/** Z 앞에 붙어 ELPM의 바이트 주소와 EIJMP·EICALL의 워드 주소를 만드는 레지스터(7.6.1, 7.6.2) */
+const RAMPZ = 0x5b;
+const EIND = 0x5c;
 
 /**
  * I/O 레지스터 쓰기 훅. `CPU.addWriteHook`으로 등록한다.
@@ -247,7 +250,21 @@ export class CPU {
     public progMem: Uint16Array,
     private readonly options: CPUOptions = {},
   ) {
+    if (this.pc22Bits) {
+      this.maskExtendedAddress(RAMPZ, this.progBytes.length - 1);
+      this.maskExtendedAddress(EIND, this.progMem.length - 1);
+    }
     this.reset();
+  }
+
+  // 플래시의 마지막 주소에 필요한 비트만 저장하고 나머지는 0으로 읽히게 한다.
+  // 훅은 구현하지 않은 비트만 소유해 다른 모듈이 구현한 비트에 훅을 걸 수 있다.
+  private maskExtendedAddress(register: u16, lastAddress: number) {
+    const implemented = 2 ** (32 - Math.clz32(lastAddress >>> 16)) - 1;
+    this.addWriteHook(register, 0xff & ~implemented, (value) => {
+      this.data[register] = value & implemented;
+      return true;
+    });
   }
 
   /**

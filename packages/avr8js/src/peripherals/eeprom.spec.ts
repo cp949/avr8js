@@ -52,6 +52,34 @@ describe('EEPROM', () => {
     });
   });
 
+  // ATmega328P 8.6.1과 ATmega2560 9.2.1.1: EEPROM 크기를 넘는 EEARH 비트는 구현하지 않는다.
+  describe('EEPROM 크기를 넘는 EEAR 비트', () => {
+    it.each([
+      { chip: '1KB(ATmega328P)', size: 1024, config: eepromConfig, address: 0x350 },
+      {
+        chip: '4KB 설정',
+        size: 4096,
+        config: { ...eepromConfig, addressMask: 0x0fff },
+        address: 0xf50,
+      },
+    ])('$chip: 읽기와 쓰기 주소에 쓰지 않는다', ({ size, config, address }) => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const backend = new EEPROMMemoryBackend(size);
+      new AVREEPROM(cpu, backend, config);
+      backend.memory[address] = 0x42;
+      cpu.writeData(EEARH, 0xff);
+      cpu.writeData(EEARL, 0x50);
+
+      cpu.writeData(EECR, EERE);
+      expect(cpu.data[EEDR]).toBe(0x42);
+
+      cpu.writeData(EEDR, 0x24);
+      cpu.writeData(EECR, EEMPE);
+      cpu.writeData(EECR, EEPE);
+      expect(backend.memory[address]).toBe(0x24);
+    });
+  });
+
   describe('Writing to the EEPROM', () => {
     it('should write a byte to the given EEPROM address', () => {
       const cpu = new CPU(new Uint16Array(0x1000));

@@ -290,6 +290,7 @@ const eeprom: AVREEPROMConfig = {
   EEDR: 0x40,
   EEARL: 0x41,
   EEARH: 0x42,
+  addressMask: 0x3ff, // 1KB
   eraseCycles: 28800, // 1.8ms at 16MHz
   writeCycles: 28800, // 1.8ms at 16MHz
 };

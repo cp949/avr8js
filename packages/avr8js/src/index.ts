@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) Uri Shaked and contributors
 
+export { atmega2560 } from './chips/atmega2560';
 export { atmega328p } from './chips/atmega328p';
 export type { AVRChipConfig, AVRChipMemory, AVRCPUConfig } from './chips/types';
 export { CPU, ResetCause } from './cpu/cpu';

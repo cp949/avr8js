@@ -51,3 +51,18 @@ cpu.addWriteHook(addr, mask, hook);
 | PCICR, PCIFR, EIMSK, EIFR | `AVRIOPort`의 훅 하나가 레지스터 전체를 가지고 모든 포트를 처리한다. CPU마다 한 번만 등록한다. |
 
 그 밖의 레지스터는 한 모듈이 0xFF로 등록한다.
+
+## CPU가 소유하는 비트
+
+`progMem`이 128KB보다 크면 `CPU` 생성자가 RAMPZ(`0x5B`)와 EIND(`0x5C`)에 훅을 등록한다(ATmega2560 데이터시트 7.6.1, 7.6.2).
+
+- 훅은 플래시의 마지막 주소에 필요 없는 비트만 소유하고 그 비트를 0으로 저장한다. 256KB의 구현 비트는 RAMPZ1:0과 EIND0이다.
+- 다른 모듈은 구현 비트에 훅을 걸 수 있다. 미사용 비트나 0xFF로 등록하면 예외가 난다.
+- ELPM, EIJMP, EICALL은 `cpu.data`를 직접 읽는다. `cpu.data`에 직접 쓴 값은 거르지 않는다.
+- 128KB 이하에서는 두 주소가 일반 메모리다.
+
+## SBI·CBI와 W1C 플래그
+
+SBI·CBI는 지정한 비트의 플래그만 지운다.
+
+- 에뮬레이터 정책: ATmega2560 데이터시트 8.4 본문은 SBI·CBI가 지정한 비트만 바꾼다고 적는다. 33장 Register Summary의 주 3은 모든 비트에 쓴다고 적는다. 본문을 따른다.

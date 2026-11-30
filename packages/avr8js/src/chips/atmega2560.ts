@@ -2,72 +2,404 @@
 // Copyright (c) Uri Shaked and contributors
 
 /**
- * ATmega2560 설정 값이다.
- * 아직 설정 묶음이 아니다. 인터럽트 설정과 타이머·USART 값이 없어 패키지 진입점에서 내보내지 않는다.
+ * ATmega2560(Arduino Mega 2560) 설정 묶음이다. 값은 데이터시트 2549Q에서 옮겼다.
+ * 인터럽트 벡터는 Table 14-1의 Program Address(워드 주소)다.
  */
 
-import type { AVRPortConfig } from '../peripherals/gpio';
+import { ResetCause } from '../cpu/cpu';
+import { ADCConfig, ADCMuxConfiguration, ADCMuxInputType, ADCReference } from '../peripherals/adc';
+import type { AVRClockConfig } from '../peripherals/clock';
+import type { AVREEPROMConfig } from '../peripherals/eeprom';
+import type {
+  AVRExternalInterrupt,
+  AVRPinChangeInterrupt,
+  AVRPortConfig,
+} from '../peripherals/gpio';
+import type { SPIConfig } from '../peripherals/spi';
+import type { AVRTimerConfig, TimerDividers } from '../peripherals/timer';
+import type { TWIConfig } from '../peripherals/twi';
+import type { USARTConfig } from '../peripherals/usart';
+import type { WatchdogConfig } from '../peripherals/watchdog';
+import type { u16, u8 } from '../types';
+import type { AVRChipConfig, AVRCPUConfig } from './types';
 
-/** 포트 A. 외부 인터럽트와 PCINT 설정은 없다. */
-export const portA: AVRPortConfig = {
-  PIN: 0x20,
-  DDR: 0x21,
-  PORT: 0x22,
-  externalInterrupts: [],
+// INT3:0의 감지 모드는 EICRA, INT7:4는 EICRB에 두 비트씩 놓인다(15.2.1, 15.2.2).
+function externalInterrupt(index: u8): AVRExternalInterrupt {
+  return {
+    EICR: index < 4 ? 0x69 : 0x6a,
+    EIMSK: 0x3d,
+    EIFR: 0x3c,
+    index,
+    iscOffset: (index % 4) * 2,
+    interrupt: 0x02 + index * 2,
+  };
+}
+
+// mask는 그룹에 속한 포트 비트이고 offset은 포트 비트에서 PCMSK 비트까지의 거리다.
+function pinChange(group: u8, mask: u8 = 0xff, offset: u8 = 0): AVRPinChangeInterrupt {
+  return {
+    PCIE: group,
+    PCICR: 0x68,
+    PCIFR: 0x3b,
+    PCMSK: 0x6b + group,
+    pinChangeInterrupt: 0x12 + group * 2,
+    mask,
+    offset,
+  };
+}
+
+/** PIN, DDR, PORT가 이어진 포트. 인터럽트는 없다. */
+function plainPort(PIN: u16): AVRPortConfig {
+  return { PIN, DDR: PIN + 1, PORT: PIN + 2, externalInterrupts: [] };
+}
+
+const portA: AVRPortConfig = plainPort(0x20);
+// PB7은 OC0A와 OC1C가 함께 쓰는 출력 비교 변조기 핀이다(19.2).
+const portB: AVRPortConfig = { ...plainPort(0x23), pinChange: pinChange(0), modulatorPins: 0x80 };
+const portC: AVRPortConfig = plainPort(0x26);
+const portD: AVRPortConfig = {
+  ...plainPort(0x29),
+  externalInterrupts: [0, 1, 2, 3].map(externalInterrupt),
+};
+// PCINT1은 PE0(PCINT8)과 PJ0~6(PCINT15:9)에 걸친다(Table 13-15, 13-27).
+const portE: AVRPortConfig = {
+  ...plainPort(0x2c),
+  pinChange: pinChange(1, 0x01),
+  externalInterrupts: [null, null, null, null, ...[4, 5, 6, 7].map(externalInterrupt)],
+};
+const portF: AVRPortConfig = plainPort(0x2f);
+const portG: AVRPortConfig = plainPort(0x32);
+const portH: AVRPortConfig = plainPort(0x100);
+const portJ: AVRPortConfig = { ...plainPort(0x103), pinChange: pinChange(1, 0x7f, 1) };
+const portK: AVRPortConfig = { ...plainPort(0x106), pinChange: pinChange(2) };
+const portL: AVRPortConfig = plainPort(0x109);
+
+// Table 17-6. 6과 7은 Tn 핀의 외부 클록이다.
+const timer01345Dividers: TimerDividers = {
+  0: 0,
+  1: 1,
+  2: 8,
+  3: 64,
+  4: 256,
+  5: 1024,
+  6: 0,
+  7: 0,
 };
 
-/** 포트 E. 외부 인터럽트와 PCINT 설정은 없다. */
-export const portE: AVRPortConfig = {
-  PIN: 0x2c,
-  DDR: 0x2d,
-  PORT: 0x2e,
-  externalInterrupts: [],
+// Table 20-9
+const timer2Dividers: TimerDividers = {
+  0: 0,
+  1: 1,
+  2: 8,
+  3: 32,
+  4: 64,
+  5: 128,
+  6: 256,
+  7: 1024,
 };
 
-/** 포트 F. 외부 인터럽트와 PCINT 설정은 없다. */
-export const portF: AVRPortConfig = {
-  PIN: 0x2f,
-  DDR: 0x30,
-  PORT: 0x31,
-  externalInterrupts: [],
+// 채널 C가 없는 8비트 타이머의 TIFRn·TIMSKn 비트와 없는 레지스터
+const timer8Common = {
+  bits: 8,
+  captureInterrupt: 0,
+  compCInterrupt: 0,
+  OCRC: 0,
+  ICR: 0,
+  TCCRC: 0,
+  TOV: 1,
+  OCFA: 2,
+  OCFB: 4,
+  OCFC: 0,
+  TOIE: 1,
+  OCIEA: 2,
+  OCIEB: 4,
+  OCIEC: 0,
+  compPortC: 0,
+  compPinC: 0,
+} as const;
+
+const timer0: AVRTimerConfig = {
+  ...timer8Common,
+  dividers: timer01345Dividers,
+  compAInterrupt: 0x2a,
+  compBInterrupt: 0x2c,
+  ovfInterrupt: 0x2e,
+  TIFR: 0x35,
+  TIMSK: 0x6e,
+  TCCRA: 0x44,
+  TCCRB: 0x45,
+  TCNT: 0x46,
+  OCRA: 0x47,
+  OCRB: 0x48,
+  compPortA: portB.PORT,
+  compPinA: 7,
+  compPortB: portG.PORT,
+  compPinB: 5,
+  externalClockPort: portD.PORT,
+  externalClockPin: 7,
 };
 
-/** 포트 G. 외부 인터럽트와 PCINT 설정은 없다. */
-export const portG: AVRPortConfig = {
-  PIN: 0x32,
-  DDR: 0x33,
-  PORT: 0x34,
-  externalInterrupts: [],
+const timer2: AVRTimerConfig = {
+  ...timer8Common,
+  dividers: timer2Dividers,
+  compAInterrupt: 0x1a,
+  compBInterrupt: 0x1c,
+  ovfInterrupt: 0x1e,
+  TIFR: 0x37,
+  TIMSK: 0x70,
+  TCCRA: 0xb0,
+  TCCRB: 0xb1,
+  TCNT: 0xb2,
+  OCRA: 0xb3,
+  OCRB: 0xb4,
+  compPortA: portB.PORT,
+  compPinA: 4,
+  compPortB: portH.PORT,
+  compPinB: 6,
+  externalClockPort: 0, // T2 핀이 없다.
+  externalClockPin: 0,
 };
 
-/** 포트 H. 외부 인터럽트와 PCINT 설정은 없다. */
-export const portH: AVRPortConfig = {
-  PIN: 0x100,
-  DDR: 0x101,
-  PORT: 0x102,
-  externalInterrupts: [],
+interface Timer16Layout {
+  /** TCCRnA 주소. 나머지 제어·카운터·비교 레지스터는 고정 거리에 있다. */
+  base: u16;
+  TIFR: u16;
+  TIMSK: u16;
+  /** CAPT 벡터. COMPA, COMPB, COMPC, OVF가 두 워드 간격으로 이어진다. */
+  captureInterrupt: u8;
+  /** OCnA·OCnB·OCnC의 포트. 세 핀은 이어져 있다. */
+  compPort: u16;
+  compPinA: u8;
+  externalClockPort: u16;
+  externalClockPin: u8;
+}
+
+function timer16(layout: Timer16Layout): AVRTimerConfig {
+  const { base, captureInterrupt, compPort, compPinA } = layout;
+  return {
+    bits: 16,
+    dividers: timer01345Dividers,
+    captureInterrupt,
+    compAInterrupt: captureInterrupt + 2,
+    compBInterrupt: captureInterrupt + 4,
+    compCInterrupt: captureInterrupt + 6,
+    ovfInterrupt: captureInterrupt + 8,
+    TCCRA: base,
+    TCCRB: base + 1,
+    TCCRC: base + 2,
+    TCNT: base + 4,
+    ICR: base + 6,
+    OCRA: base + 8,
+    OCRB: base + 10,
+    OCRC: base + 12,
+    TIFR: layout.TIFR,
+    TIMSK: layout.TIMSK,
+    TOV: 1,
+    OCFA: 2,
+    OCFB: 4,
+    OCFC: 8,
+    TOIE: 1,
+    OCIEA: 2,
+    OCIEB: 4,
+    OCIEC: 8,
+    compPortA: compPort,
+    compPinA,
+    compPortB: compPort,
+    compPinB: compPinA + 1,
+    compPortC: compPort,
+    compPinC: compPinA + 2,
+    externalClockPort: layout.externalClockPort,
+    externalClockPin: layout.externalClockPin,
+  };
+}
+
+const timer1 = timer16({
+  base: 0x80,
+  TIFR: 0x36,
+  TIMSK: 0x6f,
+  captureInterrupt: 0x20,
+  compPort: portB.PORT,
+  compPinA: 5,
+  externalClockPort: portD.PORT,
+  externalClockPin: 6,
+});
+
+const timer3 = timer16({
+  base: 0x90,
+  TIFR: 0x38,
+  TIMSK: 0x71,
+  captureInterrupt: 0x3e,
+  compPort: portE.PORT,
+  compPinA: 3,
+  externalClockPort: portE.PORT,
+  externalClockPin: 6,
+});
+
+const timer4 = timer16({
+  base: 0xa0,
+  TIFR: 0x39,
+  TIMSK: 0x72,
+  captureInterrupt: 0x52,
+  compPort: portH.PORT,
+  compPinA: 3,
+  externalClockPort: portH.PORT,
+  externalClockPin: 7,
+});
+
+const timer5 = timer16({
+  base: 0x120,
+  TIFR: 0x3a,
+  TIMSK: 0x73,
+  captureInterrupt: 0x5c,
+  compPort: portL.PORT,
+  compPinA: 3,
+  externalClockPort: portL.PORT,
+  externalClockPin: 2,
+});
+
+/** 네 USART는 UCSRnA부터 UDRn까지의 배치와 RX, UDRE, TX 벡터 순서가 같다. */
+function usart(base: u16, rxCompleteInterrupt: u8): USARTConfig {
+  return {
+    rxCompleteInterrupt,
+    dataRegisterEmptyInterrupt: rxCompleteInterrupt + 2,
+    txCompleteInterrupt: rxCompleteInterrupt + 4,
+    UCSRA: base,
+    UCSRB: base + 1,
+    UCSRC: base + 2,
+    UBRRL: base + 4,
+    UBRRH: base + 5,
+    UDR: base + 6,
+  };
+}
+
+// Table 26-4의 단일 입력과 1.1V·0V. MUX5는 ADC8~15 쪽을 고른다.
+// 차동 입력(0x08~0x1D, 0x28~0x3D)은 결과가 2의 보수라 AVRADC가 만들지 못해 넣지 않는다.
+const muxChannels: ADCMuxConfiguration = {
+  0x1e: { type: ADCMuxInputType.Constant, voltage: 1.1 },
+  0x1f: { type: ADCMuxInputType.Constant, voltage: 0 },
+};
+for (let channel = 0; channel < 8; channel++) {
+  muxChannels[channel] = { type: ADCMuxInputType.SingleEnded, channel };
+  muxChannels[0x20 + channel] = { type: ADCMuxInputType.SingleEnded, channel: 8 + channel };
+}
+
+const adc: ADCConfig = {
+  ADMUX: 0x7c,
+  ADCSRA: 0x7a,
+  ADCSRB: 0x7b,
+  ADCL: 0x78,
+  ADCH: 0x79,
+  DIDR0: 0x7e,
+  adcInterrupt: 0x3a,
+  numChannels: 16,
+  muxInputMask: 0x3f,
+  muxChannels,
+  // Table 26-3
+  adcReferences: [
+    ADCReference.AREF,
+    ADCReference.AVCC,
+    ADCReference.Internal1V1,
+    ADCReference.Internal2V56,
+  ],
 };
 
-/** 포트 J. 외부 인터럽트와 PCINT 설정은 없다. */
-export const portJ: AVRPortConfig = {
-  PIN: 0x103,
-  DDR: 0x104,
-  PORT: 0x105,
-  externalInterrupts: [],
+const spi: SPIConfig = {
+  spiInterrupt: 0x30,
+  SPCR: 0x4c,
+  SPSR: 0x4d,
+  SPDR: 0x4e,
 };
 
-/** 포트 K. 외부 인터럽트와 PCINT 설정은 없다. */
-export const portK: AVRPortConfig = {
-  PIN: 0x106,
-  DDR: 0x107,
-  PORT: 0x108,
-  externalInterrupts: [],
+const twi: TWIConfig = {
+  twiInterrupt: 0x4e,
+  TWBR: 0xb8,
+  TWSR: 0xb9,
+  TWAR: 0xba,
+  TWDR: 0xbb,
+  TWCR: 0xbc,
+  TWAMR: 0xbd,
 };
 
-/** 포트 L. 외부 인터럽트와 PCINT 설정은 없다. */
-export const portL: AVRPortConfig = {
-  PIN: 0x109,
-  DDR: 0x10a,
-  PORT: 0x10b,
-  externalInterrupts: [],
+const eeprom: AVREEPROMConfig = {
+  eepromReadyInterrupt: 0x3c,
+  EECR: 0x3f,
+  EEDR: 0x40,
+  EEARL: 0x41,
+  EEARH: 0x42,
+  addressMask: 0xfff, // 4KB
+  eraseCycles: 28800, // 1.8ms at 16MHz
+  writeCycles: 28800, // 1.8ms at 16MHz
 };
+
+const watchdog: WatchdogConfig = {
+  watchdogInterrupt: 0x18,
+  MCUSR: 0x54,
+  WDTCSR: 0x60,
+  WDTON: { fuseByte: 'high', mask: 0x10 },
+};
+
+const clock: AVRClockConfig = {
+  CLKPR: 0x61,
+  CKDIV8: { fuseByte: 'low', mask: 0x80 },
+};
+
+/** 보정값이 기종마다 다른 OSCCAL. 리셋으로 0이 되지 않는다. */
+const OSCCAL = 0x66;
+
+const ports = {
+  portA,
+  portB,
+  portC,
+  portD,
+  portE,
+  portF,
+  portG,
+  portH,
+  portJ,
+  portK,
+  portL,
+};
+
+const cpu: AVRCPUConfig = {
+  reset: {
+    MCUSR: 0x54,
+    flags: {
+      [ResetCause.PowerOn]: 0x01, // PORF
+      [ResetCause.External]: 0x02, // EXTRF
+      [ResetCause.BrownOut]: 0x04, // BORF
+      [ResetCause.Watchdog]: 0x08, // WDRF
+      [ResetCause.JTAG]: 0x10, // JTRF
+    },
+    ioStart: 0x20,
+    ioEnd: 0x1ff,
+    // PINx는 핀의 실제 값이고 CLKPR의 초기값은 CKDIV8 퓨즈가 정해 AVRClock이 넣는다.
+    preservedRegisters: [
+      ...[portA, portB, portC, portD, portE, portF, portG, portH, portJ, portK, portL].map(
+        (port) => port.PIN,
+      ),
+      clock.CLKPR,
+      OSCCAL,
+    ],
+  },
+};
+
+/** ATmega2560 설정 묶음 */
+export const atmega2560 = {
+  name: 'ATmega2560',
+  memory: { flashBytes: 0x40000, dataBytes: 0x2200, eepromBytes: 4096 },
+  cpu,
+  timers: { timer0, timer1, timer2, timer3, timer4, timer5 },
+  ports,
+  usarts: {
+    usart0: usart(0xc0, 0x32),
+    usart1: usart(0xc8, 0x48),
+    usart2: usart(0xd0, 0x66),
+    usart3: usart(0x130, 0x6c),
+  },
+  adc,
+  spi,
+  twi,
+  eeprom,
+  watchdog,
+  clock,
+} as const satisfies AVRChipConfig;

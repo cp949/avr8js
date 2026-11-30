@@ -11,6 +11,38 @@ describe('cpu', () => {
     expect(new CPU(backing.subarray(1)).pc22Bits).toBe(true);
   });
 
+  // ATmega2560 데이터시트 7.6.1·7.6.2: 구현하지 않은 RAMPZ·EIND 비트는 0으로 읽힌다. 256KB는 RAMPZ1:0과 EIND0만 둔다.
+  it('256KB 플래시에서 RAMPZ와 EIND는 구현한 비트만 저장한다', () => {
+    const cpu = new CPU(new Uint16Array(0x20000));
+
+    cpu.writeData(0x5b, 0xff);
+    cpu.writeData(0x5c, 0xff);
+
+    expect([cpu.data[0x5b], cpu.data[0x5c]]).toEqual([0x03, 0x01]);
+  });
+
+  it('RAMPZ·EIND의 구현한 비트는 다른 쓰기 훅이 소유할 수 있다', () => {
+    const cpu = new CPU(new Uint16Array(0x20000));
+    const written: number[] = [];
+    cpu.addWriteHook(0x5b, 0x03, (value) => {
+      written.push(value);
+    });
+
+    cpu.writeData(0x5b, 0xfe);
+
+    expect(written).toEqual([0xfe]);
+    expect(cpu.data[0x5b]).toBe(0x02);
+  });
+
+  it('128KB 이하 플래시에서는 0x5B와 0x5C가 일반 메모리다', () => {
+    const cpu = new CPU(new Uint16Array(0x10000));
+
+    cpu.writeData(0x5b, 0xff);
+    cpu.writeData(0x5c, 0xff);
+
+    expect([cpu.data[0x5b], cpu.data[0x5c]]).toEqual([0xff, 0xff]);
+  });
+
   it('콜백에서 리셋한 뒤 새로 예약한 이벤트만 실행한다', () => {
     const cpu = new CPU(new Uint16Array(1));
     const calls: string[] = [];

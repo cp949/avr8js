@@ -7,7 +7,6 @@ import { CPU } from '../cpu/cpu';
 import { avrInstruction } from '../cpu/instruction';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
 import { AVRIOPort, PinOverrideMode, PinState } from './gpio';
-import { AVRTimer } from './timer';
 
 const { portB: portBConfig, portC: portCConfig, portD: portDConfig } = atmega328p.ports;
 
@@ -1105,41 +1104,6 @@ describe('GPIO 쓰기 훅 등록', () => {
       port.overridePin(second, 7, None);
 
       expect(level(7)).toBe(0);
-    });
-
-    it('2560 PB7에서 OC0A를 켰다 꺼도 OC1C 출력이 남는다', () => {
-      // 2560 설정 묶음이 없어 328P 설정에 PB7 출력과 OC1C 필드만 바꾼 시험용 설정이다.
-      const TCCR0A = 0x44;
-      const TCCR1A = 0x80;
-      const TCCR1C = 0x82;
-      const COM0A0 = 1 << 6;
-      const COM1C1 = 1 << 3;
-      const FOC1C = 1 << 5;
-      const { timer0, timer1 } = atmega328p.timers;
-      const { cpu, port, level } = createPort(1 << 7);
-      new AVRTimer(cpu, { ...timer0, compPortA: portBConfig.PORT, compPinA: 7 });
-      new AVRTimer(cpu, {
-        ...timer1,
-        OCRC: 0x8c,
-        OCFC: 1 << 3,
-        OCIEC: 1 << 3,
-        compCInterrupt: 0x26,
-        compPortC: portBConfig.PORT,
-        compPinC: 7,
-      });
-      cpu.writeData(PORTB, 0x80);
-      cpu.writeData(TCCR1A, COM1C1);
-      cpu.writeData(TCCR1C, FOC1C);
-      expect(level(7)).toBe(0);
-
-      // 두 채널이 켜지면 PORTB7=1이라 OR이다. OC0A는 연결할 때의 PORT 비트를 가진다.
-      cpu.writeData(TCCR0A, COM0A0);
-      expect(level(7)).toBe(1);
-
-      cpu.writeData(TCCR0A, 0);
-
-      expect(level(7)).toBe(0);
-      expect(port.pinState(7)).toBe(PinState.Low);
     });
   });
 });

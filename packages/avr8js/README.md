@@ -108,6 +108,7 @@ while (cpu.cycles < 1_600_000) {
 | 워치독           | `AVRWatchdog`        | `watchdog`                        |
 | 리셋 원인        | `AVRResetController` | `cpu.reset`                       |
 
+- `atmega2560`은 같은 필드에 `timers.timer0` ~ `timers.timer5`, `usarts.usart0` ~ `usarts.usart3`, `ports.portA` ~ `ports.portL`(`portI`는 없다)을 둔다.
 - 설정 인자에는 기본값이 없다. `AVRClock`과 `AVREEPROM`도 설정을 넘겨야 한다.
 - 같은 주변장치를 한 `CPU`에 두 번 만들면 쓰기 훅이 겹쳐 예외를 던진다.
 
@@ -144,10 +145,10 @@ console.log(cpu.readData(atmega328p.cpu.reset.MCUSR)); // PORF | EXTRF = 3
 
 퓨즈 비트가 0이면 프로그램된 상태다. 기본값은 모든 바이트가 `0xFF`다. 실제 칩은 CKDIV8을 프로그램한 상태로 출하된다.
 
-| 퓨즈   | `atmega328p`에서 위치 | 프로그램하면                                                       | 필요한 주변장치 |
-| ------ | --------------------- | ------------------------------------------------------------------ | --------------- |
-| CKDIV8 | `low` bit 7           | CLKPR이 생성 직후와 리셋 뒤에 `0x03`(분주 8)이다.                  | `AVRClock`      |
-| WDTON  | `high` bit 4          | 워치독이 System Reset 모드로 계속 동작한다. WDE와 WDIE는 고정이다. | `AVRWatchdog`   |
+| 퓨즈   | 칩 설정 묶음의 위치 | 프로그램하면                                                       | 필요한 주변장치 |
+| ------ | ------------------- | ------------------------------------------------------------------ | --------------- |
+| CKDIV8 | `low` bit 7         | CLKPR이 생성 직후와 리셋 뒤에 `0x03`(분주 8)이다.                  | `AVRClock`      |
+| WDTON  | `high` bit 4        | 워치독이 System Reset 모드로 계속 동작한다. WDE와 WDIE는 고정이다. | `AVRWatchdog`   |
 
 ```js
 import { AVRClock, AVRWatchdog, CPU, atmega328p } from '@cp949/avr8js';
@@ -220,9 +221,61 @@ cpu.addWriteHook(0x3e, 0xff, (value) => {
 
 ## 지원 칩
 
-- 칩 설정 묶음은 ATmega328P용 `atmega328p`를 제공한다. 타입은 `AVRChipConfig`다.
-- ATmega2560 등 다른 AVR 칩은 설정 객체의 주소와 벡터를 바꿔 구성한다. 예: ATmega2560의 USART0은 `{ ...atmega328p.usarts.usart0, rxCompleteInterrupt: 0x32, dataRegisterEmptyInterrupt: 0x34, txCompleteInterrupt: 0x36 }`이다.
-- `progMem`이 128KB보다 크면 22비트 PC로 실행한다. 호출 명령과 인터럽트가 복귀 주소를 3바이트로 저장한다.
+- 칩 설정 묶음은 ATmega328P용 `atmega328p`와 ATmega2560용 `atmega2560`을 제공한다. 타입은 `AVRChipConfig`다.
+- 다른 AVR 칩은 설정 객체의 주소와 벡터를 직접 채워 구성한다.
+- `progMem`이 128KB보다 크면 22비트 PC로 실행한다.
+  - 호출 명령과 인터럽트가 복귀 주소를 3바이트로 저장한다.
+  - RAMPZ(`0x5B`)와 EIND(`0x5C`)는 플래시 주소에 필요한 비트만 저장한다. 256KB는 RAMPZ1:0과 EIND0이다.
+- `progMem`은 칩의 플래시 크기로 만든다. 짧은 배열을 넘기면 PC 폭이 칩과 달라진다. `flashBytes` 옵션이 크기를 검사한다.
+
+### ATmega2560
+
+PB7(Arduino Mega 13번 핀)을 켜고 USART0으로 한 글자를 보낸다.
+
+```js
+import { AVRIOPort, AVRUSART, CPU, PinState, atmega2560, avrInstruction } from '@cp949/avr8js';
+
+const { memory, ports, usarts } = atmega2560;
+const program = new Uint16Array(memory.flashBytes / 2);
+program.set([
+  0x9a27, // sbi 0x04, 7    ; DDRB7 = 1
+  0x9a2f, // sbi 0x05, 7    ; PORTB7 = 1
+  0xe008, // ldi r16, 0x08  ; TXEN0
+  0x9300, // sts UCSR0B, r16 (2워드 명령)
+  0x00c1, // UCSR0B의 주소
+  0xe408, // ldi r16, 0x48  ; 'H'
+  0x9300, // sts UDR0, r16 (2워드 명령)
+  0x00c6, // UDR0의 주소
+  0xcfff, // rjmp .-2
+]);
+
+const cpu = new CPU(program, memory);
+const gpio = Object.fromEntries(
+  Object.entries(ports).map(([name, config]) => [name, new AVRIOPort(cpu, config)]),
+);
+const usart = new AVRUSART(cpu, usarts.usart0, 16e6);
+
+gpio.portB.addListener(() => {
+  console.log('PB7:', gpio.portB.pinState(7) === PinState.High ? 'HIGH' : 'LOW');
+});
+usart.onByteTransmit = (value) => console.log('시리얼:', String.fromCharCode(value));
+
+while (cpu.cycles < 100) {
+  avrInstruction(cpu);
+  cpu.tick();
+}
+```
+
+- 타이머의 출력 비교와 외부 클록은 해당 핀의 포트를 만들어야 동작한다.
+- 아직 에뮬레이션하지 않는 것은 다음과 같다.
+  - ADC 차동 입력. 채널 표에 없어 선택하면 0V를 읽는다.
+  - 타이머 입력 캡처(ICPn), Timer2의 비동기 모드.
+  - 외부 메모리 인터페이스(XMEM). RAMEND(`0x21FF`) 뒤에 쓴 값은 버리고 읽으면 0이다.
+  - JTAG. `ResetCause.JTAG`로 리셋하면 JTRF만 남는다.
+  - 포트에 없는 핀(PG6, PG7)의 비트는 일반 메모리처럼 저장한다.
+
+### ATtiny
+
 - ATtiny 계열은 `ATtinyTimer1`과 `AVRUSI`를 함께 쓴다.
 
 ## avr8js에서 옮겨 오기
@@ -245,7 +298,7 @@ import { CPU, avrInstruction } from '@cp949/avr8js';
 | `timer0Config`, `usart0Config`, `portBConfig`, `adcConfig` 등 개별 설정 | `atmega328p.timers.timer0` 등 칩 설정 묶음의 필드      |
 | `atmega328Channels`                                                     | `atmega328p.adc.muxChannels`                           |
 | `INT0`, `INT1`, `PCINT0` ~ `PCINT2`                                     | `atmega328p.ports`의 `externalInterrupts`, `pinChange` |
-| `portAConfig`, `portEConfig` ~ `portLConfig`                            | 없음. `AVRPortConfig`를 직접 만든다.                   |
+| `portAConfig`, `portEConfig` ~ `portLConfig`                            | `atmega2560.ports.portA`, `portE` ~ `portL`            |
 | `new CPU(progMem, sramBytes)`                                           | `new CPU(progMem, { dataBytes: sramBytes + 0x100 })`   |
 | `new AVRClock(cpu, freqHz)`, `new AVREEPROM(cpu, backend)`              | 설정 인자를 함께 넘긴다.                               |
 | `cpu.writeHooks[addr] = hook`                                           | `cpu.addWriteHook(addr, mask, hook)`                   |

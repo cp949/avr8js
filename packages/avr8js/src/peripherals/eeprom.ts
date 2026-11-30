@@ -40,6 +40,12 @@ export interface AVREEPROMConfig {
   EEARL: u16;
   EEARH: u16;
 
+  /**
+   * EEAR에서 주소로 쓰는 비트. EEPROM 바이트 수 - 1이다. 칩이 구현하지 않는 상위 비트를 버린다.
+   * 없으면 16비트를 모두 쓴다.
+   */
+  addressMask?: u16;
+
   /** The amount of clock cycles erase takes */
   eraseCycles: u32;
   /** The amount of clock cycles a write takes */
@@ -91,7 +97,8 @@ export class AVREEPROM {
     this.cpu.addWriteHook(this.config.EECR, 0xff, (eecr) => {
       const { EEARH, EEARL, EECR, EEDR } = this.config;
 
-      const addr = (this.cpu.data[EEARH] << 8) | this.cpu.data[EEARL];
+      const addr =
+        ((this.cpu.data[EEARH] << 8) | this.cpu.data[EEARL]) & (this.config.addressMask ?? 0xffff);
 
       const writeInProgress = this.cpu.cycles < this.writeCompleteCycles;
       // 쓰기 중에는 EEPM1:0 쓰기를 무시한다.
