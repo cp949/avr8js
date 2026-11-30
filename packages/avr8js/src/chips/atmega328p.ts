@@ -118,12 +118,21 @@ const defaultTimerBits = {
   OCFA: 2,
   OCFB: 4,
   OCFC: 0, // Unused
+  ICF: 0, // Unused
 
   // TIMSK bits
   TOIE: 1,
   OCIEA: 2,
   OCIEB: 4,
   OCIEC: 0, // Unused
+  ICIE: 0, // Unused
+};
+
+/** 입력 캡처가 없는 타이머의 값 */
+const noCapture = {
+  captureInputPort: 0,
+  captureInputPin: 0,
+  analogCaptureSource: false,
 };
 
 const timer0: AVRTimerConfig = {
@@ -152,6 +161,7 @@ const timer0: AVRTimerConfig = {
   compPinC: 0,
   externalClockPort: portD.PORT,
   externalClockPin: 4,
+  ...noCapture,
   ...defaultTimerBits,
 };
 
@@ -181,7 +191,15 @@ const timer1: AVRTimerConfig = {
   compPinC: 0,
   externalClockPort: portD.PORT,
   externalClockPin: 5,
+  // ICP1은 PB0이다(Table 14-3).
+  captureInputPort: portB.PORT,
+  captureInputPin: 0,
+  analogCaptureSource: true,
   ...defaultTimerBits,
+  ICF: 1 << 5,
+  ICIE: 1 << 5,
+  // TIMSK1 bit 7, 6, 4, 3(16.11.8)
+  TIMSKReserved: 0xd8,
 };
 
 const timer2: AVRTimerConfig = {
@@ -219,6 +237,7 @@ const timer2: AVRTimerConfig = {
   compPinC: 0,
   externalClockPort: 0, // Not available
   externalClockPin: 0,
+  ...noCapture,
   ...defaultTimerBits,
 };
 

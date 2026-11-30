@@ -10,3 +10,4 @@
 | [04-pin-input.md](docs/design/04-pin-input.md)                                         | 핀 에지 구독의 호출 계약과 포트 생성 순서                                       |
 | [05-pin-override.md](docs/design/05-pin-override.md)                                   | 핀 출력 덮어쓰기의 소유자, 합성 규칙, PB7 변조기, USI 데이터 출력               |
 | [06-serial-and-external-interrupt.md](docs/design/06-serial-and-external-interrupt.md) | INTn의 에지·low 레벨 요청, USART 송신 버퍼, TWI 상태와 동작 중단, USI 플래그    |
+| [07-input-capture.md](docs/design/07-input-capture.md)                                 | 입력 캡처의 대기열, 지난 사이클의 TCNTn, TOP 도달 ICFn, ICRn 접근               |

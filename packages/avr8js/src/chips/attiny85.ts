@@ -72,10 +72,12 @@ const timer0: AVRTimerConfig = {
   OCFA: 1 << 4,
   OCFB: 1 << 3,
   OCFC: 0,
+  ICF: 0,
   TOIE: 1 << 1,
   OCIEA: 1 << 4,
   OCIEB: 1 << 3,
   OCIEC: 0,
+  ICIE: 0,
   compPortA: portB.PORT,
   compPinA: 0,
   compPortB: portB.PORT,
@@ -84,6 +86,9 @@ const timer0: AVRTimerConfig = {
   compPinC: 0,
   externalClockPort: portB.PORT,
   externalClockPin: 2,
+  captureInputPort: 0,
+  captureInputPin: 0,
+  analogCaptureSource: false,
 };
 
 const attinyTimer1: ATtinyTimer1Config = {

@@ -11,9 +11,10 @@
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
-import { PinOverrideMode } from './gpio';
+import { type AVRIOPort, PinOverrideMode } from './gpio';
 import { clearRegisters } from './reset';
 import { TimerClock } from './timer-clock';
+import { type InputCaptureAnalogSink, InputCaptureUnit } from './timer-input-capture';
 import { registerTimerInterrupts } from './timer-interrupts';
 
 enum ExternalClockMode {
@@ -79,12 +80,20 @@ export interface AVRTimerConfig {
   OCFA: u8;
   OCFB: u8;
   OCFC: u8; // Optional, if compCInterrupt != 0
+  ICF: u8; // 입력 캡처가 없으면 0
 
   // TIMSK bits
   TOIE: u8;
   OCIEA: u8;
   OCIEB: u8;
   OCIEC: u8; // Optional, if compCInterrupt != 0
+  ICIE: u8; // 입력 캡처가 없으면 0
+
+  /**
+   * TIMSK에서 항상 0으로 읽히는 비트. 이 타이머의 인터럽트 활성화 비트와 겹치는 비트는 무시한다.
+   * 타이머가 이 비트의 쓰기 훅을 소유하므로, TIMSK를 다른 타이머와 함께 쓰는 설정에서는 생략한다.
+   */
+  TIMSKReserved?: u8;
 
   // Output compare pins
   compPortA: u16;
@@ -97,6 +106,13 @@ export interface AVRTimerConfig {
   // External clock pin (optional, 0 = unused)
   externalClockPort: u16;
   externalClockPin: u8;
+
+  // 입력 캡처 핀(ICPn)의 PORT 주소와 핀 번호. 핀이 없으면 둘 다 0이다.
+  captureInputPort: u16;
+  captureInputPin: u8;
+
+  /** 아날로그 비교기 출력을 캡처 소스로 고를 수 있는 타이머인지 여부 */
+  analogCaptureSource: boolean;
 }
 
 /* All the following types and constants are related to WGM (Waveform Generation Mode) bits: */
@@ -178,12 +194,19 @@ function compToOverride(comp: CompBitsValue) {
   }
 }
 
+// TCCRnB의 입력 캡처 노이즈 캔슬러·에지 선택 비트(16.11.2)
+const ICNC = 1 << 7;
+const ICES = 1 << 6;
+
+// 16비트 타이머의 TCCRnB bit 5는 읽기 전용이고 0이다.
+const TCCRB16Reserved = 1 << 5;
+
 // Force Output Compare (FOC) bits
 const FOCA = 1 << 7;
 const FOCB = 1 << 6;
 const FOCC = 1 << 5;
 
-export class AVRTimer {
+export class AVRTimer implements InputCaptureAnalogSink {
   private readonly MAX = this.config.bits === 16 ? 0xffff : 0xff;
   private readonly clock: TimerClock<AVRTimer['CS']>;
   private ocrA: u16 = 0;
@@ -248,6 +271,18 @@ export class AVRTimer {
     enableMask: this.config.OCIEC,
   };
 
+  private ICF: AVRInterruptConfig = {
+    address: this.config.captureInterrupt,
+    flagRegister: this.config.TIFR,
+    flagMask: this.config.ICF,
+    enableRegister: this.config.TIMSK,
+    enableMask: this.config.ICIE,
+  };
+  private readonly hasCapture = !!(this.config.captureInterrupt && this.config.ICF);
+  private capture?: InputCaptureUnit;
+  // count()가 매번 보는 값이다. 대기 중인 캡처가 있을 때만 true다.
+  private capturePending = false;
+
   constructor(
     private cpu: CPU,
     private config: AVRTimerConfig,
@@ -260,6 +295,9 @@ export class AVRTimer {
       (selection, divider) => this.updateExternalClock(selection, divider),
     );
     this.updateWGMConfig();
+    if (this.hasCapture) {
+      this.createCaptureUnit();
+    }
     this.cpu.readHooks[config.TCNT] = (addr: u16) => {
       this.count(false);
       if (this.config.bits === 16) {
@@ -275,6 +313,7 @@ export class AVRTimer {
     }
 
     this.cpu.addWriteHook(config.TCNT, 0xff, (value: u8) => {
+      this.drainDueCaptures();
       this.tcntNext = (this.highByteTemp << 8) | value;
       this.countingUp = true;
       this.tcntUpdated = true;
@@ -304,8 +343,18 @@ export class AVRTimer {
       });
     }
     if (this.config.bits === 16) {
+      this.cpu.readHooks[config.ICR] = () => {
+        this.drainDueCaptures();
+        this.highByteTemp = this.icr >> 8;
+        return this.icr & 0xff;
+      };
+      this.cpu.readHooks[config.ICR + 1] = this.readTempRegister;
+      // ICR은 TOP으로 쓰는 모드에서만 쓸 수 있다(16.6).
       this.cpu.addWriteHook(config.ICR, 0xff, (value: u8) => {
-        this.icr = (this.highByteTemp << 8) | value;
+        if (this.topValue === TopICR) {
+          this.storeICR((this.highByteTemp << 8) | value);
+        }
+        return true;
       });
       const updateTempRegister = (value: u8) => {
         this.highByteTemp = value;
@@ -321,17 +370,27 @@ export class AVRTimer {
       if (this.hasOCRC) {
         this.cpu.addWriteHook(config.OCRC + 1, 0xff, updateOCRHighRegister);
       }
-      this.cpu.addWriteHook(config.ICR + 1, 0xff, updateTempRegister);
+      // ICR 상위 바이트 쓰기는 TEMP에만 남는다. data는 ICR 값을 그대로 보인다.
+      this.cpu.addWriteHook(config.ICR + 1, 0xff, (value: u8) => {
+        this.highByteTemp = value;
+        return true;
+      });
     }
     cpu.addWriteHook(config.TCCRA, 0xff, (value) => {
+      this.drainDueCaptures();
       this.cpu.data[config.TCCRA] = value;
       this.updateWGMConfig();
       return true;
     });
     cpu.addWriteHook(config.TCCRB, 0xff, (value) => {
+      // 캡처 이벤트가 밀렸으면 바꾸기 전의 설정으로 먼저 처리한다.
+      this.drainDueCaptures();
       if (!config.TCCRC) {
         this.checkForceCompare(value);
         value &= ~(FOCA | FOCB);
+      }
+      if (config.bits === 16) {
+        value &= ~TCCRB16Reserved;
       }
       this.cpu.data[config.TCCRB] = value;
       this.clock.requestDividerUpdate();
@@ -343,8 +402,30 @@ export class AVRTimer {
         this.checkForceCompare(value);
       });
     }
-    // 채널 C가 없는 타이머는 OCFC 설정이 0이라 등록하지 않는다.
-    registerTimerInterrupts(cpu, this.interrupts);
+    // 채널 C나 캡처가 없는 타이머는 OCFC나 ICF 설정이 0이라 등록하지 않는다.
+    if (this.hasCapture) {
+      // 캡처 처리는 클록 이벤트라 다른 이벤트에 밀려 늦을 수 있다. 펌웨어가 TIFRn을 읽거나 ICFn을
+      // 지우기 전에 이미 일어난 캡처를 반영한다. 그러지 않으면 지운 ICFn이 뒤늦게 다시 선다.
+      const previousRead = cpu.readHooks[config.TIFR];
+      cpu.readHooks[config.TIFR] = (addr) => {
+        this.drainDueCaptures();
+        return previousRead ? previousRead(addr) : cpu.data[addr];
+      };
+      registerTimerInterrupts(cpu, this.interrupts, () => this.drainDueCaptures());
+    } else {
+      registerTimerInterrupts(cpu, this.interrupts);
+    }
+    // 설정을 펼쳐 채널을 더한 경우를 위해, 쓰는 활성화 비트는 예약에서 뺀다.
+    const reserved = this.interrupts.reduce(
+      (mask, { enableMask }) => mask & ~enableMask,
+      config.TIMSKReserved ?? 0,
+    );
+    if (reserved) {
+      cpu.addWriteHook(config.TIMSK, reserved, (value) => {
+        cpu.data[config.TIMSK] = value & ~reserved;
+        return true;
+      });
+    }
     if (config.externalClockPort && !cpu.gpioByPort[config.externalClockPort]) {
       cpu.portAttachedListeners.add((port) => {
         if (port.portConfig.PORT === config.externalClockPort) {
@@ -356,9 +437,18 @@ export class AVRTimer {
   }
 
   private get interrupts(): [AVRInterruptConfig, ...AVRInterruptConfig[]] {
-    return this.config.compCInterrupt
-      ? [this.OVF, this.OCFA, this.OCFB, this.OCFC]
-      : [this.OVF, this.OCFA, this.OCFB];
+    const interrupts: [AVRInterruptConfig, ...AVRInterruptConfig[]] = [
+      this.OVF,
+      this.OCFA,
+      this.OCFB,
+    ];
+    if (this.config.compCInterrupt) {
+      interrupts.push(this.OCFC);
+    }
+    if (this.hasCapture) {
+      interrupts.push(this.ICF);
+    }
+    return interrupts;
   }
 
   /**
@@ -401,6 +491,80 @@ export class AVRTimer {
     this.updateCompA(PinOverrideMode.None);
     this.updateCompB(PinOverrideMode.None);
     this.updateCompC(PinOverrideMode.None);
+    this.capture?.reset(this.readCapturePin());
+  }
+
+  /** `config.analogCaptureSource`가 false인 타이머는 호출을 무시한다. */
+  setAnalogCaptureSource(enabled: boolean, aco: boolean) {
+    if (this.config.analogCaptureSource) {
+      this.capture?.selectAnalogSource(enabled, aco);
+    }
+  }
+
+  /** ACIC가 꺼져 있거나 ACO를 받지 않는 타이머에서는 아무 일도 하지 않는다. */
+  analogComparatorOutputChanged(aco: boolean) {
+    this.capture?.setAnalogLevel(aco);
+  }
+
+  private createCaptureUnit() {
+    const { cpu, config } = this;
+    this.capture = new InputCaptureUnit(cpu, {
+      advanceTo: (cycle) => this.advanceTo(cycle),
+      edgeDetected: (level) => this.captureEdge(level),
+      noiseCancelerEnabled: () => !!(this.TCCRB & ICNC),
+      setCapturePending: (pending) => {
+        this.capturePending = pending;
+      },
+    });
+    if (!config.captureInputPort) {
+      return;
+    }
+    const port = cpu.gpioByPort[config.captureInputPort];
+    if (port) {
+      this.connectCapturePin(port);
+    } else {
+      cpu.portAttachedListeners.add((attached) => {
+        if (attached.portConfig.PORT === config.captureInputPort) {
+          this.connectCapturePin(attached);
+        }
+      });
+    }
+  }
+
+  // 구독은 풀지 않는다. 레벨은 알림 인자 대신 현재 PIN 값을 읽는다. 앞선 리스너가 핀을 다시
+  // 바꾸면 인자가 현재 레벨과 다를 수 있다.
+  private connectCapturePin(port: AVRIOPort) {
+    this.capture!.attachPin(this.readCapturePin());
+    port.addPinEdgeListener(this.config.captureInputPin, () => {
+      this.capture!.setPinLevel(this.readCapturePin());
+    });
+  }
+
+  private readCapturePin() {
+    const { captureInputPort, captureInputPin } = this.config;
+    const port = this.cpu.gpioByPort[captureInputPort];
+    return !!port && !!(this.cpu.data[port.portConfig.PIN] & (1 << captureInputPin));
+  }
+
+  private captureEdge(level: boolean) {
+    // ICRn이 TOP이면 ICPn이 끊긴다(16.11.2). 에지 검출기의 레벨은 유닛이 계속 따라간다.
+    if (this.topValue !== TopICR && level === !!(this.TCCRB & ICES)) {
+      this.storeICR(this.tcnt);
+      this.cpu.setInterruptFlag(this.ICF);
+    }
+  }
+
+  // TOP이 ICRn인 모드에서 카운터가 TOP을 지나면 ICFn이 선다(16.11.9).
+  private setTopCaptureFlag() {
+    if (this.hasCapture) {
+      this.cpu.setInterruptFlag(this.ICF);
+    }
+  }
+
+  private drainDueCaptures() {
+    if (this.capturePending) {
+      this.capture!.drain(this.cpu.cycles);
+    }
   }
 
   get TCCRA() {
@@ -495,9 +659,19 @@ export class AVRTimer {
     }
   }
 
+  private storeICR(value: u16) {
+    this.icr = value;
+    this.cpu.data[this.config.ICR] = value & 0xff;
+    this.cpu.data[this.config.ICR + 1] = value >> 8;
+  }
+
   count = (reschedule = true, external = false) => {
     const { clock, cpu } = this;
     const divider = clock.currentDivider;
+    // 지난 캡처는 카운터가 그 사이클을 넘기 전에 처리한다.
+    if (this.capturePending) {
+      this.capture!.drain(cpu.cycles);
+    }
     const counterDelta = clock.consumeElapsedTicks(external);
     if (counterDelta) {
       const val = this.tcnt;
@@ -538,6 +712,11 @@ export class AVRTimer {
         if (overflow && (this.tovUpdateMode == TOVUpdateMode.Top || TOP === this.MAX)) {
           cpu.setInterruptFlag(this.OVF);
         }
+
+        // TOP에서 감기는 클럭이다(Figure 16-12). TOP보다 큰 값에서 감긴 것은 TOP을 지나지 않았다.
+        if (overflow && this.topValue === TopICR && val <= TOP) {
+          this.setTopCaptureFlag();
+        }
       }
     }
     if (this.tcntUpdated) {
@@ -554,6 +733,18 @@ export class AVRTimer {
     }
     clock.finishCount(reschedule, divider);
   };
+
+  // 카운터를 지난 `cycle`까지만 진행한다. `count()` 본문을 따로 빼면 명령마다 도는 경로가
+  // 느려져(V8 인라인) 클럭에 상한을 걸고 `count()`를 부른다.
+  private advanceTo(cycle: number) {
+    this.clock.limit = cycle;
+    try {
+      this.count(false);
+    } finally {
+      // 호스트 리스너가 예외를 던져도 상한이 남아 타이머가 멈추지 않게 한다.
+      this.clock.limit = -1;
+    }
+  }
 
   private updateExternalClock(selection: number, divider: number) {
     const external =
@@ -595,6 +786,7 @@ export class AVRTimer {
         this.ocrC = this.nextOcrC;
       }
     }
+    const icrTop = this.topValue === TopICR;
     while (delta > 0) {
       if (this.countingUp) {
         value++;
@@ -607,6 +799,10 @@ export class AVRTimer {
           }
         }
       } else {
+        // ICFn은 TOP을 떠나는 클럭에 선다(Figure 16-12).
+        if (icrTop && value === TOP && !tcntUpdated) {
+          this.setTopCaptureFlag();
+        }
         value--;
         if (!value && !tcntUpdated) {
           this.countingUp = true;

@@ -193,6 +193,50 @@ unsubscribe();
 
 호출 순서와 리스너 안에서 핀을 바꾸는 경우의 규칙은 [핀 입력 구독](https://github.com/cp949/avr8js/blob/main/docs/design/04-pin-input.md)에 있다.
 
+## 입력 캡처
+
+16비트 타이머는 ICPn 핀의 에지에서 TCNTn을 ICRn에 복사하고 ICFn을 세운다. 핀은 `atmega328p`의 Timer1이 PB0이고, `atmega2560`의 Timer1·3·4·5가 PD4, PE7, PL0, PL1이다. 핀의 포트를 만들어야 동작한다.
+
+다음 예는 ICP1에 상승 에지를 두 번 주고 간격을 잰다.
+
+```js
+import { AVRIOPort, AVRTimer, CPU, atmega328p } from '@cp949/avr8js';
+
+const { memory, ports, timers } = atmega328p;
+const cpu = new CPU(new Uint16Array(memory.flashBytes / 2), memory);
+const portB = new AVRIOPort(cpu, ports.portB);
+new AVRTimer(cpu, timers.timer1);
+cpu.writeData(0x81, 0x41); // TCCR1B: ICES1(상승 에지), 분주 1
+
+function run(cycles) {
+  for (const end = cpu.cycles + cycles; cpu.cycles < end;) {
+    cpu.cycles++;
+    cpu.tick();
+  }
+}
+// ICR1L을 먼저 읽는다.
+const readICR1 = () => cpu.readData(0x86) | (cpu.readData(0x87) << 8);
+
+run(100);
+portB.setPin(0, true);
+run(10);
+const first = readICR1();
+portB.setPin(0, false);
+run(500);
+portB.setPin(0, true);
+run(10);
+console.log('간격:', readICR1() - first); // 간격: 510
+```
+
+- 노이즈 캔슬러(ICNCn)를 켜면 캡처가 4사이클 늦고, 4사이클보다 빨리 되돌아온 변화는 보이지 않는다.
+- 에지에서 캡처까지의 지연은 3사이클이다. 데이터시트에 정확한 값이 없어 정한 값이다.
+- TOP이 ICRn인 모드(WGM 8, 10, 12, 14)에서는 ICPn이 끊기고, 카운터가 TOP을 지날 때 ICFn이 선다.
+- ICRn은 TOP이 ICRn인 모드에서만 쓸 수 있다. 펌웨어는 WGM을 먼저 쓰고 ICRn을 쓴다.
+- 아날로그 비교기는 없다. 비교기를 직접 모델링하면 `InputCaptureAnalogSink`의 두 메서드를 Timer1에 호출한다.
+- `AVRTimerConfig`를 직접 만들면 `ICF`, `ICIE`, `captureInputPort`, `captureInputPin`, `analogCaptureSource`를 채운다. 캡처가 없으면 숫자는 0, `analogCaptureSource`는 `false`다. `TIMSKReserved`는 선택이다.
+
+내부 상태와 모델의 한계는 [입력 캡처](https://github.com/cp949/avr8js/blob/main/docs/design/07-input-capture.md)에 있다.
+
 ## 핀 출력 덮어쓰기
 
 타이머의 출력 비교와 USI의 데이터 출력은 PORT 레지스터를 바꾸지 않고 핀 출력을 대신한다. 덮어쓰기는 주변장치별로 따로 기록하므로 한 주변장치가 출력을 꺼도 다른 주변장치의 출력은 남는다. 덮어쓰기를 직접 거는 API는 공개하지 않는다.
@@ -271,7 +315,7 @@ while (cpu.cycles < 100) {
 - 타이머의 출력 비교와 외부 클록은 해당 핀의 포트를 만들어야 동작한다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
   - ADC 차동 입력. 채널 표에 없어 선택하면 0V를 읽는다.
-  - 타이머 입력 캡처(ICPn), Timer2의 비동기 모드.
+  - Timer2의 비동기 모드, 아날로그 비교기.
   - 외부 메모리 인터페이스(XMEM). RAMEND(`0x21FF`) 뒤에 쓴 값은 버린다. 프로그램이 LD·LDS로 읽으면 0이다.
   - JTAG. `ResetCause.JTAG`로 리셋하면 JTRF만 남는다.
   - 포트에 없는 핀(PG6, PG7)의 비트는 일반 메모리처럼 저장한다.

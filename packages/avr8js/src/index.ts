@@ -41,6 +41,7 @@ export { AVRSPI } from './peripherals/spi';
 export type { SPIByteTransferCallback, SPIConfig, SPITransferCallback } from './peripherals/spi';
 export { AVRTimer } from './peripherals/timer';
 export type { AVRTimerConfig, TimerDividers } from './peripherals/timer';
+export type { InputCaptureAnalogSink } from './peripherals/timer-input-capture';
 export { ATtinyTimer1 } from './peripherals/timer-attiny';
 export type { ATtinyTimer1Config } from './peripherals/timer-attiny';
 export * from './peripherals/twi';

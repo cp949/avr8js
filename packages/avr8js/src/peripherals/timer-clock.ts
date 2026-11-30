@@ -5,6 +5,11 @@ import type { AVRClockEventCallback, CPU } from '../cpu/cpu';
 
 export class TimerClock<ClockSelect extends number> {
   private lastCycle = 0;
+  /**
+   * 0 이상이면 이 사이클까지만 센다. 지난 시각의 카운터 값이 필요할 때 건다.
+   * 그동안 `finishCount`는 분주 변경과 다음 이벤트 예약을 하지 않는다.
+   */
+  limit = -1;
   private divider = 0;
   private dividerUpdatePending = false;
 
@@ -47,8 +52,8 @@ export class TimerClock<ClockSelect extends number> {
   }
 
   consumeElapsedTicks(external = false) {
-    const { divider, lastCycle } = this;
-    const elapsed = this.cpu.cycles - lastCycle;
+    const { divider, lastCycle, limit } = this;
+    const elapsed = (limit < 0 ? this.cpu.cycles : limit) - lastCycle;
     if (!external && !(divider && elapsed >= divider)) {
       return 0;
     }
@@ -59,6 +64,9 @@ export class TimerClock<ClockSelect extends number> {
   }
 
   finishCount(reschedule: boolean, previousDivider: number) {
+    if (this.limit >= 0) {
+      return;
+    }
     if (this.dividerUpdatePending) {
       const selection = this.readClockSelect();
       const divider = this.readDividers()[selection] ?? 0;

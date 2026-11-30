@@ -1176,12 +1176,14 @@ describe('timer', () => {
 
     it('should reset the timer once it reaches ICR value in mode 12', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
-      new AVRTimer(cpu, timer1Config);
+      const timer = new AVRTimer(cpu, timer1Config);
       cpu.writeData(TCNT1H, 0x50); // TCNT1 <- 0x500f
       cpu.writeData(TCNT1, 0x0f); // ...
+      cpu.writeData(TCCR1B, WGM13 | WGM12 | CS10); // Set prescaler to 1, WGM: CTC
+      // ICR1은 TOP으로 쓰는 모드를 고른 뒤에 써야 반영된다(16.6).
       cpu.writeData(ICR1H, 0x50); // ICR1 <- 0x5010
       cpu.writeData(ICR1, 0x10); // ...
-      cpu.writeData(TCCR1B, WGM13 | WGM12 | CS10); // Set prescaler to 1, WGM: CTC
+      expect(timer.TOP).toEqual(0x5010);
       cpu.cycles = 1;
       cpu.tick();
       cpu.cycles = 3; // 2 cycles should increment timer twice, beyond ICR1
@@ -1451,6 +1453,44 @@ describe('timer', () => {
       cpu.readData(TCNT1); // TEMP = 0x12
       cpu.writeData(OCR1AH, 0x05); // 같은 TEMP를 덮어쓴다.
       expect(cpu.readData(TCNT1H)).toEqual(0x05);
+    });
+
+    it('TOP이 ICR1이 아닌 모드에서는 ICR1 쓰기를 무시한다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const timer = new AVRTimer(cpu, timer1Config);
+      cpu.writeData(ICR1H, 0x12);
+      cpu.writeData(ICR1, 0x34);
+      expect([cpu.data[ICR1], cpu.data[ICR1H]]).toEqual([0, 0]);
+      cpu.writeData(TCCR1B, WGM13 | WGM12); // 모드 12, TOP=ICR1
+      expect(timer.TOP).toEqual(0);
+      cpu.writeData(ICR1H, 0x12);
+      cpu.writeData(ICR1, 0x34);
+      expect(timer.TOP).toEqual(0x1234);
+      expect([cpu.readData(ICR1), cpu.readData(ICR1H)]).toEqual([0x34, 0x12]);
+    });
+
+    it('ICR1L을 읽으면 ICR1 상위 바이트가 TEMP에 들어가 다음 OCR1AL 쓰기의 상위 바이트가 된다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const timer = new AVRTimer(cpu, timer1Config);
+      cpu.writeData(TCCR1B, WGM13 | WGM12);
+      cpu.writeData(ICR1H, 0x12);
+      cpu.writeData(ICR1, 0x34);
+      cpu.writeData(TCCR1B, WGM12); // 모드 4, TOP=OCR1A
+      cpu.writeData(ICR1H, 0x00); // TEMP를 다른 값으로 바꾼다.
+      expect(cpu.readData(ICR1)).toEqual(0x34);
+      cpu.writeData(OCR1A, 0x01);
+      expect(timer.TOP).toEqual(0x1201);
+    });
+
+    it('ICR1H 읽기는 TEMP 값을 돌려준다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      new AVRTimer(cpu, timer1Config);
+      cpu.writeData(TCCR1B, WGM13 | WGM12);
+      cpu.writeData(ICR1H, 0x12);
+      cpu.writeData(ICR1, 0x34);
+      cpu.readData(ICR1); // TEMP = 0x12
+      cpu.writeData(OCR1AH, 0x05);
+      expect(cpu.readData(ICR1H)).toEqual(0x05);
     });
 
     it('should mask the unused bits of OCR1A when using fixed top values', () => {

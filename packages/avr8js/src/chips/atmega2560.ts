@@ -102,7 +102,7 @@ const timer2Dividers: TimerDividers = {
   7: 1024,
 };
 
-// 채널 C가 없는 8비트 타이머의 TIFRn·TIMSKn 비트와 없는 레지스터
+// 채널 C와 입력 캡처가 없는 8비트 타이머의 TIFRn·TIMSKn 비트와 없는 레지스터
 const timer8Common = {
   bits: 8,
   captureInterrupt: 0,
@@ -114,12 +114,17 @@ const timer8Common = {
   OCFA: 2,
   OCFB: 4,
   OCFC: 0,
+  ICF: 0,
   TOIE: 1,
   OCIEA: 2,
   OCIEB: 4,
   OCIEC: 0,
+  ICIE: 0,
   compPortC: 0,
   compPinC: 0,
+  captureInputPort: 0,
+  captureInputPin: 0,
+  analogCaptureSource: false,
 } as const;
 
 const timer0: AVRTimerConfig = {
@@ -176,6 +181,11 @@ interface Timer16Layout {
   compPinA: u8;
   externalClockPort: u16;
   externalClockPin: u8;
+  /** ICPn 핀(Table 13-12, 13-15, 13-33) */
+  captureInputPort: u16;
+  captureInputPin: u8;
+  /** ACO를 캡처 소스로 고를 수 있는지 여부. Timer1만 가능하다(17.6 Figure 17-3 Note). */
+  analogCaptureSource?: boolean;
 }
 
 function timer16(layout: Timer16Layout): AVRTimerConfig {
@@ -202,10 +212,14 @@ function timer16(layout: Timer16Layout): AVRTimerConfig {
     OCFA: 2,
     OCFB: 4,
     OCFC: 8,
+    ICF: 1 << 5,
     TOIE: 1,
     OCIEA: 2,
     OCIEB: 4,
     OCIEC: 8,
+    ICIE: 1 << 5,
+    // TIMSKn bit 7, 6, 4(17.11)
+    TIMSKReserved: 0xd0,
     compPortA: compPort,
     compPinA,
     compPortB: compPort,
@@ -214,6 +228,9 @@ function timer16(layout: Timer16Layout): AVRTimerConfig {
     compPinC: compPinA + 2,
     externalClockPort: layout.externalClockPort,
     externalClockPin: layout.externalClockPin,
+    captureInputPort: layout.captureInputPort,
+    captureInputPin: layout.captureInputPin,
+    analogCaptureSource: layout.analogCaptureSource ?? false,
   };
 }
 
@@ -226,6 +243,9 @@ const timer1 = timer16({
   compPinA: 5,
   externalClockPort: portD.PORT,
   externalClockPin: 6,
+  captureInputPort: portD.PORT,
+  captureInputPin: 4,
+  analogCaptureSource: true,
 });
 
 const timer3 = timer16({
@@ -237,6 +257,8 @@ const timer3 = timer16({
   compPinA: 3,
   externalClockPort: portE.PORT,
   externalClockPin: 6,
+  captureInputPort: portE.PORT,
+  captureInputPin: 7,
 });
 
 const timer4 = timer16({
@@ -248,6 +270,8 @@ const timer4 = timer16({
   compPinA: 3,
   externalClockPort: portH.PORT,
   externalClockPin: 7,
+  captureInputPort: portL.PORT,
+  captureInputPin: 0,
 });
 
 const timer5 = timer16({
@@ -259,6 +283,8 @@ const timer5 = timer16({
   compPinA: 3,
   externalClockPort: portL.PORT,
   externalClockPin: 2,
+  captureInputPort: portL.PORT,
+  captureInputPin: 1,
 });
 
 /** 네 USART는 UCSRnA부터 UDRn까지의 배치와 RX, UDRE, TX 벡터 순서가 같다. */

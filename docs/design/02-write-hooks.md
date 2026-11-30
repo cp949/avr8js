@@ -43,14 +43,15 @@ cpu.addWriteHook(addr, mask, hook);
 
 ## 라이브러리가 나눠 쓰는 레지스터
 
-| 레지스터                  | 소유 범위                                                                                      |
-| ------------------------- | ---------------------------------------------------------------------------------------------- |
-| TIFRn, TIMSKn             | 타이머마다 자기 인터럽트의 플래그·활성화 비트. ATtiny85는 Timer0과 Timer1이 같은 주소를 쓴다.  |
-| GTCCR(ATtiny85)           | `ATtinyTimer1`이 PWM1B, COM1B1:0, FOC1B, FOC1A, PSR1을 가진다.                                 |
-| EICRx(ATtiny85는 MCUCR)   | `AVRIOPort`가 설정에 있는 외부 인터럽트의 ISC 비트를 가진다. 훅은 `true`를 돌려주지 않는다.    |
-| PCICR, PCIFR, EIMSK, EIFR | `AVRIOPort`의 훅 하나가 레지스터 전체를 가지고 모든 포트를 처리한다. CPU마다 한 번만 등록한다. |
+| 레지스터                  | 소유 범위                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| TIFRn, TIMSKn             | 타이머마다 자기 인터럽트의 플래그·활성화 비트. ATtiny85는 Timer0과 Timer1이 같은 주소를 쓴다.                                   |
+| TIMSKn 예약 비트          | 설정의 `TIMSKReserved`가 있으면 타이머가 그 비트를 소유하고 0으로 저장한다. ATmega328P와 ATmega2560의 16비트 타이머가 지정한다. |
+| GTCCR(ATtiny85)           | `ATtinyTimer1`이 PWM1B, COM1B1:0, FOC1B, FOC1A, PSR1을 가진다.                                                                  |
+| EICRx(ATtiny85는 MCUCR)   | `AVRIOPort`가 설정에 있는 외부 인터럽트의 ISC 비트를 가진다. 훅은 `true`를 돌려주지 않는다.                                     |
+| PCICR, PCIFR, EIMSK, EIFR | `AVRIOPort`의 훅 하나가 레지스터 전체를 가지고 모든 포트를 처리한다. CPU마다 한 번만 등록한다.                                  |
 
-그 밖의 레지스터는 한 모듈이 0xFF로 등록한다.
+그 밖의 레지스터는 한 모듈이 0xFF로 등록한다. 16비트 타이머의 TCCRnB 훅은 bit 5를 0으로 저장한다.
 
 ## CPU가 소유하는 비트
 

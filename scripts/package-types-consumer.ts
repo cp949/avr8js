@@ -9,6 +9,7 @@ import {
   AVRIOPort,
   AVRResetController,
   AVRSPI,
+  AVRTimer,
   AVRUSART,
   CPU,
   ResetCause,
@@ -30,9 +31,11 @@ import type {
   CPUMemoryReadHooks,
   CPUOptions,
   CPUResetListener,
+  InputCaptureAnalogSink,
   PinEdgeListener,
   ResetConfig,
   SPIByteTransferCallback,
+  AVRTimerConfig,
   TimerDividers,
   USARTConfig,
   USARTConfigurationChangeCallback,
@@ -131,6 +134,24 @@ export function connectMega(cpu: CPU) {
   new AVRIOPort(cpu, portL);
   new AVRUSART(cpu, usart3, 16e6);
   return { chip, timer5 };
+}
+
+export function connectComparator(timer: AVRTimer) {
+  // 아날로그 비교기를 직접 모델링하는 사용자가 타이머를 캡처 싱크로 받는다.
+  const sink: InputCaptureAnalogSink = timer;
+  sink.setAnalogCaptureSource(true, false);
+  sink.analogComparatorOutputChanged(true);
+
+  const config: AVRTimerConfig = {
+    ...atmega328p.timers.timer1,
+    captureInputPort: 0,
+    captureInputPin: 0,
+    ICF: 0,
+    ICIE: 0,
+    analogCaptureSource: false,
+    TIMSKReserved: undefined,
+  };
+  return config;
 }
 
 export function connectTiny(cpu: CPU) {
