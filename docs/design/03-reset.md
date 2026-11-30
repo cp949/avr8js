@@ -70,7 +70,7 @@
 | `AVREEPROM`                | 쓰기 중이면 쓰기를 계속하고 EEPE와 EEPM1:0을 완료까지 유지한다. 아니면 EECR을 0으로 둔다. EEDR, EEAR은 0이다.                                                               |
 | `AVRUSART`                 | UCSRnA `0x20`, UCSRnB 0, UCSRnC `0x06`, UBRRn 0이다. 송신 버퍼, 시프트 레지스터, 프레임 끝 이벤트를 버린다. 진행 중 수신, 수신 FIFO, 대기 칸, DOR 대기, 라인 버퍼도 버린다. |
 | `AVRSPI`                   | SPCR, SPSR, SPDR은 0이다. 전송 중 상태를 푼다.                                                                                                                              |
-| `AVRTWI`                   | TWSR `0xF8`, TWDR `0xFF`, TWAR `0xFE`, 나머지는 0이다. 동작 중이었으면 그 동작의 늦은 `complete*`를 무시한다.                                                               |
+| `AVRTWI`                   | TWSR `0xF8`, TWDR `0xFF`, TWAR `0xFE`, 나머지는 0이다. 동작 중이었으면 그 동작의 늦은 `complete*`를 무시한다. 슬레이브 세션과 진행 중 마스터 동작 종류를 비운다.            |
 | `AVRUSI`                   | 레지스터를 0으로 두고 데이터 핀의 덮어쓰기, open-collector, 풀업 끄기를 푼다.                                                                                               |
 | `AVRWatchdog`              | "워치독과 WDRF" 절을 따른다.                                                                                                                                                |
 

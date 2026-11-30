@@ -86,17 +86,20 @@ SLEEP 명령의 해석, 잠든 CPU의 실행 루프 표현, 모드별 클록 정
 
 `wakeUpVectors`에 있는 벡터의 대기 인터럽트만 깨운다. 칩 설정의 값은 아래 표다.
 
-| 모드                         | 깨우는 원인                                         |
-| ---------------------------- | --------------------------------------------------- |
-| Idle                         | 모든 인터럽트                                       |
-| ADC Noise Reduction          | INTn, 핀 변화, 워치독, ADC, EEPROM Ready, SPM Ready |
-| Power-down, Standby          | INTn, 핀 변화, 워치독                               |
-| Power-save, Extended Standby | Power-down의 원인과 Timer2                          |
+| 모드                         | 깨우는 원인                                              |
+| ---------------------------- | -------------------------------------------------------- |
+| Idle                         | 모든 인터럽트                                            |
+| ADC Noise Reduction          | INTn, 핀 변화, 워치독, TWI, ADC, EEPROM Ready, SPM Ready |
+| Power-down, Standby          | INTn, 핀 변화, 워치독, TWI                               |
+| Power-save, Extended Standby | Power-down의 원인과 Timer2                               |
 
 - INTn은 low 레벨 요청과, 에지를 검출할 수 있는 경우의 에지 요청이 깨운다.
-- ATtiny85에는 SPM Ready 인터럽트와 Power-save, Standby 모드가 없다.
+- ATtiny85에는 TWI와 SPM Ready 인터럽트, Power-save와 Standby 모드가 없다.
 - 깨우지 못하는 인터럽트는 대기한 채 남는다. 다른 원인으로 깨면 대기 인터럽트를 우선순위 순서로 처리한다. 깨우지 못하는 인터럽트가 대기해도 잠든 CPU의 시간은 흐른다.
-- TWI 슬레이브 주소 일치와 USI 시작 조건의 깨움은 모델에 없다. TWI 벡터는 Idle에서만 깨운다.
+- TWI는 TWEA=1이면 잠든 동안에도 자기 주소와 일반 호출에 ACK하고 TWINT를 세운다(22.7.3). 기동 중에도 TWINT=1이라 SCL을 잡는다.
+- 에뮬레이터 정책: Idle 밖 슬립의 주소 일치는 TWDR을 바꾸지 않는다. 깨움 표는 TWINT가 선 원인을 구분하지 않는다.
+- 에뮬레이터 정책: 지정된 뒤 잠들면 데이터 바이트, STOP, 버스 오류도 TWINT를 세워 깨운다. 규칙은 [TWI](06-serial-and-external-interrupt.md#twi)에 있다.
+- USI 시작 조건의 깨움은 모델에 없다.
 
 ## 상태 전이
 
@@ -234,7 +237,7 @@ Idle과 ADC Noise Reduction 밖의 모드에서 비교기는 자동으로 꺼진
 - Timer2의 비동기 모드(ASSR, TOSC).
 - BOD의 전압 감시와 BOD를 끈 뒤의 깨움 시간.
 - CKSEL과 SUT 퓨즈에 따른 기동 시간.
-- TWI 슬레이브 주소 일치와 USI 시작 조건의 깨움.
+- USI 시작 조건의 깨움.
 - 슬립 중 입력 버퍼의 클램프와, 클램프가 풀리며 서는 INTFn(14.2.5).
 
 ## 확인하지 않은 동작

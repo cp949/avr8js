@@ -109,7 +109,7 @@ UCSRnC의 UMSEL이 모드를 정한다(Table 20-8). `bit`는 한 비트의 CPU �
 
 ## TWI
 
-`AVRTWI`는 마지막 상태 코드를 TWSR과 따로 보관한다. 다음 버스 동작은 보관한 값으로 정한다.
+`AVRTWI`는 마스터와 슬레이브 모두 마지막 상태 코드를 TWSR과 따로 보관한다. 다음 버스 동작은 보관한 값으로 정한다.
 
 - TWSR은 TWINT가 서 있는 동안 상태 코드를 보인다. 1을 써 TWINT를 지우면 `0xF8`이다(22.7.5).
 - TWDR은 TWINT가 1일 때만 써진다. 그 밖의 쓰기는 버리고 TWWC를 세운다(22.7.1). TWINT가 1일 때의 쓰기가 TWWC를 지운다.
@@ -122,6 +122,91 @@ UCSRnC의 UMSEL이 모드를 정한다(Table 20-8). `bit`는 한 비트의 CPU �
 - 동작 중에 `cpu.reset()`을 부르면 TWEN을 끈 것처럼 늦은 `complete*`를 무시한다.
 - 한 번도 TWEN을 끄지 않았고 동작 중에 리셋하지 않았으면 `complete*`는 항상 적용된다.
 
+### 내부 상태
+
+| 이름             | 뜻                                                                                 |
+| ---------------- | ---------------------------------------------------------------------------------- |
+| 마지막 상태      | TWSR은 TWINT=1일 때만 이 값을 보인다                                               |
+| 슬레이브 세션    | 없음(미지정 슬레이브), SR, SR 일반 호출, ST 중 하나다                              |
+| 마스터 동작 종류 | 예약한 TWCR 쓰기부터 `complete*`까지 START, STOP, SLA, 데이터 쓰기, 읽기 중 하나다 |
+
+- 마스터 상태는 0x08~0x30과 0x40~0x58이다. 이 상태인 동안만 이 AVR이 버스를 쥔다.
+- 0x00, 0x38, 0x60~0xC8은 슬레이브 쪽 상태다. 0xF8은 대기다.
+
+### 슬레이브
+
+호스트는 `bus*` 메서드로 외부 마스터를 흉내 낸다. 각 호출은 바이트 하나를 그 자리에서 끝낸다. SCL 주파수와 9클록 지연은 없다.
+
+`bus*`는 다음 순서로 판정한다.
+
+1. TWEN=0이면 응답하지 않는다.
+2. TWINT=1이거나 마스터 동작이 남았으면 SCL을 잡는다. 아무것도 바꾸지 않는다(22.9.2 Bit 7).
+3. PRTWI=1이면 응답하지 않는다.
+4. 아래 표를 따른다.
+
+"응답 없음"은 `'nack'`, 0xFF, `true`다. "SCL 잡힘"은 `'busy'`, `null`, `false`다.
+
+| 호출                      | 조건                           | 결과                                                     |
+| ------------------------- | ------------------------------ | -------------------------------------------------------- |
+| `busAddress(a, read)`     | TWEA=1이고 자기 주소           | SR 0x60 또는 ST 0xA8. TWDR은 주소 바이트다               |
+|                           | TWEA=1, TWGCE=1, 주소 0, Write | SR 일반 호출 0x70. TWDR은 0이다                          |
+| `busWrite(v)`             | SR, SR 일반 호출               | TWDR=v. TWEA=1이면 0x80·0x90, 0이면 0x88·0x98과 미지정   |
+| `busRead(ack)`            | ST                             | TWDR을 돌려준다. TWEA=1·ACK면 0xB8, NACK면 0xC0과 미지정 |
+|                           | ST, TWEA=0, ACK                | 0xC8과 미지정. 이후 마스터는 0xFF를 읽는다               |
+| `busStart()`, `busStop()` | SR, SR 일반 호출               | 0xA0과 미지정                                            |
+| `busError()`              | 모두                           | 0x00과 미지정                                            |
+
+- 자기 주소는 TWAMR이 1인 비트를 비교하지 않는다(22.9.6).
+- TWEA는 호출할 때의 값을 쓴다(22.7.3, 22.7.4).
+- 미지정으로 돌아간 뒤의 주소 인식은 그때의 TWEA와 TWGCE가 정한다(Table 22-4).
+
+펌웨어가 TWINT에 1을 써서 지우면 마지막 상태에 따라 처리한다.
+
+| 마지막 상태                        | TWCR 쓰기 안에서                      | 0사이클 클록 이벤트에서                         |
+| ---------------------------------- | ------------------------------------- | ----------------------------------------------- |
+| 마스터 상태, 또는 0xF8이고 TWSTO=0 | 마스터 동작을 정한다                  | `eventHandler`를 부른다                         |
+| 0xF8이고 TWSTO=1                   | TWSTO만 지운다. STOP을 보내지 않는다  | TWSTA=1이면 START를 요청한다                    |
+| 슬레이브 쪽 상태, 이전 TWINT=1     | TWSTO=1이면 TWSTO만 지우고 미지정이다 | `onSclReleased`를 부르고 START 조건을 다시 본다 |
+| 슬레이브 쪽 상태, 이전 TWINT=0     | TWSTO=1이면 TWSTO만 지우고 미지정이다 | 미지정이고 TWSTA=1이면 START를 요청한다         |
+
+- TWSTO 복구는 STOP을 보내지 않고 `eventHandler.stop()`을 부르지 않는다(22.9.2 Bit 4, 22.7.5).
+- 미지정으로 돌아가는 해제에서 TWSTA=1이면 `eventHandler.start(false)`를 부른다. "버스가 빌 때"는 호스트가 `completeStart`를 늦춰 표현한다.
+- 상태 전이는 TWCR 쓰기 안에서 한다. 그래서 `tick()` 전에 온 `bus*` 호출도 새 상태를 본다.
+- `onSclReleased`와 START 요청은 IO와 PRTWI 클록 영역의 이벤트다. Idle 밖 슬립과 PRTWI=1 동안 미뤄진다.
+- 이전 TWINT=0인 쓰기는 SCL을 놓지 않는다. `onSclReleased`를 부르지 않는다.
+
+`onSclReleased` 안에서 호스트는 `bus*`, TWCR 쓰기, `cpu.reset()`을 부를 수 있다. 콜백 뒤 START는 다음을 모두 만족할 때만 보낸다.
+
+- TWEN을 끄거나 리셋하지 않았다.
+- TWINT=0이고 미지정이다.
+- 마스터 동작이 없다.
+
+### 중재 상실
+
+`completeArbitrationLost(address?, read)`는 진행 중인 마스터 동작이 중재를 잃었다고 알린다.
+
+- SLA, 데이터 쓰기, NACK을 보내는 읽기에서만 적용한다. START, STOP, ACK을 보내는 읽기, 동작이 없을 때는 무시한다(22.4).
+- SLA 중 `address`가 자기 주소 Write면 0x68, 일반 호출이면 0x78, 자기 주소 Read면 0xB0이다(Figure 22-21). 주소가 맞지 않거나 TWEA=0이면 0x38이다.
+- 데이터 중이거나 `address`가 없으면 0x38이다.
+- `address`를 넘긴 SLA 중 손실은 TWDR에 그 주소 바이트를 둔다(22.9.4).
+- START의 repeated 여부는 마지막 상태가 마스터 상태인지로 정한다. 0x38, 슬레이브 상태, 0x00 뒤의 START는 0x08이다.
+
+### 에뮬레이터 정책
+
+- 일반 호출 주소에 Read 비트가 붙으면 응답하지 않는다.
+- 주소 0은 TWAMR과 상관없이 자기 주소로 일치하지 않는다.
+- ST에서 보낼 바이트가 있을 때의 `busStart`·`busStop`은 데이터 바이트 도중이라 버스 오류 0x00이다.
+- 방향이 맞지 않는 호출은 응답하지 않고 상태를 바꾸지 않는다. SR 중의 `busRead`, ST 중의 `busWrite`, 지정 중의 `busAddress`가 대상이다.
+- 주소 지정 중의 TWSTA는 START를 요청하지 않는다. 세션이 끝나는 해제 때의 TWSTA가 정한다.
+- 데이터 중 중재를 잃으면 TWDR은 그대로다. 데이터시트 22.9.4는 버스의 마지막 바이트를 둔다. `completeArbitrationLost`는 그 바이트를 받지 않는다.
+- 칩 묶음의 깨움 표는 TWINT가 선 원인을 구분하지 않는다. Idle 밖 슬립에서 호스트가 부른 `complete*`도 깨운다.
+- Idle 밖 슬립에서 주소 일치로 TWINT를 세우면 TWDR은 그대로다(22.7.3, 22.9.4).
+- Idle 밖 슬립에서도 데이터 바이트, STOP, 버스 오류를 깨어 있을 때처럼 처리하고 CPU를 깨운다.
+- 펌웨어가 예약한 마스터 동작이 끝날 때까지 `bus*`는 SCL 잡힘이다. START를 기다리는 동안 지정되는 경우는 SLA 중 중재 상실로 표현한다. 호스트는 `completeStart`로 START를 끝낸다. 펌웨어가 SLA를 보내면 `connectToSlave` 안이나 뒤에서 `completeArbitrationLost(주소, read)`를 부른다. `completeStart` 바로 뒤의 호출은 진행 중인 SLA가 없어 무시된다.
+- PRTWI=1이면 `bus*`에 응답하지 않는다. TWINT=1이면 SCL 잡힘이 먼저다.
+- TWEN 끄기와 `cpu.reset()`은 슬레이브 세션을 끝내지만 `onSclReleased`로 알리지 않는다.
+- `busError`는 TWI가 전송에 참여 중인지와 상관없이 0x00을 세운다.
+
 ## USI 플래그
 
 USISIF와 USIOIF는 벡터를 실행해도 남는다. 소프트웨어가 USISR의 그 비트에 1을 써야 지워진다(ATtiny85 데이터시트 15.5.3). 지우지 않는 ISR은 반복해서 실행된다.
@@ -131,6 +216,8 @@ USISIF와 USIOIF는 벡터를 실행해도 남는다. 소프트웨어가 USISR�
 ## 한계
 
 - USART: 동기 슬레이브의 외부 XCK 클록, XCK·TxD·RxD 핀 파형, UCPOL의 효과, 비동기 수신의 클록 복구와 노이즈 필터가 없다.
-- TWI: 슬레이브 모드와 중재 상실이 없다.
+- TWI: 비트 타이밍, SCL 주파수, 클록 스트레칭 시간, SDA·SCL 핀 파형이 없다.
+- TWI: 두 AVR을 잇는 버스 객체가 없다. 호스트가 `eventHandler`와 `bus*`를 잇는다.
+- TWI: ATmega2560에서 Power-down 주소 일치 도중 다른 인터럽트가 깨우면 TWI가 동작을 버리는 동작(24.5.4)이 없다.
 - USI: SCL의 open-collector와 클록 홀드가 없다.
 - USI: START는 포트 출력이 바뀔 때 SCL이 1이고 SDA가 0이면 선다. SDA의 하강 에지를 보지 않고 `setPin`의 외부 입력으로는 서지 않는다.

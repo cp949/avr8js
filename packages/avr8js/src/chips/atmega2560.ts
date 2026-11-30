@@ -441,7 +441,8 @@ const twi: TWIConfig = {
   powerReduction: { register: PRR0, mask: 0x80 }, // PRTWI
 };
 
-// Table 11-1의 깨움 원인. TWI 주소 일치는 TWI 슬레이브가 없어 넣지 않는다.
+// Table 11-1의 깨움 원인. TWI 주소 일치는 TWI 벡터로 표현한다.
+// 에뮬레이터 정책: TWINT가 선 원인을 구분하지 않아 호스트의 complete* 호출도 깨운다.
 // 비동기 Timer2가 없어 ADC Noise Reduction에는 Timer2 벡터가 없다.
 const powerDownWakeUp = [
   0x02,
@@ -456,6 +457,7 @@ const powerDownWakeUp = [
   0x14,
   0x16, // PCINT0~2
   0x18, // WDT
+  0x4e, // TWI
 ];
 const powerSaveWakeUp = [...powerDownWakeUp, 0x1a, 0x1c, 0x1e]; // Timer2
 const noiseReductionWakeUp = [...powerDownWakeUp, 0x3a, 0x3c, 0x50]; // ADC, EEPROM, SPM

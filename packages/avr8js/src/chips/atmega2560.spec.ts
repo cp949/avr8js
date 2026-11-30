@@ -81,8 +81,8 @@ describe('ATmega2560 설정 묶음', () => {
 
   // 11.10.1의 SMCR(0x53)과 Table 11-2, 13.4.1의 MCUCR(0x55) bit 4 PUD
   it('슬립 설정은 SMCR이고 모든 포트의 PUD는 MCUCR bit 4다', () => {
-    // INT7:0, PCINT0~2, WDT
-    const asynchronous = [2, 4, 6, 8, 10, 12, 14, 16, 0x12, 0x14, 0x16, 0x18];
+    // INT7:0, PCINT0~2, WDT, TWI
+    const asynchronous = [2, 4, 6, 8, 10, 12, 14, 16, 0x12, 0x14, 0x16, 0x18, 0x4e];
     expect(atmega2560.sleep).toEqual({
       controlRegister: 0x53,
       seMask: 0x01,

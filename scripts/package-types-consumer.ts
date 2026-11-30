@@ -16,6 +16,7 @@ import {
   AVRSleepController,
   AVRSPI,
   AVRTimer,
+  AVRTWI,
   AVRUSART,
   CPU,
   ResetCause,
@@ -60,6 +61,7 @@ import type {
   SPIByteTransferCallback,
   AVRTimerConfig,
   TimerDividers,
+  TWISlaveResponse,
   USARTConfig,
   USARTConfigurationChangeCallback,
   USARTLineTransmitCallback,
@@ -360,6 +362,23 @@ export function connectSelfProgramming() {
   // @ts-expect-error 칩별 설정은 묶음으로만 공개한다.
   void avr8js.atmega328pSelfProgrammingConfig;
   return { start, vector, mega, tiny, boot };
+}
+
+// 호스트가 외부 마스터를 흉내 내고, eventHandler가 중재 상실을 알린다.
+export function connectTWISlave(cpu: CPU) {
+  const twi = new AVRTWI(cpu, atmega328p.twi, 16e6);
+  twi.onSclReleased = () => {
+    const response: TWISlaveResponse = twi.busWrite(0x12);
+    void response;
+  };
+  twi.onSclReleased = null;
+  const started: boolean = twi.busStart();
+  const addressed: TWISlaveResponse = twi.busAddress(0x50, true);
+  const read: number | null = twi.busRead(false);
+  const stopped: boolean = twi.busStop() && twi.busError();
+  void [started, addressed, read, stopped];
+  twi.completeArbitrationLost();
+  twi.completeArbitrationLost(0x50, false);
 }
 
 export function connectTiny(cpu: CPU) {

@@ -207,6 +207,29 @@ usart.onMspimTransfer = (mosi) => flash.transfer(mosi); // 돌려준 값이 MISO
 ```
 
 - `AVRTWI`는 펌웨어가 TWEN을 끄면 진행 중인 동작을 끊는다. 늦게 호출한 `complete*`는 무시한다.
+- `AVRTWI`의 슬레이브는 `bus*` 메서드로 외부 마스터를 흉내 내 구동한다. 각 호출은 바이트 하나를 그 자리에서 끝낸다.
+  - `busAddress`와 `busWrite`는 `'ack'`, `'nack'`, `'busy'`를 돌려준다. `'busy'`는 TWINT=1이라 SCL이 잡혀 있다는 뜻이다.
+  - `busRead(ack)`는 이 AVR이 보낸 바이트를 돌려준다. SCL이 잡혀 있으면 `null`, 지정되지 않았으면 0xFF다.
+  - `busStart`, `busStop`, `busError`는 SCL이 잡혀 있으면 `false`다.
+  - `onSclReleased`는 펌웨어가 슬레이브 상태의 TWINT를 지운 뒤의 `cpu.tick()`에서 불린다.
+- 다른 마스터에 중재를 잃었으면 `completeArbitrationLost(address, read)`를 부른다. SLA 중 이 AVR의 주소를 넘기면 0x68·0x78·0xB0, 아니면 0x38이다.
+- 마스터 상태가 아닐 때 TWSTO로 TWINT를 지우면 STOP을 보내지 않고 `eventHandler.stop()`을 부르지 않는다. 미지정 슬레이브로 돌아가고 TWSTO만 지워진다.
+
+```js
+// 외부 마스터가 주소 0x50에 두 바이트를 쓴다. 펌웨어가 TWINT를 지울 때마다 다음 바이트를 보낸다.
+const bytes = [0x12, 0x34];
+twi.onSclReleased = () => {
+  if (bytes.length) {
+    twi.busWrite(bytes.shift()); // TWSR 0x80
+  } else {
+    twi.onSclReleased = null;
+    twi.busStop(); // TWSR 0xA0
+  }
+};
+twi.busStart();
+twi.busAddress(0x50, false); // 'ack'이면 TWSR 0x60
+```
+
 - `AVRUSI`의 USISIF와 USIOIF는 펌웨어가 1을 써야 지워진다.
 
 상태 전이는 [외부 인터럽트와 직렬 통신의 내부 상태](https://github.com/cp949/avr8js/blob/main/docs/design/06-serial-and-external-interrupt.md)에 있다.
@@ -427,19 +450,19 @@ console.log('반복 10000번 미만:', steps < 10000);
 
 Idle 밖의 모드는 주변장치의 클록을 멈춘다. 깨면 멈춘 곳에서 이어 간다.
 
-| 모드                         | 멈추는 주변장치                                  | 깨우는 원인                            |
-| ---------------------------- | ------------------------------------------------ | -------------------------------------- |
-| Idle                         | 없음                                             | 모든 인터럽트                          |
-| ADC Noise Reduction          | 타이머, 입력 캡처, USART, SPI, TWI, 비교기의 ACO | INTn, 핀 변화, 워치독, ADC, EEPROM·SPM |
-| Power-down, Standby          | 위의 것과 ADC                                    | INTn, 핀 변화, 워치독                  |
-| Power-save, Extended Standby | Power-down과 같고 Timer2는 센다.                 | 위의 것과 Timer2                       |
+| 모드                         | 멈추는 주변장치                                  | 깨우는 원인                                           |
+| ---------------------------- | ------------------------------------------------ | ----------------------------------------------------- |
+| Idle                         | 없음                                             | 모든 인터럽트                                         |
+| ADC Noise Reduction          | 타이머, 입력 캡처, USART, SPI, TWI, 비교기의 ACO | INTn, 핀 변화, 워치독, TWI 주소 일치, ADC, EEPROM·SPM |
+| Power-down, Standby          | 위의 것과 ADC                                    | INTn, 핀 변화, 워치독, TWI 주소 일치                  |
+| Power-save, Extended Standby | Power-down과 같고 Timer2는 센다.                 | 위의 것과 Timer2                                      |
 
 - Idle 밖에서는 INTn의 에지가 INTFn을 세우지 않는다. low 레벨 요청과 핀 변화 인터럽트는 동작한다. ATmega2560 INT3:0은 에지도 동작한다.
 - 워치독, EEPROM 쓰기, SPM, `cpu.addClockEvent`로 예약한 이벤트는 모든 모드에서 진행한다. 직접 만든 주변장치는 멈추지 않는다. `AVRSPI.onByte`를 바꿔 `addClockEvent`로 완료를 예약한 경우도 같다.
 - 칩 설정의 `sleep.startUpCycles`만큼 지난 뒤에 클록이 다시 돈다. Power-down과 Power-save는 16384, Standby와 Extended Standby는 6이고 CLKPR 분주비로 나눈다. 16384는 퓨즈 low 바이트 0xFF(크리스털)의 값이다. CKSEL·SUT 퓨즈는 읽지 않으므로 다른 클록은 `{ ...sleep, startUpCycles }`로 바꾼다.
 - 기동 중에 low 레벨 요청이 사라지면 인터럽트 없이 SLEEP 다음 명령을 실행한다.
 - ATmega328P와 ATtiny85는 MCUCR의 BODS·BODSE 시간 순서와 자동 지움을 흉내 낸다. BOD 전압 모델은 없다.
-- Timer2의 비동기 모드, TWI 슬레이브와 USI 시작 조건의 깨움은 에뮬레이션하지 않는다.
+- Timer2의 비동기 모드와 USI 시작 조건의 깨움은 에뮬레이션하지 않는다.
 
 상태 전이와 깨움 순서는 [슬립과 CPU 정지](https://github.com/cp949/avr8js/blob/main/docs/design/10-sleep.md)에 있다.
 

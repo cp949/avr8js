@@ -91,7 +91,8 @@ PRR 비트로 주변장치 하나의 클록을 멈추는 계약이다. 소스는
 - ADEN=1에서 PRADC를 켜면 ADC는 그 상태로 멈춘다. 데이터시트는 먼저 ADEN을 끄라고만 적는다. 멈춘 동안의 자동 트리거와 슬립 진입 변환 시작은 무시한다.
 - ATmega328P·2560에서 PRADC=1이면 `AVRADC.comparatorMux`는 `null`이고 비교기 음입력은 AIN1이다. 데이터시트는 MUX를 쓸 수 없다고만 적는다. PRADC가 바뀌면 MUX 리스너를 부른다.
 - ATtiny85에서 PRADC=1이면 비교기의 ACO 동기화가 멈춘다. 7.5.2의 "can not be used"를 이렇게 해석했다. ACSR 접근은 막지 않는다.
-- `AVRUSART.writeByte`로 넣은 바이트는 멈춘 동안 수신을 끝내지 않는다. 호스트가 부르는 `AVRSPI.completeTransfer`와 `AVRTWI.complete*`는 막지 않는다.
+- `AVRUSART.writeByte`로 넣은 바이트는 멈춘 동안 수신을 끝내지 않는다. 호스트가 부르는 `AVRSPI.completeTransfer`, `AVRTWI.complete*`, `AVRTWI.completeArbitrationLost`는 막지 않는다.
+- PRTWI=1이면 `AVRTWI`의 `bus*`는 외부 마스터에 응답하지 않는다. TWINT=1이면 SCL을 잡은 것으로 답한다. 데이터시트는 멈춘 TWI의 주소 인식을 적지 않았다.
 
 ## 모델에 없는 것
 
