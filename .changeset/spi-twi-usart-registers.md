@@ -11,7 +11,7 @@
 - TWI 인터럽트에 진입해도 `TWINT`를 지우지 않는다. `TWINT`에 1을 쓰거나 `TWIE`를 끄기 전까지 ISR에 다시 진입한다.
 - `TWCR`의 `TWINT`에 0을 쓰면 플래그를 유지한다. 1을 쓰면 `TWEN`이 없어도 지워진 채로 남는다.
 - `TWSTA`와 `TWSTO`를 함께 쓰면 STOP 조건을 보낸 뒤 START 조건을 보낸다. 이전에는 START만 보내고 `TWSTO`가 남았다.
+- `TWSR` 쓰기는 `TWPS1:0`만 바꾼다. 상태 비트 `TWS7:3`은 유지된다. 이전에는 `TWSR = 0`을 쓰면 첫 START가 repeated START(`0x10`)로 보고됐다.
 - USART data register empty 인터럽트에 진입해도 `UDRE`를 지우지 않는다. `UDR`에 쓰거나 `UDRIE`를 끄기 전까지 ISR에 다시 진입한다.
 - `UDRIE`를 끄면서 `TXEN`을 켜는 `UCSRB` 쓰기는 인터럽트를 요청하지 않는다.
-- 수신기를 끄면 읽지 않은 수신 바이트와 수신 중이던 바이트를 버린다.
-- `TXEN`이 꺼진 상태의 `UDR` 쓰기는 `onByteTransmit`과 `onLineTransmit`을 호출하지 않고 `UDRE`와 `TXC`를 바꾸지 않는다.
+- 수신기를 끄거나 `reset()`을 호출하면 수신 중이던 바이트를 버린다. 수신기를 끄면 읽지 않은 수신 바이트도 버린다.
