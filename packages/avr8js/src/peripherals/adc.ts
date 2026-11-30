@@ -303,7 +303,26 @@ export class AVRADC {
       this.dataLocked = false;
       return previousHighRead ? previousHighRead(addr) : cpu.data[addr];
     };
+    // 목록이 CPU에 있어 슬립 컨트롤러와 어느 쪽을 먼저 만들어도 된다.
+    cpu.noiseReductionListeners.push(() => this.startConversionOnSleep());
     cpu.addResetListener(() => this.reset());
+  }
+
+  /**
+   * Idle이나 ADC Noise Reduction에 들어갈 때의 자동 변환 시작이다(ATmega328P 10.3, 10.4).
+   * ADEN이 1이고 변환 중이 아니면 ADSC를 쓴 것처럼 단일 변환을 시작한다.
+   * `AVRSleepController`가 있으면 직접 부르지 않아도 된다.
+   *
+   * 에뮬레이터 정책: ADATE가 1이어도 시작한다. 24.6의 잡음 제거 절차는 단일 변환 모드를 전제로 하고
+   * 진입 문장에는 조건이 없다.
+   */
+  startConversionOnSleep() {
+    const { ADCSRA } = this.config;
+    const { data } = this.cpu;
+    if (data[ADCSRA] & ADEN && !this.converting) {
+      data[ADCSRA] |= ADSC;
+      this.startRequestedConversion();
+    }
   }
 
   /** ADMUX, ADCSRA, ADCSRB를 쓰고 값을 저장한 뒤에 `listener`를 부른다. 리셋은 알리지 않는다. */

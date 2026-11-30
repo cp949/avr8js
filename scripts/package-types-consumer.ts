@@ -11,11 +11,13 @@ import {
   AVRAnalogInputs,
   AVRIOPort,
   AVRResetController,
+  AVRSleepController,
   AVRSPI,
   AVRTimer,
   AVRUSART,
   CPU,
   ResetCause,
+  SleepMode,
 } from '@cp949/avr8js';
 import * as avr8js from '@cp949/avr8js';
 import type {
@@ -36,6 +38,7 @@ import type {
   AVRInterruptConfig,
   AVRPinOverrideRules,
   AVRPortConfig,
+  AVRPullUpDisable,
   CPUMemoryHook,
   CPUMemoryReadHook,
   CPUMemoryReadHooks,
@@ -44,6 +47,7 @@ import type {
   InputCaptureAnalogSink,
   PinEdgeListener,
   ResetConfig,
+  SleepConfig,
   SPIByteTransferCallback,
   AVRTimerConfig,
   TimerDividers,
@@ -218,6 +222,37 @@ export function connectAnalogComparator(cpu: CPU) {
   // @ts-expect-error 비교기 핀은 AIN0과 AIN1이다.
   comparator.analogInputs.setComparatorPin('AIN2', 1);
   return { mux, tinyAdc, tiny: attiny85.comparator };
+}
+
+export function connectSleep(cpu: CPU) {
+  const config: SleepConfig = atmega328p.sleep;
+  const controller = new AVRSleepController(cpu, config);
+  const mode: SleepMode | null = controller.mode;
+  const approximated: boolean = controller.approximated;
+  const sleeping: boolean = cpu.sleeping;
+  cpu.maxStallSkipCycles = 512;
+  new AVRADC(cpu, attiny85.adc).startConversionOnSleep();
+  const pullUpDisable: AVRPullUpDisable = { register: 0x55, mask: 0x40 };
+  const port: AVRPortConfig = { ...attiny85.ports.portB, pullUpDisable };
+  const custom: SleepConfig = { ...attiny85.sleep, modes: [SleepMode.Idle, null] };
+  // @ts-expect-error 읽기 전용
+  cpu.sleeping = true;
+  // 정지 기구와 슬립 연결은 라이브러리 내부 API라 배포 타입에 없다.
+  // @ts-expect-error 내부 API
+  cpu.stallUntil = 0;
+  // @ts-expect-error 내부 API
+  cpu.skipStall();
+  // @ts-expect-error 내부 API
+  cpu.sleepHandler = null;
+  // @ts-expect-error 내부 API
+  void cpu.noiseReductionListeners;
+  // @ts-expect-error 내부 API
+  cpu.fallAsleep();
+  // @ts-expect-error 내부 API
+  cpu.continueSleep();
+  // @ts-expect-error 개별 설정 export는 없다.
+  void avr8js.sleepConfig;
+  return { mode, approximated, sleeping, port, custom, mega: atmega2560.sleep };
 }
 
 export function connectTiny(cpu: CPU) {

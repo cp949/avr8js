@@ -39,6 +39,15 @@ export interface AVRPinChangeInterrupt {
   offset: u8;
 }
 
+/** 내부 풀업을 모두 끄는 비트(MCUCR.PUD)의 위치 */
+export interface AVRPullUpDisable {
+  /** PUD가 있는 레지스터의 데이터 공간 주소 */
+  register: u16;
+
+  /** PUD 비트 */
+  mask: u8;
+}
+
 /** 포트의 디지털 입력 차단 레지스터(DIDRn) */
 export interface AVRDigitalInputDisable {
   /** DIDRn의 데이터 공간 주소 */
@@ -66,6 +75,12 @@ export interface AVRPortConfig {
    * 핀 변화 인터럽트를 켠 핀은 차단하지 않는다.
    */
   digitalInputDisable?: ReadonlyArray<AVRDigitalInputDisable>;
+
+  /**
+   * 내부 풀업을 모두 끄는 비트. 포트들이 CPU마다 한 번만 쓰기 훅을 등록해 나눠 쓴다.
+   * 없으면 PUD를 보지 않는다.
+   */
+  pullUpDisable?: AVRPullUpDisable;
 }
 
 /**
@@ -112,6 +127,8 @@ interface PinOverrideSlot {
 
 // PCICR·PCIFR·EIMSK·EIFR 훅은 모든 포트를 함께 처리하므로 CPU마다 한 번만 등록한다.
 const sharedInterruptRegisters = new WeakMap<CPU, Set<u16>>();
+// PUD 훅도 모든 포트를 함께 처리한다.
+const sharedPullUpDisableRegisters = new WeakMap<CPU, Set<u16>>();
 
 enum InterruptMode {
   LowLevel,
@@ -198,6 +215,7 @@ export class AVRIOPort {
     });
 
     this.attachInputDisableHooks();
+    this.attachPullUpDisableHook();
 
     // External interrupts
     const { externalInterrupts } = portConfig;
@@ -327,18 +345,18 @@ export class AVRIOPort {
   }
 
   /**
-   * Get the state of a given GPIO pin
+   * 핀의 상태를 돌려준다.
    *
-   * @param index Pin index to return from 0 to 7
-   * @returns PinState.Low or PinState.High if the pin is set to output, PinState.Input if the pin is set
-   *   to input, and PinState.InputPullUp if the pin is set to input and the internal pull-up resistor has
-   *   been enabled.
+   * - 출력 핀: `PinState.Low` 또는 `PinState.High`. 열린 드레인이 high를 내면 입력과 같은 값이다.
+   * - 입력 핀: 내부 풀업이 켜져 있으면 `PinState.InputPullUp`, 아니면 `PinState.Input`.
+   *   `pullUpDisable` 비트가 1이면 모든 풀업이 꺼진다.
+   *
+   * @param index 핀 번호 0~7
    */
   pinState(index: number) {
     const ddr = this.cpu.data[this.portConfig.DDR];
-    const port = this.cpu.data[this.portConfig.PORT];
     const bitMask = 1 << index;
-    const pullUp = port & ~this.pullUpDisabled & bitMask;
+    const pullUp = this.pullUps() & bitMask;
     const openState = pullUp ? PinState.InputPullUp : PinState.Input;
     const highValue = this.openCollector & bitMask ? openState : PinState.High;
     if (ddr & bitMask) {
@@ -449,6 +467,59 @@ export class AVRIOPort {
         this.modulatorAnd |= allValue;
       } else if ((rules.orPins ?? 0) & pinMask) {
         this.overrideValue |= anyValue;
+      }
+    }
+  }
+
+  // 내부 풀업이 켜지는 조건(PORT=1)을 만족하는 핀. DDR은 보지 않는다.
+  private pullUps(): u8 {
+    const { data } = this.cpu;
+    const { PORT, pullUpDisable } = this.portConfig;
+    if (pullUpDisable && data[pullUpDisable.register] & pullUpDisable.mask) {
+      return 0;
+    }
+    return data[PORT] & ~this.pullUpDisabled;
+  }
+
+  // pinState는 PUD를 직접 읽는다. 훅은 상태가 바뀐 것을 리스너에 알리는 데만 쓴다.
+  private attachPullUpDisableHook() {
+    const { cpu } = this;
+    const { pullUpDisable } = this.portConfig;
+    if (!pullUpDisable) {
+      return;
+    }
+    const { register, mask } = pullUpDisable;
+    const attached = sharedPullUpDisableRegisters.get(cpu) ?? new Set<u16>();
+    if (attached.has(register)) {
+      return;
+    }
+    sharedPullUpDisableRegisters.set(cpu, attached.add(register));
+    cpu.addWriteHook(register, mask, (value, oldValue) => {
+      // 리스너가 새 pinState를 읽도록 먼저 저장한다.
+      cpu.data[register] = value;
+      if ((value ^ oldValue) & mask) {
+        for (const gpio of cpu.gpioPorts) {
+          gpio.notifyPullUpChange(register);
+        }
+      }
+      // ATtiny85 MCUCR처럼 다른 모듈의 비트가 함께 있어 기본 저장을 막지 않는다.
+      // 리스너가 이 레지스터를 다시 썼으면 그 값을 남긴다. 소유자가 여럿이면 분배 함수가 다시 합친다.
+      return cpu.data[register] !== value;
+    });
+  }
+
+  // PUD가 바뀌었을 때 pinState가 달라지는 핀이 있으면 알린다. 출력 값은 그대로라 두 인자가 같다.
+  private notifyPullUpChange(register: u16) {
+    const { portConfig, cpu, lastValue } = this;
+    if (portConfig.pullUpDisable?.register !== register) {
+      return;
+    }
+    const ddr = cpu.data[portConfig.DDR];
+    // 입력 핀과 열린 드레인이 high를 내는 핀의 상태가 풀업에 달려 있다.
+    const open = ~ddr | (this.openCollector & lastValue);
+    if (cpu.data[portConfig.PORT] & ~this.pullUpDisabled & open & 0xff) {
+      for (const listener of this.listeners) {
+        listener(lastValue, lastValue);
       }
     }
   }

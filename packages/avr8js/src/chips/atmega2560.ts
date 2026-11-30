@@ -16,6 +16,7 @@ import type {
   AVRPinChangeInterrupt,
   AVRPortConfig,
 } from '../peripherals/gpio';
+import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { SPIConfig } from '../peripherals/spi';
 import type { AVRTimerConfig, TimerDividers } from '../peripherals/timer';
 import type { TWIConfig } from '../peripherals/twi';
@@ -51,7 +52,9 @@ function pinChange(group: u8, mask: u8 = 0xff, offset: u8 = 0): AVRPinChangeInte
 
 /** PIN, DDR, PORT가 이어진 포트. 인터럽트는 없다. */
 function plainPort(PIN: u16): AVRPortConfig {
-  return { PIN, DDR: PIN + 1, PORT: PIN + 2, externalInterrupts: [] };
+  // MCUCR.PUD(13.4.1)
+  const pullUpDisable = { register: 0x55, mask: 0x10 };
+  return { PIN, DDR: PIN + 1, PORT: PIN + 2, externalInterrupts: [], pullUpDisable };
 }
 
 const portA: AVRPortConfig = plainPort(0x20);
@@ -410,6 +413,24 @@ const twi: TWIConfig = {
   TWAMR: 0xbd,
 };
 
+// 11.10.1과 Table 11-2. SE는 레지스터 그림의 bit 0이다
+const sleep: SleepConfig = {
+  controlRegister: 0x53, // SMCR
+  seMask: 0x01,
+  smShift: 1,
+  smMask: 0x7,
+  modes: [
+    SleepMode.Idle,
+    SleepMode.ADCNoiseReduction,
+    SleepMode.PowerDown,
+    SleepMode.PowerSave,
+    null,
+    null,
+    SleepMode.Standby,
+    SleepMode.ExtendedStandby,
+  ],
+};
+
 const eeprom: AVREEPROMConfig = {
   eepromReadyInterrupt: 0x3c,
   EECR: 0x3f,
@@ -493,4 +514,5 @@ export const atmega2560 = {
   eeprom,
   watchdog,
   clock,
+  sleep,
 } as const satisfies AVRChipConfig;

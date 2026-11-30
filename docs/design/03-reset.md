@@ -17,7 +17,7 @@
 1. `AVRResetController`가 있으면 I/O 레지스터를 초기화한다.
    - `ioStart`부터 `ioEnd`까지를 0으로 쓴다. `preservedRegisters`와 MCUSR은 건너뛴다. 쓰기 훅은 거치지 않는다.
    - MCUSR에 원인을 기록한다. `PowerOn`은 PORF만 남긴다. 다른 원인은 이전 값에 자기 비트를 더한다.
-2. 코어를 초기화한다. SREG는 0, SP는 데이터 공간의 마지막 주소, PC는 0이다. 대기 인터럽트, 인터럽트 지연, 클록 이벤트를 모두 지운다.
+2. 코어를 초기화한다. SREG는 0, SP는 데이터 공간의 마지막 주소, PC는 0이다. 대기 인터럽트, 인터럽트 지연, 클록 이벤트를 모두 지운다. 잠든 CPU는 깨어 있는 상태가 된다.
 3. 모든 `AVRIOPort`를 초기화한다.
 4. `addResetListener`로 등록한 함수를 등록 순서대로 호출한다. 라이브러리 주변장치는 생성자에서 등록한다.
 
@@ -72,6 +72,7 @@
 
 - `AVRAnalogComparator`는 리셋 전 ACIC가 1이었으면 `captureSink`의 소스를 끈다. 리셋 리스너가 없는 sink를 위한 호출이다.
 - 한 레지스터를 다른 모듈과 나눠 쓰는 경우에는 자기 비트만 지운다. 타이머의 TIFR, TIMSK, GTCCR과 ATtiny85 MCUCR의 GPIO ISC 비트가 해당한다.
+- MCUCR의 PUD와 슬립 설정 비트는 `AVRResetController`가 지운다. 컨트롤러가 없으면 남는다. `AVRSleepController`에는 리셋 리스너가 없다.
 - 포트가 입력이 되면서 생긴 핀 변화는 `GPIOListener`와 핀 에지 리스너에 전달된다. 이 변화는 인터럽트를 남기지 않는다.
 
 ## 워치독과 WDRF

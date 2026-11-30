@@ -12,6 +12,7 @@ import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type { AVRPortConfig } from '../peripherals/gpio';
 import type { ResetConfig } from '../peripherals/reset';
+import type { SleepConfig } from '../peripherals/sleep';
 import type { SPIConfig } from '../peripherals/spi';
 import type { AVRTimerConfig } from '../peripherals/timer';
 import type { ATtinyTimer1Config } from '../peripherals/timer-attiny';
@@ -77,6 +78,9 @@ export interface AVRChipConfig {
 
   /** 기종별 CPU 설정 */
   cpu: AVRCPUConfig;
+
+  /** `AVRSleepController` 설정 */
+  sleep?: SleepConfig;
 
   /** 전원 관리 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
   power?: never;

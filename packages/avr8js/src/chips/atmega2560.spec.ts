@@ -13,6 +13,7 @@ import { AVRClock } from '../peripherals/clock';
 import { AVREEPROM, EEPROMMemoryBackend } from '../peripherals/eeprom';
 import { AVRIOPort, PinState } from '../peripherals/gpio';
 import { AVRResetController } from '../peripherals/reset';
+import { SleepMode } from '../peripherals/sleep';
 import { AVRSPI } from '../peripherals/spi';
 import { AVRTimer } from '../peripherals/timer';
 import { AVRTWI } from '../peripherals/twi';
@@ -74,6 +75,30 @@ describe('ATmega2560 설정 묶음', () => {
     });
     expect([cpu.SP, cpu.pc22Bits]).toEqual([0x21ff, true]);
     expect(atmega2560.eeprom.addressMask).toBe(0x0fff);
+  });
+
+  // 11.10.1의 SMCR(0x53)과 Table 11-2, 13.4.1의 MCUCR(0x55) bit 4 PUD
+  it('슬립 설정은 SMCR이고 모든 포트의 PUD는 MCUCR bit 4다', () => {
+    expect(atmega2560.sleep).toEqual({
+      controlRegister: 0x53,
+      seMask: 0x01,
+      smShift: 1,
+      smMask: 0x7,
+      modes: [
+        SleepMode.Idle,
+        SleepMode.ADCNoiseReduction,
+        SleepMode.PowerDown,
+        SleepMode.PowerSave,
+        null,
+        null,
+        SleepMode.Standby,
+        SleepMode.ExtendedStandby,
+      ],
+    });
+    const ports = Object.values(atmega2560.ports);
+    expect(ports.map((port) => port.pullUpDisable)).toEqual(
+      ports.map(() => ({ register: 0x55, mask: 0x10 })),
+    );
   });
 
   // Table 14-1의 Program Address. 설정에 필드가 없는 ANALOG COMP($0038)와 SPM READY($0050)는 뺀다.

@@ -52,3 +52,17 @@ PCMSKn 비트와 PCIEn이 모두 켜진 핀은 차단하지 않는다. PCMSKn, P
   - ATmega2560 PK7~PK0. Table 13-31과 13-32의 식에 ADCnD가 없다.
   - ATtiny85. Table 10-4와 10-5의 DIEOV가 DIDR0의 설명과 어긋난다.
 - ATtiny85의 USISIE가 입력 버퍼를 켜는 조건은 모델에 없다.
+
+## 풀업 전체 끄기(MCUCR.PUD)
+
+`AVRPortConfig.pullUpDisable`은 모든 풀업을 끄는 비트의 위치다. ATmega328P와 ATmega2560은 MCUCR bit 4, ATtiny85는 MCUCR bit 6이다.
+
+- `pinState`는 부를 때 레지스터를 읽는다. PUD가 1이면 `InputPullUp` 대신 `Input`이다(ATmega328P Table 14-1). 출력 핀은 그대로다.
+- PUD는 PIN 비트를 바꾸지 않는다. 모델은 풀업이 PIN 값을 정하게 하지 않는다.
+- 쓰기 훅은 리스너에 알리는 데만 쓴다. 포트들이 CPU마다 하나를 나눠 쓴다.
+- 훅은 쓴 값을 저장한 뒤 알린다. `GPIOListener`는 새 `pinState`를 읽는다.
+- `pinState`가 달라지는 핀이 있는 포트의 `GPIOListener`만 부른다. 출력 값은 그대로라 두 인자가 같다.
+  - 대상은 PORT 비트가 1인 입력 핀과 열린 드레인으로 high를 내는 핀이다.
+  - USI 2선 모드가 풀업을 끈 핀은 대상이 아니다.
+- `cpu.data`에 직접 쓴 PUD와 리셋이 지운 PUD는 알리지 않는다.
+- 핀 에지 리스너는 부르지 않는다.

@@ -1251,7 +1251,14 @@ export function avrInstruction(cpu: CPU) {
     }
     case Instruction.SLEEP: {
       /* SLEEP, 1001 0101 1000 1000 */
-      /* not implemented */
+      // 잠든 CPU는 PC를 SLEEP에 둔다. 잠들 때와 잠든 동안에는 아래의 PC 갱신을 거치지 않는다.
+      if (cpu.sleeping) {
+        cpu.continueSleep();
+        return;
+      }
+      if (cpu.sleepHandler?.()) {
+        return;
+      }
       break;
     }
     case Instruction.SPM: {

@@ -87,6 +87,8 @@ while (cpu.cycles < 1_600_000) {
 - 시간은 `cpu.cycles`로 센다. 실제 시간과 맞추려면 클록 주파수로 나눈다.
 - 브라우저에서는 일정한 사이클 묶음을 실행한 뒤 이벤트 루프에 양보한다.
 
+- 잠든 CPU도 같은 루프로 실행한다. 반복 한 번이 `cpu.cycles`를 여러 사이클 옮긴다([슬립](#슬립)).
+
 `SEI`·`RETI` 뒤의 인터럽트 지연, 인터럽트 진입 사이클, PC 감김 규칙은 [명령 실행과 tick의 호출 순서](https://github.com/cp949/avr8js/blob/main/docs/design/01-instruction-step.md)에 있다.
 
 ## 주변장치
@@ -108,6 +110,7 @@ while (cpu.cycles < 1_600_000) {
 | 시스템 클록 분주 | `AVRClock`            | `clock`                           |
 | 워치독           | `AVRWatchdog`         | `watchdog`                        |
 | 리셋 원인        | `AVRResetController`  | `cpu.reset`                       |
+| 슬립             | `AVRSleepController`  | `sleep`                           |
 
 - `atmega2560`은 같은 필드에 `timers.timer0` ~ `timers.timer5`, `usarts.usart0` ~ `usarts.usart3`, `ports.portA` ~ `ports.portL`(`portI`는 없다)을 둔다.
 - 설정 인자에는 기본값이 없다. `AVRClock`과 `AVREEPROM`도 설정을 넘겨야 한다.
@@ -193,6 +196,12 @@ unsubscribe();
 ```
 
 호출 순서와 리스너 안에서 핀을 바꾸는 경우의 규칙은 [핀 입력 구독](https://github.com/cp949/avr8js/blob/main/docs/design/04-pin-input.md)에 있다.
+
+MCUCR의 PUD를 1로 쓰면 모든 포트의 내부 풀업이 꺼진다.
+
+- `pinState`는 `PinState.InputPullUp` 대신 `PinState.Input`을 돌려준다.
+- PUD가 바뀌어 핀 상태가 달라진 포트는 `port.addListener`의 리스너를 부른다. 출력 값은 그대로라 두 인자가 같다.
+- 위치는 포트 설정의 `pullUpDisable`이다. 직접 만든 포트 설정에 없으면 PUD를 보지 않는다.
 
 ## 입력 캡처
 
@@ -336,6 +345,59 @@ console.log('간격:', readICR1() - first); // 간격: 510
 
 입력 선택과 에뮬레이터 정책은 [아날로그 비교기](https://github.com/cp949/avr8js/blob/main/docs/design/09-analog-comparator.md)에 있다.
 
+## 슬립
+
+`AVRSleepController`를 만들면 SE=1인 SLEEP이 CPU를 재운다. 만들지 않으면 SLEEP은 NOP다. 실행 루프는 바꾸지 않는다.
+
+Timer0 오버플로 인터럽트로 깨어나는 프로그램을 0.1초 실행한다.
+
+```js
+import { AVRSleepController, AVRTimer, CPU, atmega328p, avrInstruction } from '@cp949/avr8js';
+
+const { memory, timers, sleep } = atmega328p;
+const program = new Uint16Array(memory.flashBytes / 2);
+program.set([
+  0xe001, // ldi r16, 0x01  ; SE, Idle
+  0xbf03, // out 0x33, r16  ; SMCR
+  0xe005, // ldi r16, 0x05  ; 분주 1024
+  0xbd05, // out 0x25, r16  ; TCCR0B
+  0xe001, // ldi r16, 0x01  ; TOIE0
+  0x9300, // sts TIMSK0, r16 (2워드 명령)
+  0x006e, // TIMSK0의 주소
+  0x9478, // sei
+  0x9588, // sleep
+  0xcffe, // rjmp .-4
+]);
+program[0x20] = 0x9518; // TIMER0 OVF 벡터의 reti
+
+const cpu = new CPU(program, memory);
+new AVRSleepController(cpu, sleep);
+new AVRTimer(cpu, timers.timer0);
+
+let steps = 0;
+let wakeups = 0;
+while (cpu.cycles < 1_600_000) {
+  avrInstruction(cpu);
+  cpu.tick();
+  steps++;
+  if (cpu.pc === 0x20) wakeups++;
+}
+console.log('깨어난 횟수:', wakeups);
+console.log('반복 10000번 미만:', steps < 10000);
+```
+
+- 잠든 동안 `cpu.sleeping`은 `true`이고 `cpu.pc`는 SLEEP의 주소다. 호스트가 `cpu.pc`나 `cpu.cycles`를 바꾸면 깬 것으로 본다.
+- `avrInstruction` 한 번은 다음 클록 이벤트까지 `cpu.cycles`를 옮긴다. 한 번에 옮기는 상한은 `cpu.maxStallSkipCycles`(기본 1024)다. 1 이상의 정수가 아니면 `RangeError`를 던진다.
+- 사이클 목표로 끝나는 루프는 목표를 넘을 수 있다. 잠든 채 끝난 반복은 `maxStallSkipCycles` 미만, 깨어 인터럽트에 진입한 반복은 `maxStallSkipCycles + 7`(22비트 PC는 `+ 8`) 이하만큼 넘는다. 명령 수를 세는 루프는 잠든 반복도 센다.
+- 반복 사이에 `setPin`으로 건 인터럽트는 시간을 더 옮기지 않고 깨운다.
+- 깨어나면 4사이클 멈춘 뒤 인터럽트에 진입하고 SLEEP 다음 명령으로 돌아온다.
+- I=0에서 잠들면 리셋까지 깨어나지 않는다.
+- Idle만 정확하다. 다른 모드와 예약된 SM 값은 Idle로 실행하고 `controller.approximated`가 `true`다. `controller.mode`는 SM이 고른 `SleepMode`이고 예약된 값은 `SleepMode.Idle`이다.
+- ADC가 켜져 있으면 Idle과 ADC Noise Reduction에 들어갈 때 변환이 시작한다. 그 밖의 모드에서는 시작하지 않는다.
+- 모드별 클록 정지, 기동 시간, PRR, BOD 끄기, Timer2의 비동기 모드는 에뮬레이션하지 않는다.
+
+상태 전이와 깨움 순서는 [슬립과 CPU 정지](https://github.com/cp949/avr8js/blob/main/docs/design/10-sleep.md)에 있다.
+
 ## 핀 출력 덮어쓰기
 
 타이머의 출력 비교와 USI의 데이터 출력은 PORT 레지스터를 바꾸지 않고 핀 출력을 대신한다. 덮어쓰기는 주변장치별로 따로 기록하므로 한 주변장치가 출력을 꺼도 다른 주변장치의 출력은 남는다. 덮어쓰기를 직접 거는 API는 공개하지 않는다.
@@ -414,7 +476,7 @@ while (cpu.cycles < 100) {
 - 타이머의 출력 비교와 외부 클록은 해당 핀의 포트를 만들어야 동작한다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
   - ADC 차동 변환의 CKADC2 동기화(13·14 ADC 클록). 차동 변환도 단일 입력과 같은 시간이 걸린다.
-  - 슬립 모드에 들어갈 때의 ADC 변환 시작.
+  - Idle 밖의 슬립 모드의 클록 정지와 기동 시간, PRR([슬립](#슬립)).
   - Timer2의 비동기 모드.
   - 외부 메모리 인터페이스(XMEM). RAMEND(`0x21FF`) 뒤에 쓴 값은 버린다. 프로그램이 LD·LDS로 읽으면 0이다.
   - JTAG. `ResetCause.JTAG`로 리셋하면 JTRF만 남는다.
@@ -462,7 +524,7 @@ while (cpu.cycles < 100) {
 - USI는 설정 객체가 없다. `new AVRUSI(cpu, portB, ports.portB.PIN, dataPin, clockPin)`으로 만든다.
 - `eeprom`의 쓰기·지우기 시간은 8MHz 기준의 사이클 수다. 다른 주파수로 실행하면 `eraseCycles`와 `writeCycles`를 바꾼다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
-  - 슬립 모드에 들어갈 때의 ADC 변환 시작.
+  - Idle 밖의 슬립 모드의 클록 정지와 기동 시간, PRR([슬립](#슬립)).
   - Timer1의 PLL 클록과 데드타임 발생기, 반전 출력(OC1A·OC1B의 상보 핀).
 
 ## avr8js에서 옮겨 오기

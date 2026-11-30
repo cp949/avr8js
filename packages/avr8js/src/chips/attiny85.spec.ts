@@ -13,6 +13,7 @@ import { AVRClock } from '../peripherals/clock';
 import { AVREEPROM, EEPROMMemoryBackend } from '../peripherals/eeprom';
 import { AVRIOPort, PinState } from '../peripherals/gpio';
 import { AVRResetController } from '../peripherals/reset';
+import { SleepMode } from '../peripherals/sleep';
 import { AVRTimer } from '../peripherals/timer';
 import { ATtinyTimer1 } from '../peripherals/timer-attiny';
 import { AVRUSI } from '../peripherals/usi';
@@ -97,6 +98,18 @@ describe('ATtiny85 설정 묶음', () => {
     expect(attiny85.memory).toEqual({ flashBytes: 8192, dataBytes: 0x260, eepromBytes: 512 });
     expect([cpu.SP, cpu.pc22Bits]).toEqual([0x25f, false]);
     expect(attiny85.eeprom.addressMask).toBe(0x1ff);
+  });
+
+  // 7.5.1의 MCUCR과 Table 7-2, 10.4.1의 PUD
+  it('슬립 설정은 MCUCR의 SE·SM이고 PUD는 MCUCR bit 6이다', () => {
+    expect(attiny85.sleep).toEqual({
+      controlRegister: 0x55,
+      seMask: 0x20,
+      smShift: 3,
+      smMask: 0x3,
+      modes: [SleepMode.Idle, SleepMode.ADCNoiseReduction, SleepMode.PowerDown, null],
+    });
+    expect(attiny85.ports.portB.pullUpDisable).toEqual({ register: 0x55, mask: 0x40 });
   });
 
   // Table 9-1. USI_START(0xD), USI_OVF(0xE)는 AVRUSI가 가진다.

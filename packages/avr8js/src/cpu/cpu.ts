@@ -21,6 +21,8 @@ const maxDataBytes = 0x10000;
 /** 프로그래밍하지 않은 퓨즈·잠금 바이트 값 */
 const unprogrammedFuse = 0xff;
 const MAX_INTERRUPTS = 128; // Enough for ATMega2560
+/** 잠든 CPU가 인터럽트에 진입하기 전에 기동 시간과 별도로 멈추는 사이클(ATmega328P 10.1) */
+const WAKE_HALT_CYCLES = 4;
 /** Z 앞에 붙어 ELPM의 바이트 주소와 EIJMP·EICALL의 워드 주소를 만드는 레지스터(7.6.1, 7.6.2) */
 const RAMPZ = 0x5b;
 const EIND = 0x5c;
@@ -231,6 +233,35 @@ export class CPU {
   onIOReset: CPUResetListener | null = null;
 
   /**
+   * SLEEP 명령을 해석한다. `AVRSleepController`가 채운다. 잠들었으면 true를 돌려준다.
+   * null이면 SLEEP은 NOP다.
+   *
+   * @internal
+   */
+  sleepHandler: (() => boolean) | null = null;
+
+  /**
+   * Idle이나 ADC Noise Reduction에 들어간 직후에 부른다. `AVRADC`가 등록한다.
+   *
+   * @internal
+   */
+  readonly noiseReductionListeners: (() => void)[] = [];
+
+  // 잠든 SLEEP의 주소다. 깨어 있으면 -1이다.
+  private sleepAddress = -1;
+  // 잠든 CPU가 마지막으로 시간을 옮긴 뒤의 cycles다. 일반 명령을 실행하면 cycles가 달라진다.
+  private sleepCycle = -1;
+  private stallSkipLimit = 1024;
+
+  /**
+   * CPU가 정지해 있는 마지막 사이클이다. `skipStall`이 이 값을 넘지 않는다.
+   * SLEEP은 깨울 때까지 멈추므로 Infinity를 넣는다.
+   *
+   * @internal
+   */
+  stallUntil = 0;
+
+  /**
    * This function is called by the WDR instruction. The Watchdog peripheral attaches
    * to it to listen for WDR (watchdog reset).
    */
@@ -287,6 +318,8 @@ export class CPU {
     this.data[95] = 0; // SREG
     this.SP = this.data.length - 1;
     this.pc = 0;
+    this.sleepAddress = -1;
+    this.stallUntil = 0;
     this.pendingInterrupts.fill(null);
     this.interruptDelay = false;
     this.nextInterrupt = -1;
@@ -381,6 +414,87 @@ export class CPU {
       data[addr] = result;
       return true;
     };
+  }
+
+  /**
+   * SLEEP으로 잠들어 있으면 true다. 잠든 CPU의 `pc`는 SLEEP 명령의 주소다.
+   * 호스트가 `pc`를 다른 주소로 옮기거나 `cycles`를 바꾸면 false가 된다.
+   */
+  get sleeping() {
+    // pc만 보면 옮긴 흐름이 같은 SLEEP으로 돌아왔을 때 SE를 읽지 않고 잠든 것으로 본다.
+    return this.pc === this.sleepAddress && this.cycles === this.sleepCycle;
+  }
+
+  /**
+   * 정지한 CPU의 `avrInstruction` 호출 한 번이 옮기는 최대 사이클이다. 기본값은 1024다.
+   * 클록 이벤트가 이보다 가까우면 그 이벤트의 사이클까지만 옮긴다.
+   *
+   * @throws RangeError 1 이상의 정수가 아닌 값을 넣은 경우
+   */
+  get maxStallSkipCycles() {
+    return this.stallSkipLimit;
+  }
+
+  set maxStallSkipCycles(value: number) {
+    // 0 이하면 시간이 흐르지 않고, Infinity면 이벤트가 없을 때 cycles가 Infinity가 된다.
+    if (!Number.isInteger(value) || value < 1) {
+      throw new RangeError(`maxStallSkipCycles must be a positive integer: ${value}`);
+    }
+    this.stallSkipLimit = value;
+  }
+
+  /**
+   * 현재 SLEEP 명령에서 잠든다. SLEEP의 1사이클을 더하고 `pc`는 그대로 둔다.
+   *
+   * @internal
+   */
+  fallAsleep() {
+    this.sleepAddress = this.pc;
+    this.stallUntil = Infinity;
+    this.cycles++;
+    this.sleepCycle = this.cycles;
+  }
+
+  /**
+   * 잠든 CPU의 `avrInstruction` 한 번이다.
+   * 처리할 인터럽트가 있으면 다음 `tick()`이 지금 사이클에서 깨우도록 시간을 옮기지 않는다.
+   *
+   * @internal
+   */
+  continueSleep() {
+    if (!(this.interruptsEnabled && this.nextInterrupt >= 0)) {
+      this.skipStall();
+    }
+    this.sleepCycle = this.cycles;
+  }
+
+  /**
+   * 정지한 CPU의 시간을 옮긴다. 다음 클록 이벤트, `stallUntil`, `maxStallSkipCycles` 중
+   * 가장 먼저 오는 곳까지 간다. 규칙은 docs/design/10-sleep.md의 "정지 기구" 절에 있다.
+   *
+   * @internal
+   */
+  skipStall() {
+    const { nextClockEvent } = this;
+    let target = Math.min(this.stallUntil, this.cycles + this.stallSkipLimit);
+    if (nextClockEvent && nextClockEvent.cycles < target) {
+      target = nextClockEvent.cycles;
+    }
+    if (target > this.cycles) {
+      this.cycles = target;
+    }
+  }
+
+  // 인터럽트에 진입하기 직전에 잠든 CPU를 깨운다.
+  private wakeUp() {
+    // 호스트가 pc나 cycles를 바꿨으면 지금 pc가 복귀 주소이고 정지 사이클도 없다.
+    if (this.sleeping) {
+      const next = this.pc + 1;
+      this.pc = next === this.progMem.length ? 0 : next;
+      this.cycles += WAKE_HALT_CYCLES;
+    }
+    this.sleepAddress = -1;
+    this.stallUntil = 0;
   }
 
   get SP() {
@@ -574,6 +688,9 @@ export class CPU {
 
     const { nextInterrupt } = this;
     if (this.interruptsEnabled && nextInterrupt >= 0 && !this.interruptDelay) {
+      if (this.sleepAddress >= 0) {
+        this.wakeUp();
+      }
       const interrupt = this.pendingInterrupts[nextInterrupt]!;
       avrInterrupt(this, interrupt.address);
       if (!interrupt.constant) {

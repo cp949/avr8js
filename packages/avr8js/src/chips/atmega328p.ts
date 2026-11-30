@@ -15,7 +15,9 @@ import type {
   AVRExternalInterrupt,
   AVRPinChangeInterrupt,
   AVRPortConfig,
+  AVRPullUpDisable,
 } from '../peripherals/gpio';
+import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { SPIConfig } from '../peripherals/spi';
 import type { AVRTimerConfig, TimerDividers } from '../peripherals/timer';
 import type { TWIConfig } from '../peripherals/twi';
@@ -71,7 +73,11 @@ const PCINT2: AVRPinChangeInterrupt = {
   offset: 0,
 };
 
+/** MCUCR.PUD(14.4.1) */
+const pullUpDisable: AVRPullUpDisable = { register: 0x55, mask: 0x10 };
+
 const portB: AVRPortConfig = {
+  pullUpDisable,
   PIN: 0x23,
   DDR: 0x24,
   PORT: 0x25,
@@ -82,6 +88,7 @@ const portB: AVRPortConfig = {
 };
 
 const portC: AVRPortConfig = {
+  pullUpDisable,
   digitalInputDisable: [{ register: 0x7e, pins: [0, 1, 2, 3, 4, 5] }], // DIDR0
   PIN: 0x26,
   DDR: 0x27,
@@ -93,6 +100,7 @@ const portC: AVRPortConfig = {
 };
 
 const portD: AVRPortConfig = {
+  pullUpDisable,
   digitalInputDisable: [{ register: 0x7f, pins: [6, 7] }], // DIDR1
   PIN: 0x29,
   DDR: 0x2a,
@@ -328,6 +336,24 @@ const twi: TWIConfig = {
   TWAMR: 0xbd,
 };
 
+// 10.11.1과 Table 10-2
+const sleep: SleepConfig = {
+  controlRegister: 0x53, // SMCR
+  seMask: 0x01,
+  smShift: 1,
+  smMask: 0x7,
+  modes: [
+    SleepMode.Idle,
+    SleepMode.ADCNoiseReduction,
+    SleepMode.PowerDown,
+    SleepMode.PowerSave,
+    null,
+    null,
+    SleepMode.Standby,
+    SleepMode.ExtendedStandby,
+  ],
+};
+
 const eeprom: AVREEPROMConfig = {
   eepromReadyInterrupt: 0x2c,
   EECR: 0x3f,
@@ -385,4 +411,5 @@ export const atmega328p = {
   eeprom,
   watchdog,
   clock,
+  sleep,
 } as const satisfies AVRChipConfig;

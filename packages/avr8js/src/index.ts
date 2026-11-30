@@ -43,11 +43,14 @@ export type {
   AVRPinChangeInterrupt,
   AVRPinOverrideRules,
   AVRPortConfig,
+  AVRPullUpDisable,
   GPIOListener,
   PinEdgeListener,
 } from './peripherals/gpio';
 export { AVRResetController } from './peripherals/reset';
 export type { ResetConfig } from './peripherals/reset';
+export { AVRSleepController, SleepMode } from './peripherals/sleep';
+export type { SleepConfig } from './peripherals/sleep';
 export { AVRSPI } from './peripherals/spi';
 export type { SPIByteTransferCallback, SPIConfig, SPITransferCallback } from './peripherals/spi';
 export { AVRTimer } from './peripherals/timer';

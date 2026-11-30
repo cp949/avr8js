@@ -13,12 +13,13 @@ import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type { AVRPortConfig } from '../peripherals/gpio';
+import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { AVRTimerConfig } from '../peripherals/timer';
 import type { ATtinyTimer1Config } from '../peripherals/timer-attiny';
 import type { WatchdogConfig } from '../peripherals/watchdog';
 import type { AVRChipConfig, AVRCPUConfig } from './types';
 
-/** INT0의 ISC 비트가 있는 MCUCR */
+/** INT0의 ISC 비트, PUD, SE·SM이 있는 MCUCR */
 const MCUCR = 0x55;
 /** INT0과 PCINT의 활성화 비트를 함께 둔 GIMSK와 플래그를 함께 둔 GIFR */
 const GIMSK = 0x5b;
@@ -28,6 +29,7 @@ const TIMSK = 0x59;
 const TIFR = 0x58;
 
 const portB: AVRPortConfig = {
+  pullUpDisable: { register: MCUCR, mask: 0x40 },
   PIN: 0x36,
   DDR: 0x37,
   PORT: 0x38,
@@ -138,6 +140,15 @@ const attinyTimer1: ATtinyTimer1Config = {
     14: 8192,
     15: 16384,
   },
+};
+
+// 7.5.1과 Table 7-2
+const sleep: SleepConfig = {
+  controlRegister: MCUCR,
+  seMask: 0x20,
+  smShift: 3,
+  smMask: 0x3,
+  modes: [SleepMode.Idle, SleepMode.ADCNoiseReduction, SleepMode.PowerDown, null],
 };
 
 const eeprom: AVREEPROMConfig = {
@@ -271,4 +282,5 @@ export const attiny85 = {
   eeprom,
   watchdog,
   clock,
+  sleep,
 } as const satisfies AVRChipConfig;
