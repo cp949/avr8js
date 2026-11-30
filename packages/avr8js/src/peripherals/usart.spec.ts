@@ -24,6 +24,7 @@ const U2X0 = 2;
 const TXEN = 8;
 const RXEN = 16;
 const UDRIE = 0x20;
+const RXCIE = 0x80;
 const TXCIE = 0x40;
 const RXC = 0x80;
 const TXC = 0x40;
@@ -33,6 +34,7 @@ const UPM0 = 0x10;
 const UPM1 = 0x20;
 
 // Interrupt address
+const PC_INT_RXC = 0x24;
 const PC_INT_UDRE = 0x26;
 const PC_INT_TXC = 0x28;
 const UCSZ0 = 2;
@@ -307,6 +309,41 @@ describe('USART', () => {
       expect(usart.writeByte(10)).toEqual(false);
       cpu.tick();
       expect(usart.writeByte(10)).toEqual(false);
+    });
+  });
+
+  // 데이터시트 UCSRnA 설명: RXC는 UDR을 읽거나 수신기를 끌 때 지워진다.
+  describe('UCSRB 쓰기와 RXC', () => {
+    function receiveByte(ucsrb: number) {
+      const cpu = new CPU(new Uint16Array(1024));
+      const usart = new AVRUSART(cpu, usart0Config, FREQ_16MHZ);
+      cpu.writeData(UCSR0B, ucsrb);
+      usart.writeByte(0x42, true);
+      return cpu;
+    }
+
+    it('RXEN을 유지한 쓰기는 RXC와 수신 바이트를 보존한다', () => {
+      const cpu = receiveByte(RXEN | TXEN);
+      cpu.writeData(UCSR0B, RXEN | TXEN | UDRIE);
+      expect(cpu.data[UCSR0A] & RXC).toEqual(RXC);
+      expect(cpu.readData(UDR0)).toEqual(0x42);
+    });
+
+    it('RXEN을 유지한 쓰기는 대기 중인 RX 인터럽트를 취소하지 않는다', () => {
+      const cpu = receiveByte(RXEN | RXCIE);
+      cpu.writeData(UCSR0B, RXEN | RXCIE);
+      cpu.data[SREG] = 0x80; // SREG: I-------
+      cpu.tick();
+      expect(cpu.pc).toEqual(PC_INT_RXC);
+    });
+
+    it('수신기를 끄면 RXC와 대기 중인 RX 인터럽트를 지운다', () => {
+      const cpu = receiveByte(RXEN | RXCIE);
+      cpu.writeData(UCSR0B, RXCIE);
+      expect(cpu.data[UCSR0A] & RXC).toEqual(0);
+      cpu.data[SREG] = 0x80; // SREG: I-------
+      cpu.tick();
+      expect(cpu.pc).toEqual(0);
     });
   });
 

@@ -130,7 +130,8 @@ export class AVRUSART {
       cpu.updateInterruptEnable(this.RXC, value);
       cpu.updateInterruptEnable(this.UDRE, value);
       cpu.updateInterruptEnable(this.TXC, value);
-      if (value & UCSRB_RXEN && oldValue & UCSRB_RXEN) {
+      // RXC는 UDR을 읽거나 수신기를 끌 때 지워진다.
+      if (!(value & UCSRB_RXEN) && oldValue & UCSRB_RXEN) {
         cpu.clearInterrupt(this.RXC);
       }
       if (value & UCSRB_TXEN && !(oldValue & UCSRB_TXEN)) {
