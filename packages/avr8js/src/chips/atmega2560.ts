@@ -68,14 +68,23 @@ const portD: AVRPortConfig = {
 // PCINT1은 PE0(PCINT8)과 PJ0~6(PCINT15:9)에 걸친다(Table 13-15, 13-27).
 const portE: AVRPortConfig = {
   ...plainPort(0x2c),
+  digitalInputDisable: [{ register: 0x7f, pins: [2, 3] }], // DIDR1
   pinChange: pinChange(1, 0x01),
   externalInterrupts: [null, null, null, null, ...[4, 5, 6, 7].map(externalInterrupt)],
 };
-const portF: AVRPortConfig = plainPort(0x2f);
+const allPins = [0, 1, 2, 3, 4, 5, 6, 7];
+const portF: AVRPortConfig = {
+  ...plainPort(0x2f),
+  digitalInputDisable: [{ register: 0x7e, pins: allPins }], // DIDR0
+};
 const portG: AVRPortConfig = plainPort(0x32);
 const portH: AVRPortConfig = plainPort(0x100);
 const portJ: AVRPortConfig = { ...plainPort(0x103), pinChange: pinChange(1, 0x7f, 1) };
-const portK: AVRPortConfig = { ...plainPort(0x106), pinChange: pinChange(2) };
+const portK: AVRPortConfig = {
+  ...plainPort(0x106),
+  pinChange: pinChange(2),
+  digitalInputDisable: [{ register: 0x7d, pins: allPins }], // DIDR2
+};
 const portL: AVRPortConfig = plainPort(0x109);
 
 // Table 17-6. 6과 7은 Tn 핀의 외부 클록이다.
@@ -319,7 +328,19 @@ const adc: ADCConfig = {
   ADCSRB: 0x7b,
   ADCL: 0x78,
   ADCH: 0x79,
-  DIDR0: 0x7e,
+  admuxWritableMask: 0xff,
+  adcsrbWritableMask: 0x4f,
+  // Table 26-6
+  autoTriggerSources: [
+    'free-running',
+    { flagRegister: 0x50, flagMask: 1 << 4 }, // ACI
+    { flagRegister: 0x3c, flagMask: 1 << 0 }, // INTF0
+    { flagRegister: 0x35, flagMask: 1 << 1 }, // OCF0A
+    { flagRegister: 0x35, flagMask: 1 << 0 }, // TOV0
+    { flagRegister: 0x36, flagMask: 1 << 2 }, // OCF1B
+    { flagRegister: 0x36, flagMask: 1 << 0 }, // TOV1
+    { flagRegister: 0x36, flagMask: 1 << 5 }, // ICF1
+  ],
   adcInterrupt: 0x3a,
   numChannels: 16,
   muxInputMask: 0x3f,

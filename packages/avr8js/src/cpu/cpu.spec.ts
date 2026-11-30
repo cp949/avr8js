@@ -329,3 +329,118 @@ describe('CPU.addWriteHook', () => {
     expect(write(true, true)).toBe(0x80);
   });
 });
+
+describe('인터럽트 플래그 감시', () => {
+  const FLAG = 0x35;
+  const ENABLE = 0x6e;
+  const first = {
+    address: 2,
+    flagRegister: FLAG,
+    flagMask: 0x01,
+    enableRegister: ENABLE,
+    enableMask: 0x01,
+  };
+  const second = { ...first, address: 4, flagMask: 0x02, enableMask: 0x02 };
+
+  function createWatched(mask = first.flagMask) {
+    const cpu = new CPU(new Uint16Array(16));
+    const listener = vi.fn();
+    const unwatch = cpu.watchInterruptFlag(FLAG, mask, listener);
+    return { cpu, listener, unwatch };
+  }
+
+  it('플래그가 0에서 1로 바뀔 때만 감시자를 부른다', () => {
+    const { cpu, listener } = createWatched();
+
+    cpu.setInterruptFlag(first);
+    cpu.setInterruptFlag(first);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    cpu.clearInterrupt(first);
+    cpu.setInterruptFlag(first);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('인터럽트를 허용하지 않아도 부르고, 부르는 시점에 플래그와 대기 요청이 반영되어 있다', () => {
+    const { cpu } = createWatched();
+    const seen: number[][] = [];
+    cpu.watchInterruptFlag(FLAG, first.flagMask, () => {
+      seen.push([cpu.data[FLAG], cpu.nextInterrupt]);
+    });
+
+    cpu.setInterruptFlag(first);
+    cpu.clearInterrupt(first);
+    cpu.data[ENABLE] = first.enableMask;
+    cpu.setInterruptFlag(first);
+
+    expect(seen).toEqual([
+      [0x01, -1],
+      [0x01, first.address],
+    ]);
+  });
+
+  it('같은 레지스터의 다른 비트에는 부르지 않는다', () => {
+    const { cpu, listener } = createWatched();
+
+    cpu.setInterruptFlag(second);
+
+    expect(listener).not.toHaveBeenCalled();
+    expect(cpu.data[FLAG]).toBe(second.flagMask);
+  });
+
+  it('해제한 감시자는 부르지 않고 같은 비트의 다른 감시자는 남는다', () => {
+    const { cpu, listener, unwatch } = createWatched();
+    const other = vi.fn();
+    cpu.watchInterruptFlag(FLAG, first.flagMask, other);
+
+    unwatch();
+    unwatch();
+    cpu.setInterruptFlag(first);
+
+    expect(listener).not.toHaveBeenCalled();
+    expect(other).toHaveBeenCalledTimes(1);
+  });
+
+  it('감시자를 모두 해제해도 플래그는 계속 선다', () => {
+    const { cpu, listener, unwatch } = createWatched();
+    unwatch();
+
+    cpu.setInterruptFlag(first);
+
+    expect(cpu.data[FLAG]).toBe(first.flagMask);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('알리는 중에 해제해도 남은 감시자를 건너뛰지 않는다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    const calls: string[] = [];
+    const unwatch = cpu.watchInterruptFlag(FLAG, 0x01, () => {
+      calls.push('a');
+      unwatch();
+    });
+    cpu.watchInterruptFlag(FLAG, 0x01, () => calls.push('b'));
+
+    cpu.setInterruptFlag(first);
+
+    expect(calls).toEqual(['a', 'b']);
+  });
+
+  it('inverseFlag 인터럽트는 비트를 내리므로 부르지 않는다', () => {
+    const { cpu, listener } = createWatched();
+    cpu.data[FLAG] = first.flagMask;
+
+    cpu.setInterruptFlag({ ...first, inverseFlag: true });
+
+    expect(listener).not.toHaveBeenCalled();
+    expect(cpu.data[FLAG]).toBe(0);
+  });
+
+  it('리셋은 감시 등록을 지우지 않는다', () => {
+    const { cpu, listener } = createWatched();
+
+    cpu.reset();
+    cpu.setInterruptFlag(first);
+
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+});

@@ -39,6 +39,15 @@ export interface AVRPinChangeInterrupt {
   offset: u8;
 }
 
+/** 포트의 디지털 입력 차단 레지스터(DIDRn) */
+export interface AVRDigitalInputDisable {
+  /** DIDRn의 데이터 공간 주소 */
+  register: u16;
+
+  /** DIDRn의 비트 번호 순서의 핀 번호. `null`과 생략한 비트는 이 포트의 비트가 아니다. */
+  pins: ReadonlyArray<number | null>;
+}
+
 export interface AVRPortConfig {
   // Register addresses
   PIN: u16;
@@ -51,6 +60,12 @@ export interface AVRPortConfig {
 
   /** 둘 이상의 주변장치가 함께 덮어쓴 핀의 합성 규칙 */
   overrideRules?: AVRPinOverrideRules;
+
+  /**
+   * 이 포트의 핀을 차단하는 DIDRn. 포트가 쓰기 훅을 등록한다. 차단한 핀의 PIN 비트는 0이다.
+   * 핀 변화 인터럽트를 켠 핀은 차단하지 않는다.
+   */
+  digitalInputDisable?: ReadonlyArray<AVRDigitalInputDisable>;
 }
 
 /**
@@ -118,6 +133,8 @@ export class AVRIOPort {
   private readonly PCINT: AVRInterruptConfig | null;
   private listeners: GPIOListener[] = [];
   private pinValue: u8 = 0;
+  // DIDRn이 차단한 핀. 핀 변화 인터럽트를 켠 핀은 updatePinRegister가 뺀다.
+  private disabledInputs: u8 = 0;
   // 덮어쓰기 합성 결과. writeGpio는 이 값만 읽는다.
   // overrideMask는 덮어쓰지 않는 핀의 비트가 1이다.
   private overrideMask: u8 = 0xff;
@@ -179,6 +196,8 @@ export class AVRIOPort {
       this.updatePinRegister(ddrMask);
       return true;
     });
+
+    this.attachInputDisableHooks();
 
     // External interrupts
     const { externalInterrupts } = portConfig;
@@ -262,6 +281,10 @@ export class AVRIOPort {
       clearRegisters(cpu, pinChange.PCICR, pinChange.PCIFR, pinChange.PCMSK);
     }
     this.levelRequests = 0;
+    for (const { register } of this.portConfig.digitalInputDisable ?? []) {
+      clearRegisters(cpu, register);
+    }
+    this.disabledInputs = 0;
     clearRegisters(cpu, DDR, PORT);
     this.writeGpio(0, 0);
     this.updatePinRegister(0);
@@ -430,8 +453,66 @@ export class AVRIOPort {
     }
   }
 
+  private attachInputDisableHooks() {
+    const { cpu, portConfig } = this;
+    const { digitalInputDisable = [], pinChange, DDR } = portConfig;
+    let disablePins = 0;
+    for (const { register, pins } of digitalInputDisable) {
+      let ownedMask = 0;
+      pins.forEach((pin, bit) => {
+        if (pin !== null) {
+          ownedMask |= 1 << bit;
+          disablePins |= 1 << pin;
+        }
+      });
+      cpu.addWriteHook(register, ownedMask, (value) => {
+        cpu.data[register] = value & ownedMask;
+        this.updateDisabledInputs();
+        return true;
+      });
+    }
+    // 핀 변화 예외가 있는 포트는 PCMSK만 바꿔도 PIN이 바뀐다.
+    if (pinChange && pinChange.mask & disablePins) {
+      const { PCMSK, mask, offset } = pinChange;
+      cpu.addWriteHook(PCMSK, (mask << offset) & 0xff, (value) => {
+        cpu.data[PCMSK] = value;
+        this.updatePinRegister(cpu.data[DDR]);
+        return true;
+      });
+    }
+  }
+
+  private updateDisabledInputs() {
+    const { cpu, portConfig } = this;
+    let disabled = 0;
+    for (const { register, pins } of portConfig.digitalInputDisable!) {
+      pins.forEach((pin, bit) => {
+        if (pin !== null && cpu.data[register] & (1 << bit)) {
+          disabled |= 1 << pin;
+        }
+      });
+    }
+    this.disabledInputs = disabled;
+    this.updatePinRegister(cpu.data[portConfig.DDR]);
+  }
+
+  // 핀 변화 인터럽트를 켠 핀은 DIDRn과 상관없이 입력 버퍼가 켜진다(328P Table 14-8의 DIEOV).
+  // 에뮬레이터 정책: 표에 차단 비트가 없거나 레지스터 설명과 어긋나는 핀에도 같게 적용한다.
+  private pinChangeInputs(): u8 {
+    const { pinChange } = this.portConfig;
+    if (!pinChange) {
+      return 0;
+    }
+    const { PCICR, PCIE, PCMSK, mask, offset } = pinChange;
+    const { data } = this.cpu;
+    return data[PCICR] & (1 << PCIE) ? (data[PCMSK] >> offset) & mask : 0;
+  }
+
   private updatePinRegister(ddr: u8) {
-    const newPin = (this.pinValue & ~ddr) | (this.lastValue & ddr);
+    let newPin = (this.pinValue & ~ddr) | (this.lastValue & ddr);
+    if (this.disabledInputs) {
+      newPin &= ~(this.disabledInputs & ~this.pinChangeInputs());
+    }
     this.cpu.data[this.portConfig.PIN] = newPin;
     const changed = this.lastPin ^ newPin;
     if (changed) {
@@ -529,6 +610,10 @@ export class AVRIOPort {
           }
         }
 
+        // PCICR은 차단한 핀의 입력 버퍼를 다시 켜거나 끈다.
+        if (gpio.disabledInputs) {
+          gpio.updatePinRegister(cpu.data[gpio.portConfig.DDR]);
+        }
         gpio.checkExternalInterrupts();
       }
 

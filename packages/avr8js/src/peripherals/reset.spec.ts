@@ -555,17 +555,25 @@ describe('그 밖의 주변장치 리셋', () => {
   it('ADC는 레지스터를 지우고 첫 변환을 다시 25 ADC 클록으로 한다', () => {
     const cpu = new CPU(new Uint16Array(16));
     const adc = new AVRADC(cpu, atmega328p.adc);
-    adc.channelValues[0] = 5;
+    adc.analogInputs.setChannel(0, 5);
     cpu.writeData(0x7c, 0x40);
     cpu.writeData(0x7a, 0xc0);
-    advance(cpu, 50);
+    // 첫 변환은 25.5 ADC 클록 뒤에 끝난다. 두 번째 호출은 완료 이벤트를 처리한다.
+    advance(cpu, 51);
+    advance(cpu, 0);
     expect(cpu.data[0x78]).toBe(0xff);
 
     cpu.reset();
 
     expect([0x78, 0x79, 0x7a, 0x7c].map((address) => cpu.data[address])).toEqual([0, 0, 0, 0]);
-    expect(adc.sampleCycles).toBe(25 * 2);
-    expect(adc.channelValues[0]).toBe(5);
+    cpu.writeData(0x7a, 0xc0);
+    for (let cycle = 1; cycle < 25.5 * 2; cycle++) {
+      advance(cpu, 1);
+    }
+    expect(cpu.data[0x7a]).toBe(0xc0);
+    advance(cpu, 1);
+    expect(cpu.data[0x7a]).toBe(0x90);
+    expect(adc.analogInputs.getChannel(0)).toBe(5);
   });
 
   describe('EEPROM', () => {

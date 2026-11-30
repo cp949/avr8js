@@ -199,8 +199,12 @@ describe('ATmega2560 설정 묶음', () => {
     const { adc, spi, twi, eeprom, watchdog, clock } = atmega2560;
     // prettier-ignore
     expect(adc).toMatchObject({
-      ADMUX: 0x7c, ADCSRA: 0x7a, ADCSRB: 0x7b, ADCL: 0x78, ADCH: 0x79, DIDR0: 0x7e,
+      ADMUX: 0x7c, ADCSRA: 0x7a, ADCSRB: 0x7b, ADCL: 0x78, ADCH: 0x79,
     });
+    const { portE, portF, portK } = atmega2560.ports;
+    expect(
+      [portF, portE, portK].map((port) => port.digitalInputDisable?.map((item) => item.register)),
+    ).toEqual([[0x7e], [0x7f], [0x7d]]);
     expect(spi).toMatchObject({ SPCR: 0x4c, SPSR: 0x4d, SPDR: 0x4e });
     // prettier-ignore
     expect(twi).toMatchObject({
@@ -462,17 +466,24 @@ describe('ATmega2560 외부 인터럽트와 PCINT', () => {
 });
 
 describe('ATmega2560 ADC', () => {
+  // 프리스케일러 2의 첫 변환은 ADSC를 쓴 뒤 25.5 ADC 클록에 끝난다. tick()은 호출당 이벤트 하나를
+  // 처리하므로 샘플앤홀드와 완료를 한 번씩 처리한다.
+  function finishFirstConversion(cpu: CPU) {
+    cpu.cycles += 25.5 * 2;
+    cpu.tick();
+    cpu.tick();
+  }
+
   function convert(mux: number, refs = 1) {
     const { cpu } = createChip();
     const adc = new AVRADC(cpu, atmega2560.adc);
     for (let channel = 0; channel < 16; channel++) {
-      adc.channelValues[channel] = (channel + 1) * 0.25;
+      adc.analogInputs.setChannel(channel, (channel + 1) * 0.25);
     }
     cpu.writeData(0x7b, mux & 0x20 ? 0x08 : 0); // ADCSRB: MUX5
     cpu.writeData(0x7c, (refs << 6) | (mux & 0x1f));
     cpu.writeData(0x7a, 0xc0); // ADEN, ADSC
-    cpu.cycles += adc.sampleCycles;
-    cpu.tick();
+    finishFirstConversion(cpu);
     return { result: cpu.data[0x78] | (cpu.data[0x79] << 8), adc };
   }
 
@@ -510,11 +521,10 @@ describe('ATmega2560 ADC', () => {
 
   it('변환 완료는 $003A로 진입한다', () => {
     const { cpu } = createChip();
-    const adc = new AVRADC(cpu, atmega2560.adc);
+    new AVRADC(cpu, atmega2560.adc);
     cpu.writeData(0x7a, 0xc8); // ADEN, ADSC, ADIE
-    cpu.cycles += adc.sampleCycles;
 
-    cpu.tick();
+    finishFirstConversion(cpu);
 
     expect(cpu.pc).toBe(0x3a);
   });

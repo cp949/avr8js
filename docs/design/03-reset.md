@@ -29,7 +29,7 @@
 - `cpu.cycles`. 시간은 계속 흐른다. `AVRClock.timeMillis`도 이어진다.
 - 레지스터 파일 r0~r31, SRAM, 플래시.
 - 등록: 쓰기 훅, 읽기 훅, 리셋 리스너, `AVRIOPort.addListener`와 `addPinEdgeListener`의 구독, 주변장치의 콜백 속성.
-- 칩 밖의 값: `setPin`으로 구동한 핀 레벨, ADC의 `channelValues`·`avcc`·`aref`, EEPROM 내용, `AVRTWI.eventHandler`가 가진 버스 상태.
+- 칩 밖의 값: `setPin`으로 구동한 핀 레벨, `AVRAnalogInputs`의 채널 전압, ADC의 `avcc`·`aref`·`temperatureVoltage`, EEPROM 내용, `AVRTWI.eventHandler`가 가진 버스 상태.
 
 ## 리셋 컨트롤러가 없는 경우
 
@@ -57,11 +57,11 @@
 
 | 주변장치                   | 리셋 결과                                                                                                                              |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `AVRIOPort`                | DDR, PORT, 외부 인터럽트와 PCINT의 레지스터·에지 요청·low 레벨 요청을 지운다. PIN은 외부 구동 값이다.                                  |
+| `AVRIOPort`                | DDR, PORT, DIDRn, 외부 인터럽트와 PCINT의 레지스터·에지 요청·low 레벨 요청을 지운다. PIN은 외부 구동 값이다.                           |
 | `AVRTimer`, `ATtinyTimer1` | 레지스터, 카운터, TEMP를 0으로 두고 위로 센다. ATtiny85 OCR1C는 `0xFF`다. 카운트 이벤트, 외부 클록 구독, 핀 덮어쓰기를 푼다.           |
 | `AVRTimer`의 입력 캡처     | 대기 중인 변화와 그 클록 이벤트를 지우고 소스를 ICPn 핀으로 되돌린다. 핀 구독은 남는다. [입력 캡처](07-input-capture.md)를 따른다.     |
 | `AVRClock`                 | CLKPR은 CKDIV8 퓨즈가 정하는 값이다. 프로그램하지 않으면 0(분주 1), 프로그램하면 `0x03`(분주 8)이다. 분주 변경 허용 구간을 닫는다.     |
-| `AVRADC`                   | 레지스터를 0으로 두고 진행 중인 변환을 버린다. 다음 첫 변환은 25 ADC 클록이다.                                                         |
+| `AVRADC`                   | 레지스터를 0으로 두고 진행 중인 변환과 데이터 잠금을 버린다. 다음 첫 변환은 25 ADC 클록이다. [ADC](08-adc.md)를 따른다.                |
 | `AVREEPROM`                | 쓰기 중이면 쓰기를 계속하고 EEPE와 EEPM1:0을 완료까지 유지한다. 아니면 EECR을 0으로 둔다. EEDR, EEAR은 0이다.                          |
 | `AVRUSART`                 | UCSRnA `0x20`, UCSRnB 0, UCSRnC `0x06`, UBRRn 0이다. 송신 버퍼, 시프트 레지스터, 프레임 끝 이벤트를 버린다. 수신과 라인 버퍼도 버린다. |
 | `AVRSPI`                   | SPCR, SPSR, SPDR은 0이다. 전송 중 상태를 푼다.                                                                                         |
@@ -114,7 +114,7 @@
 
 ## 한계
 
-- CPU 클록 이벤트를 쓰지 않는 호스트(`setTimeout`, `Promise`)가 `completeTransfer`, `completeADCRead`를 리셋 뒤에 부르면 그대로 적용된다.
+- CPU 클록 이벤트를 쓰지 않는 호스트(`setTimeout`, `Promise`)가 `completeTransfer`를 리셋 뒤에 부르면 그대로 적용된다.
 - TWI의 `complete*`에는 어느 동작의 완료인지 적는 인자가 없다. 새 동작을 시작한 뒤에 온 이전 동작의 완료는 구별하지 못한다.
 - `AVRTimer`, `AVRUSART`, `AVRSPI`의 `reset()`을 단독으로 부르면 그 주변장치만 되돌린다. 단독 호출은 SPI의 기본 `onByte`가 예약한 완료 이벤트를 지우지 않는다.
 - Brown-out Reset은 `cpu.reset(ResetCause.BrownOut)` 호출만 제공한다. 전압 모델과 BODS 시간 순서는 없다.

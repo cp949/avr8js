@@ -39,6 +39,8 @@ const portB: AVRPortConfig = {
     mask: 0x3f,
     offset: 0,
   },
+  // DIDR0. 비트 번호가 PB 번호와 같다(17.13.5).
+  digitalInputDisable: [{ register: 0x34, pins: [0, 1, 2, 3, 4, 5] }],
   // INT0은 PB2다.
   externalInterrupts: [
     null,

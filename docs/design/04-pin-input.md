@@ -29,3 +29,26 @@ PIN 비트는 외부 입력(`setPin`)과 출력 핀의 자기 출력 변화를 �
 - `AVRTimer`는 생성할 때 외부 클록 포트가 없으면 이 목록에 등록한다. 외부 클록을 선택한 상태에서 포트가 생기면 그때 구독한다.
 - 입력 캡처가 있는 `AVRTimer`는 생성할 때 ICPn 포트를 구독한다. 포트가 없으면 이 목록에 등록하고 포트가 생길 때 구독한다. 이 구독은 풀지 않는다.
 - 타이머의 출력 비교 핀은 이 목록을 쓰지 않는다. 비교 출력을 연결한 뒤에 만든 포트는 다음 비교 일치부터 덮어쓴다.
+
+## 디지털 입력 차단(DIDRn)
+
+`AVRPortConfig.digitalInputDisable`은 이 포트의 핀을 차단하는 DIDRn과 비트별 핀 번호다. `AVRIOPort`가 쓰기 훅을 소유한다. DIDRn 하나가 포트 여럿에 걸치면 포트마다 자기 비트를 소유한다.
+
+- 차단한 핀의 PIN 비트는 0이다(ATmega328P 데이터시트 24.9.5). 출력 핀도 같다.
+- PIN 비트가 바뀌므로 차단한 핀은 INTn, PCINT, 외부 클록, 입력 캡처, 에지 리스너에도 0이다. 차단하거나 푸는 쓰기로 PIN 비트가 바뀌면 에지다.
+  - 근거: 14.2.5는 슬립의 입력 클램프가 풀리며 생긴 논리 변화로 외부 인터럽트 플래그가 선다고 적는다. Table 14-2의 DIEOE·DIEOV는 DIDRn 비트를 받아 슬립과 같은 디지털 입력 허용 신호를 바꾼다.
+  - 그래서 High 핀을 차단한 채 PCMSKn과 PCIEn을 켜면 입력 버퍼가 다시 켜지며 PCIFn이 바로 선다.
+- 표에 없는 DIDRn 비트는 0으로 읽힌다.
+- ADC의 채널 전압은 DIDRn과 상관없다.
+- 포트를 만들지 않으면 DIDRn은 일반 메모리다.
+
+### 핀 변화 인터럽트 예외
+
+PCMSKn 비트와 PCIEn이 모두 켜진 핀은 차단하지 않는다. PCMSKn, PCICR, DIDRn 가운데 어느 것을 써도 PIN 비트를 바로 다시 계산한다.
+
+- ATmega328P의 PC5~PC0은 Table 14-7과 14-8의 DIEOE `PCINTn·PCIE1 + ADCnD`, DIEOV `PCINTn·PCIE1`을 따른다.
+- 에뮬레이터 정책: 다음 핀에도 같은 예외를 적용한다.
+  - ATmega328P PD7, PD6. Table 14-10의 식에 AIN1D, AIN0D가 없다.
+  - ATmega2560 PK7~PK0. Table 13-31과 13-32의 식에 ADCnD가 없다.
+  - ATtiny85. Table 10-4와 10-5의 DIEOV가 DIDR0의 설명과 어긋난다.
+- ATtiny85의 USISIE가 입력 버퍼를 켜는 조건은 모델에 없다.

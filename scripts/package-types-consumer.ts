@@ -6,6 +6,8 @@ import {
   atmega328p,
   ATtinyTimer1,
   attiny85,
+  AVRADC,
+  AVRAnalogInputs,
   AVRIOPort,
   AVRResetController,
   AVRSPI,
@@ -16,11 +18,16 @@ import {
 } from '@cp949/avr8js';
 import * as avr8js from '@cp949/avr8js';
 import type {
+  ADCAutoTriggerSource,
+  ADCConfig,
+  ADCMuxInput,
+  ADCTriggerSource,
   AVRBootLayout,
   AVRChipConfig,
   AVRChipMemory,
   AVRClockEventCallback,
   AVRCPUConfig,
+  AVRDigitalInputDisable,
   AVRFuseBit,
   AVRFuses,
   AVRInterruptConfig,
@@ -152,6 +159,36 @@ export function connectComparator(timer: AVRTimer) {
     TIMSKReserved: undefined,
   };
   return config;
+}
+
+export function connectADC(cpu: CPU) {
+  const inputs = new AVRAnalogInputs(atmega328p.adc.numChannels);
+  inputs.setChannel(0, 2.5);
+  const adc = new AVRADC(cpu, atmega328p.adc, inputs);
+  adc.temperatureVoltage = 0.38;
+  adc.readVoltage = (input: ADCMuxInput) => adc.analogInputs.getChannel(input.type);
+  const source: ADCTriggerSource = { flagRegister: 0x38, flagMask: 1 << 5 };
+  const autoTriggerSources: ADCAutoTriggerSource[] = ['free-running', null, source];
+  const config: ADCConfig = {
+    ...atmega328p.adc,
+    admuxWritableMask: 0xff,
+    adcsrbWritableMask: 0xe7,
+    autoTriggerSources,
+  };
+  const digitalInputDisable: AVRDigitalInputDisable = { register: 0x34, pins: [0, 1, null] };
+  const port: AVRPortConfig = {
+    ...attiny85.ports.portB,
+    digitalInputDisable: [digitalInputDisable],
+  };
+  const unwatch: () => void = cpu.watchInterruptFlag(0x35, 0x01, () => {});
+  unwatch();
+  // @ts-expect-error 채널 배열은 analogInputs로 옮겼다.
+  void adc.channelValues;
+  // @ts-expect-error 변환 시간 getter는 없다.
+  void adc.sampleCycles;
+  // @ts-expect-error DIDRn은 포트 설정에 있다.
+  void atmega328p.adc.DIDR0;
+  return { config, port };
 }
 
 export function connectTiny(cpu: CPU) {

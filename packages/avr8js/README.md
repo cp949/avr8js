@@ -237,6 +237,51 @@ console.log('간격:', readICR1() - first); // 간격: 510
 
 내부 상태와 모델의 한계는 [입력 캡처](https://github.com/cp949/avr8js/blob/main/docs/design/07-input-capture.md)에 있다.
 
+## ADC
+
+`AVRADC`는 ADC 클록 에지에서 변환을 시작하고 샘플앤홀드 시점에 입력 전압을 한 번 읽는다. 단일 변환, Free Running, 자동 트리거(ADATE, ADTS), ADCL·ADCH 잠금을 지원한다.
+
+- 채널 전압은 `adc.analogInputs.setChannel(channel, volts)`로 정한다. `AVRAnalogInputs`를 생성자의 세 번째 인자로 넘길 수 있다.
+- `adc.readVoltage`를 바꿔 끼우면 샘플앤홀드 시점에 전압을 계산한다. 인자는 선택한 입력(`ADCMuxInput`)이고 반환값은 전압이다.
+- 기준 전압은 `adc.avcc`, `adc.aref`다. 온도 센서 전압은 `adc.temperatureVoltage`이고 기본값은 0.314V다.
+- 자동 트리거 소스는 `setInterruptFlag`로 서는 플래그다. 플래그를 지워야 다음 이벤트가 다시 트리거한다. 타이머 인터럽트를 켜지 않으면 펌웨어가 직접 지운다.
+- `cpu.readData`로 ADCL을 읽으면 ADCH를 읽을 때까지 결과가 갱신되지 않는다. 화면 표시처럼 값만 볼 때는 `cpu.data`를 읽는다.
+- DIDRn은 `AVRIOPort`가 처리한다. 차단한 핀의 PIN 비트는 0이다. 핀 변화 인터럽트를 켠 핀은 차단하지 않는다.
+
+Timer0 CTC의 비교 일치마다 ADC0을 잰다.
+
+```js
+import { AVRADC, AVRTimer, CPU, atmega328p, avrInstruction } from '@cp949/avr8js';
+
+const { memory, timers } = atmega328p;
+const cpu = new CPU(new Uint16Array(memory.flashBytes / 2), memory); // 빈 플래시는 NOP이다.
+new AVRTimer(cpu, timers.timer0);
+const adc = new AVRADC(cpu, atmega328p.adc);
+adc.analogInputs.setChannel(0, 1);
+
+cpu.writeData(0x7c, 0x40); // ADMUX: AVCC, ADC0
+cpu.writeData(0x7b, 3); // ADCSRB: ADTS = Timer0 Compare Match A
+cpu.writeData(0x7a, 0xa7); // ADCSRA: ADEN, ADATE, 분주 128
+cpu.writeData(0x47, 249); // OCR0A
+cpu.writeData(0x44, 0x02); // TCCR0A: CTC
+cpu.writeData(0x45, 0x03); // TCCR0B: 분주 64
+
+const results = [];
+while (results.length < 3) {
+  avrInstruction(cpu);
+  cpu.tick();
+  if (cpu.data[0x7a] & 0x10) {
+    results.push(cpu.readData(0x78) | (cpu.readData(0x79) << 8));
+    cpu.writeData(0x7a, 0xb7); // ADIF를 지운다.
+    cpu.writeData(0x35, 0x02); // OCF0A를 지운다.
+    adc.analogInputs.setChannel(0, results.length + 1);
+  }
+}
+console.log(results.join(', ')); // 204, 409, 614
+```
+
+시각 규칙과 에뮬레이터 정책은 [ADC](https://github.com/cp949/avr8js/blob/main/docs/design/08-adc.md)에 있다.
+
 ## 핀 출력 덮어쓰기
 
 타이머의 출력 비교와 USI의 데이터 출력은 PORT 레지스터를 바꾸지 않고 핀 출력을 대신한다. 덮어쓰기는 주변장치별로 따로 기록하므로 한 주변장치가 출력을 꺼도 다른 주변장치의 출력은 남는다. 덮어쓰기를 직접 거는 API는 공개하지 않는다.
@@ -315,6 +360,7 @@ while (cpu.cycles < 100) {
 - 타이머의 출력 비교와 외부 클록은 해당 핀의 포트를 만들어야 동작한다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
   - ADC 차동 입력. 채널 표에 없어 선택하면 0V를 읽는다.
+  - 슬립 모드에 들어갈 때의 ADC 변환 시작.
   - Timer2의 비동기 모드, 아날로그 비교기.
   - 외부 메모리 인터페이스(XMEM). RAMEND(`0x21FF`) 뒤에 쓴 값은 버린다. 프로그램이 LD·LDS로 읽으면 0이다.
   - JTAG. `ResetCause.JTAG`로 리셋하면 JTRF만 남는다.
@@ -384,6 +430,10 @@ import { CPU, avrInstruction } from '@cp949/avr8js';
 | ----------------------------------------------------------------------- | ------------------------------------------------------ |
 | `timer0Config`, `usart0Config`, `portBConfig`, `adcConfig` 등 개별 설정 | `atmega328p.timers.timer0` 등 칩 설정 묶음의 필드      |
 | `atmega328Channels`                                                     | `atmega328p.adc.muxChannels`                           |
+| `adc.channelValues[channel] = volts`                                    | `adc.analogInputs.setChannel(channel, volts)`          |
+| `adc.onADCRead`와 `adc.completeADCRead(value)`                          | `adc.readVoltage`가 전압을 돌려준다.                   |
+| `adc.sampleCycles`                                                      | 없음. 시작 방법마다 변환 시간이 다르다.                |
+| `ADCConfig.DIDR0`                                                       | `AVRPortConfig.digitalInputDisable`                    |
 | `INT0`, `INT1`, `PCINT0` ~ `PCINT2`                                     | `atmega328p.ports`의 `externalInterrupts`, `pinChange` |
 | `portAConfig`, `portEConfig` ~ `portLConfig`                            | `atmega2560.ports.portA`, `portE` ~ `portL`            |
 | `new CPU(progMem, sramBytes)`                                           | `new CPU(progMem, { dataBytes: sramBytes + 0x100 })`   |

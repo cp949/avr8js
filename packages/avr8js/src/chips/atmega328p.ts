@@ -81,6 +81,7 @@ const portB: AVRPortConfig = {
 };
 
 const portC: AVRPortConfig = {
+  digitalInputDisable: [{ register: 0x7e, pins: [0, 1, 2, 3, 4, 5] }], // DIDR0
   PIN: 0x26,
   DDR: 0x27,
   PORT: 0x28,
@@ -91,6 +92,7 @@ const portC: AVRPortConfig = {
 };
 
 const portD: AVRPortConfig = {
+  digitalInputDisable: [{ register: 0x7f, pins: [6, 7] }], // DIDR1
   PIN: 0x29,
   DDR: 0x2a,
   PORT: 0x2b,
@@ -273,7 +275,20 @@ const adc: ADCConfig = {
   ADCSRB: 0x7b,
   ADCL: 0x78,
   ADCH: 0x79,
-  DIDR0: 0x7e,
+  // bit 4는 예약이다(24.9.1).
+  admuxWritableMask: 0xef,
+  adcsrbWritableMask: 0x47,
+  // Table 24-6
+  autoTriggerSources: [
+    'free-running',
+    { flagRegister: 0x50, flagMask: 1 << 4 }, // ACI
+    { flagRegister: 0x3c, flagMask: 1 << 0 }, // INTF0
+    { flagRegister: 0x35, flagMask: 1 << 1 }, // OCF0A
+    { flagRegister: 0x35, flagMask: 1 << 0 }, // TOV0
+    { flagRegister: 0x36, flagMask: 1 << 2 }, // OCF1B
+    { flagRegister: 0x36, flagMask: 1 << 0 }, // TOV1
+    { flagRegister: 0x36, flagMask: 1 << 5 }, // ICF1
+  ],
   adcInterrupt: 0x2a,
   numChannels: 8,
   muxInputMask: 0xf,

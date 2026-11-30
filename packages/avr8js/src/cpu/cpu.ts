@@ -58,6 +58,12 @@ export interface AVRInterruptConfig {
 
 export type AVRClockEventCallback = () => void;
 
+/** 감시 중인 플래그 비트 하나의 등록 */
+interface FlagWatcher {
+  mask: u8;
+  listener: () => void;
+}
+
 /** 리셋 원인 */
 export enum ResetCause {
   PowerOn,
@@ -181,6 +187,11 @@ export class CPU {
   private readonly writeHooks: (CPUMemoryHook | undefined)[] = [];
   private readonly writeHookOwners: (WriteHookOwner[] | undefined)[] = [];
   private readonly resetListeners: CPUResetListener[] = [];
+  // 플래그 레지스터 주소별 감시자. 알리는 중에 바뀌어도 안전하도록 배열을 새로 만들어 교체한다.
+  private readonly flagWatchers: (readonly FlagWatcher[] | undefined)[] = [];
+  // 감시자가 있는 레지스터가 1이다. 감시자가 없을 때 setInterruptFlag가 배열 대신 이 표를 읽으면
+  // 더 빠르다(측정).
+  private readonly watchedRegisters = new Uint8Array(this.data.length);
   // oxlint-disable-next-line unicorn/no-new-array -- 인터럽트 인덱스용 길이를 확보한다.
   private readonly pendingInterrupts: (AVRInterruptConfig | null)[] = new Array(MAX_INTERRUPTS);
   private nextClockEvent: AVRClockEventEntry | null = null;
@@ -388,7 +399,51 @@ export class CPU {
     return this.SREG & 0x80 ? true : false;
   }
 
+  /**
+   * `setInterruptFlag`가 감시 중인 비트를 0에서 1로 바꿀 때 `listener`를 부른다.
+   * 플래그와 대기 요청을 반영한 뒤에 부른다. 인터럽트 허용 비트와 상관없다.
+   * `inverseFlag` 인터럽트와 `CPU.data`에 직접 쓴 값은 알리지 않는다.
+   * `CPU.reset()`은 등록을 지우지 않는다.
+   *
+   * @param flagRegister 플래그 레지스터의 데이터 공간 주소
+   * @param flagMask 감시할 비트
+   * @returns 이 등록만 해제하는 함수
+   */
+  watchInterruptFlag(flagRegister: u16, flagMask: u8, listener: () => void): () => void {
+    const entry: FlagWatcher = { mask: flagMask, listener };
+    this.watchedRegisters[flagRegister] = 1;
+    this.flagWatchers[flagRegister] = [...(this.flagWatchers[flagRegister] ?? []), entry];
+    return () => {
+      const remaining = this.flagWatchers[flagRegister]?.filter((item) => item !== entry);
+      this.flagWatchers[flagRegister] = remaining?.length ? remaining : undefined;
+      this.watchedRegisters[flagRegister] = remaining?.length ? 1 : 0;
+    };
+  }
+
   setInterruptFlag(interrupt: AVRInterruptConfig) {
+    // 감시자가 없는 레지스터에는 이 검사 하나만 더해진다.
+    if (this.watchedRegisters[interrupt.flagRegister]) {
+      this.setWatchedInterruptFlag(interrupt);
+    } else {
+      this.applyInterruptFlag(interrupt);
+    }
+  }
+
+  private setWatchedInterruptFlag(interrupt: AVRInterruptConfig) {
+    const { flagRegister, flagMask, inverseFlag } = interrupt;
+    const rising = inverseFlag ? 0 : flagMask & ~this.data[flagRegister];
+    const watchers = this.flagWatchers[flagRegister]!;
+    this.applyInterruptFlag(interrupt);
+    if (rising) {
+      for (const { mask, listener } of watchers) {
+        if (mask & rising) {
+          listener();
+        }
+      }
+    }
+  }
+
+  private applyInterruptFlag(interrupt: AVRInterruptConfig) {
     const { flagRegister, flagMask, enableRegister, enableMask } = interrupt;
     if (interrupt.inverseFlag) {
       this.data[flagRegister] &= ~flagMask;

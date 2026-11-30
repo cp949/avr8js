@@ -2,6 +2,7 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { describe, expect, it, vi } from 'vitest';
+import { atmega2560 } from '../chips/atmega2560';
 import { atmega328p } from '../chips/atmega328p';
 import { attiny85 } from '../chips/attiny85';
 import { CPU } from '../cpu/cpu';
@@ -1102,5 +1103,163 @@ describe('GPIO 쓰기 훅 등록', () => {
 
       expect(level(7)).toBe(0);
     });
+  });
+});
+
+// ATmega328P 데이터시트 24.9.5·23.3.3, ATmega2560 26.8.6·26.8.7·25.2.3, ATtiny85 17.13.5·16.2.3.
+// "The corresponding PIN Register bit will always read as zero when this bit is set."
+describe('DIDRn 디지털 입력 차단', () => {
+  const { portB: tinyPortB } = attiny85.ports;
+  const { portC, portD } = atmega328p.ports;
+  const { portE, portF, portK } = atmega2560.ports;
+
+  // [이름, 포트 설정, DIDRn 주소, DIDRn 비트 순서의 핀]. 데이터시트의 레지스터 표를 그대로 적는다.
+  const registers = [
+    ['ATmega328P DIDR0', portC, 0x7e, [0, 1, 2, 3, 4, 5]],
+    ['ATmega328P DIDR1', portD, 0x7f, [6, 7]],
+    ['ATmega2560 DIDR0', portF, 0x7e, [0, 1, 2, 3, 4, 5, 6, 7]],
+    ['ATmega2560 DIDR1', portE, 0x7f, [2, 3]],
+    ['ATmega2560 DIDR2', portK, 0x7d, [0, 1, 2, 3, 4, 5, 6, 7]],
+    // Table 17-4의 ADC 채널 번호와 달리 비트 번호는 PB 번호와 같다.
+    ['ATtiny85 DIDR0', tinyPortB, 0x34, [0, 1, 2, 3, 4, 5]],
+  ] as const;
+
+  function createPort(config: AVRPortConfig) {
+    const cpu = new CPU(new Uint16Array(16));
+    const port = new AVRIOPort(cpu, config);
+    const driveHigh = () => {
+      for (let pin = 0; pin < 8; pin++) {
+        port.setPin(pin, true);
+      }
+    };
+    const pins = () => cpu.readData(config.PIN);
+    return { cpu, port, driveHigh, pins };
+  }
+
+  it.each(registers)(
+    '%s의 비트는 해당 핀의 PIN 비트를 0으로 만든다',
+    (_name, config, didr, table) => {
+      const { cpu, driveHigh, pins } = createPort(config);
+      driveHigh();
+
+      table.forEach((pin, bit) => {
+        cpu.writeData(didr, 1 << bit);
+        expect(pins()).toBe(0xff & ~(1 << pin));
+      });
+      cpu.writeData(didr, 0);
+      expect(pins()).toBe(0xff);
+    },
+  );
+
+  it.each(registers)('%s의 예약 비트는 0으로 읽힌다', (_name, config, didr, table) => {
+    const { cpu } = createPort(config);
+
+    cpu.writeData(didr, 0xff);
+
+    expect(cpu.data[didr]).toBe((1 << table.length) - 1);
+  });
+
+  it('차단한 뒤에 바뀐 입력도 0으로 읽고, 출력 핀도 0으로 읽는다', () => {
+    const { cpu, port, pins } = createPort(portC);
+    cpu.writeData(0x7e, 0x03);
+
+    port.setPin(0, true);
+    cpu.writeData(portC.DDR, 0x02);
+    cpu.writeData(portC.PORT, 0x02);
+
+    expect(pins()).toBe(0);
+    expect(port.pinState(1)).toBe(PinState.High);
+  });
+
+  it('차단한 핀을 흔들어도 PCIE가 꺼져 있으면 PCIF가 서지 않고 에지 리스너도 부르지 않는다', () => {
+    const { cpu, port } = createPort(portC);
+    const edges: boolean[] = [];
+    port.addPinEdgeListener(0, (value) => edges.push(value));
+    cpu.writeData(0x7e, 0x01);
+    cpu.writeData(0x6c, 0x01); // PCMSK1.PCINT8
+
+    port.setPin(0, true);
+    port.setPin(0, false);
+    port.setPin(0, true);
+
+    expect(cpu.data[0x3b]).toBe(0);
+    expect(edges).toEqual([]);
+  });
+
+  // 328P Table 14-7·14-8의 DIEOE = PCINTn·PCIEx + ADCnD, DIEOV = PCINTn·PCIEx
+  it.each([
+    ['PCMSK를 먼저 쓰면 PCICR을 쓰는 순간', [0x6c, 0x68]],
+    ['PCICR을 먼저 쓰면 PCMSK를 쓰는 순간', [0x68, 0x6c]],
+  ])('핀 변화 인터럽트를 켠 핀은 차단해도 입력을 읽는다: %s', (_name, order) => {
+    const { cpu, driveHigh, pins } = createPort(portC);
+    driveHigh();
+    cpu.writeData(0x7e, 0x01);
+    const enable: Record<number, number> = { 0x6c: 0x01, 0x68: 0b010 };
+
+    cpu.writeData(order[0], enable[order[0]]);
+    expect(pins() & 1).toBe(0);
+    cpu.writeData(order[1], enable[order[1]]);
+
+    expect(pins() & 1).toBe(1);
+  });
+
+  it.each([
+    ['PCMSK', 0x6c],
+    ['PCICR', 0x68],
+  ])('%s를 끄면 차단한 핀은 바로 0으로 읽힌다', (_name, register) => {
+    const { cpu, driveHigh, pins } = createPort(portC);
+    driveHigh();
+    cpu.writeData(0x6c, 0x01);
+    cpu.writeData(0x68, 0b010);
+    cpu.writeData(0x7e, 0x01);
+    expect(pins() & 1).toBe(1);
+
+    cpu.writeData(register, 0);
+
+    expect(pins() & 1).toBe(0);
+  });
+
+  it('다른 PCINT 그룹의 PCIE는 차단을 풀지 않는다', () => {
+    const { cpu, driveHigh, pins } = createPort(portC);
+    driveHigh();
+    cpu.writeData(0x6c, 0x01);
+    cpu.writeData(0x68, 0b101);
+
+    cpu.writeData(0x7e, 0x01);
+
+    expect(pins() & 1).toBe(0);
+  });
+
+  // 해당 표에는 차단 비트와 핀 변화 예외를 함께 적은 식이 없거나(328P Table 14-10, 2560 Table 13-31·13-32),
+  // DIEOV가 레지스터 설명과 어긋난다(ATtiny85 Table 10-4·10-5).
+  it.each([
+    ['ATmega328P PD6', portD, 0x7f, 0, 6, 0x6d, 6, 0x68, 2],
+    ['ATmega2560 PK0', portK, 0x7d, 0, 0, 0x6d, 0, 0x68, 2],
+    ['ATtiny85 PB3', tinyPortB, 0x34, 3, 3, 0x35, 3, 0x5b, 5],
+  ])(
+    '에뮬레이터 정책: %s도 핀 변화 인터럽트를 켜면 입력을 읽는다',
+    (_name, config, didr, bit, pin, pcmsk, pcmskBit, pcicr, pcie) => {
+      const { cpu, driveHigh, pins } = createPort(config);
+      driveHigh();
+      cpu.writeData(didr, 1 << bit);
+      expect(pins() & (1 << pin)).toBe(0);
+
+      cpu.writeData(pcmsk, 1 << pcmskBit);
+      cpu.writeData(pcicr, 1 << pcie);
+
+      expect(pins() & (1 << pin)).toBe(1 << pin);
+    },
+  );
+
+  it('CPU 리셋은 차단을 풀고 DIDRn을 0으로 만든다', () => {
+    const { cpu, driveHigh, pins } = createPort(portC);
+    driveHigh();
+    cpu.writeData(0x7e, 0x3f);
+
+    cpu.reset();
+
+    expect([cpu.data[0x7e], pins()]).toEqual([0, 0xff]);
+    cpu.writeData(portC.PORT, 0x01);
+    expect(pins()).toBe(0xff);
   });
 });

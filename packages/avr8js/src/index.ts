@@ -21,13 +21,21 @@ export type {
 export { avrInstruction } from './cpu/instruction';
 export { avrInterrupt } from './cpu/interrupt';
 export { ADCMuxInputType, ADCReference, AVRADC } from './peripherals/adc';
-export type { ADCConfig, ADCMuxConfiguration, ADCMuxInput } from './peripherals/adc';
+export type {
+  ADCAutoTriggerSource,
+  ADCConfig,
+  ADCMuxConfiguration,
+  ADCMuxInput,
+  ADCTriggerSource,
+} from './peripherals/adc';
+export { AVRAnalogInputs } from './peripherals/analog-inputs';
 export { AVRClock } from './peripherals/clock';
 export type { AVRClockConfig } from './peripherals/clock';
 export { AVREEPROM, EEPROMMemoryBackend } from './peripherals/eeprom';
 export type { AVREEPROMConfig, EEPROMBackend } from './peripherals/eeprom';
 export { AVRIOPort, PinState } from './peripherals/gpio';
 export type {
+  AVRDigitalInputDisable,
   AVRExternalInterrupt,
   AVRPinChangeInterrupt,
   AVRPinOverrideRules,
