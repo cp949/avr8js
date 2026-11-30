@@ -354,6 +354,39 @@ describe('EEPROM', () => {
     });
   });
 
+  // ATmega328P 데이터시트 8.6.3 EECR EERIE: EEPE가 0인 동안 계속 인터럽트를 요청하고, 쓰기 중에는 요청하지 않는다.
+  describe('EEPE와 ready 인터럽트', () => {
+    it('EEMPE 없이 EERIE와 EEPE를 쓰면 쓰기를 시작하지 않고 ready 인터럽트가 발생한다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024));
+      cpu.data[SREG] = 0x80;
+
+      cpu.writeData(EECR, EERIE | EEPE);
+      cpu.tick();
+
+      expect(cpu.data[EECR] & EEPE).toEqual(0);
+      expect(cpu.pc).toEqual(0x2c);
+    });
+
+    it('ready 인터럽트가 대기 중일 때 쓰기를 시작하면 쓰기가 끝날 때까지 발생하지 않는다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024));
+      cpu.writeData(EECR, EERIE);
+
+      cpu.writeData(EECR, EERIE | EEMPE);
+      cpu.writeData(EECR, EERIE | EEPE);
+      cpu.data[SREG] = 0x80;
+      // tick()은 클럭 이벤트를 하나씩 처리하므로 EEMPE 창을 닫는 이벤트를 먼저 처리한다.
+      cpu.cycles += 100;
+      cpu.tick();
+      expect(cpu.pc).toEqual(0);
+
+      cpu.cycles += 10_000_000;
+      cpu.tick();
+      expect(cpu.pc).toEqual(0x2c);
+    });
+  });
+
   describe('EEPROM erase', () => {
     it('should only erase the memory when EEPM0 is high', () => {
       // We subtract 0x20 to translate from RAM address space to I/O register space
