@@ -86,6 +86,8 @@ export class AVRWatchdog {
       }
 
       if (this.enabled && !this.scheduled) {
+        // 첫 만료 전 재쓰기가 같은 콜백을 다시 큐에 넣지 않도록 예약 시점에 표시한다.
+        this.scheduled = true;
         this.cpu.addClockEvent(this.checkWatchdog, this.watchdogTimeout - this.cpu.cycles);
       }
 

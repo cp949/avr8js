@@ -51,6 +51,24 @@ describe('Watchdog', () => {
     expect(calls).toBe(0);
   });
 
+  it('첫 만료 전에 WDTCSR을 여러 번 써도 다른 클록 이벤트는 예정 사이클에 실행한다', () => {
+    const cpu = new CPU(new Uint16Array(1024));
+    const clock = new AVRClock(cpu, 16e6, clockConfig);
+    new AVRWatchdog(cpu, watchdogConfig, clock);
+    cpu.writeData(WDTCSR, WDCE | WDE);
+    // 워치독 예약이 중복되면 같은 만료 사이클의 이벤트가 tick을 하나씩 더 차지한다.
+    cpu.writeData(WDTCSR, WDIE);
+    cpu.writeData(WDTCSR, WDIE);
+
+    let calls = 0;
+    cpu.addClockEvent(() => calls++, 256001);
+    cpu.cycles = 256000;
+    cpu.tick();
+    cpu.cycles = 256001;
+    cpu.tick();
+    expect(calls).toBe(1);
+  });
+
   it('should correctly calculate the prescaler from WDTCSR', () => {
     const cpu = new CPU(new Uint16Array(1024));
     const clock = new AVRClock(cpu, 16e6, clockConfig);
