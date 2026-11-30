@@ -58,8 +58,8 @@ const serialOutputText = document.querySelector('#serial-output-text');
 
 const execution = new ExecutionSession({
   compile: buildHex,
-  createRunner: (hex) => {
-    const runner = new AVRRunner(hex);
+  createRunner: (program) => {
+    const runner = new AVRRunner(program);
     return {
       start: () => executeProgram(runner),
       stop: () => runner.stop(),

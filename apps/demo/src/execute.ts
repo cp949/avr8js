@@ -15,14 +15,9 @@ import {
   timer2Config,
   usart0Config,
 } from 'avr8js';
-import { loadHex } from './intelhex';
 import { MicroTaskScheduler } from './task-scheduler';
 
-// ATmega328p params
-const FLASH = 0x8000;
-
 export class AVRRunner {
-  readonly program = new Uint16Array(FLASH);
   readonly cpu: CPU;
   readonly timer0: AVRTimer;
   readonly timer1: AVRTimer;
@@ -35,8 +30,7 @@ export class AVRRunner {
   readonly workUnitCycles = 500000;
   readonly taskScheduler = new MicroTaskScheduler();
 
-  constructor(hex: string) {
-    loadHex(hex, new Uint8Array(this.program.buffer));
+  constructor(readonly program: Uint16Array) {
     this.cpu = new CPU(this.program);
     this.timer0 = new AVRTimer(this.cpu, timer0Config);
     this.timer1 = new AVRTimer(this.cpu, timer1Config);

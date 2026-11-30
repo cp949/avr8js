@@ -2,6 +2,7 @@
 // Copyright (c) Uri Shaked and contributors
 
 import type { HexiResult } from './compile';
+import { loadProgramMemory } from './intelhex';
 
 export type ExecutionState = 'idle' | 'compiling' | 'running';
 
@@ -12,7 +13,7 @@ interface ExecutionRunner {
 
 interface ExecutionSessionOptions {
   compile(source: string): Promise<HexiResult>;
-  createRunner(hex: string): ExecutionRunner;
+  createRunner(program: Uint16Array): ExecutionRunner;
   onStateChange(state: ExecutionState): void;
   showCompilerOutput(output: string): void;
 }
@@ -39,9 +40,18 @@ export class ExecutionSession {
         return;
       }
 
-      showCompilerOutput(output + '\nProgram running...');
-      this.runner = createRunner(hex);
+      const loaded = loadProgramMemory(hex);
+      if (loaded.ok === false) {
+        const message = `Intel HEX loading failed at line ${loaded.line}: ${loaded.reason}`;
+        showCompilerOutput(output ? `${output}\n${message}` : message);
+        this.setState('idle');
+        return;
+      }
+
+      showCompilerOutput(output);
+      this.runner = createRunner(loaded.program);
       this.runner.start();
+      showCompilerOutput(output + '\nProgram running...');
       this.setState('running');
     } catch (error) {
       this.reset();

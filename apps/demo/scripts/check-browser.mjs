@@ -33,18 +33,21 @@ try {
       `,
     }),
   );
+  const compileResponses = [
+    { stderr: 'Compilation failed', stdout: '', hex: '' },
+    { stderr: '', stdout: 'Compile diagnostics', hex: ':02000000FFCF31\n:00000001FF' },
+    { stderr: '', stdout: '', hex: ':02000000FFCF30\n:00000001FF' },
+  ];
   let attempts = 0;
   await page.route('https://hexi.wokwi.com/build', (route) => {
     const request = route.request();
     assert.equal(request.method(), 'POST');
     assert.match(request.postDataJSON().sketch, /void setup\(\)/);
-    attempts++;
+    const response = compileResponses[attempts++];
+    assert(response);
     return route.fulfill({
       headers: { 'access-control-allow-origin': '*' },
-      json:
-        attempts === 1
-          ? { stderr: 'Compilation failed', stdout: '', hex: '' }
-          : { stderr: '', stdout: '', hex: ':02000000FFCF30\n:00000001FF' },
+      json: response,
     });
   });
 
@@ -61,15 +64,29 @@ try {
   assert(await stop.isDisabled());
 
   await run.click();
+  const compilerOutput = page.locator('#compiler-output-text');
+  await compilerOutput
+    .getByText(/Intel HEX loading failed at line 1: Invalid record checksum/)
+    .waitFor();
+  assert.match(
+    await compilerOutput.textContent(),
+    /^Compile diagnostics\nIntel HEX loading failed/,
+  );
+  assert.equal(await page.getByText('Program running...').count(), 0);
+  assert.equal(await page.getByText(/^Simulation time:/).count(), 0);
+  assert(await run.isEnabled());
+  assert(await stop.isDisabled());
+
+  await run.click();
   await page.getByText(/^Simulation time:/).waitFor();
   assert(await run.isDisabled());
   assert(await stop.isEnabled());
   await stop.click();
   assert(await run.isEnabled());
   assert(await stop.isDisabled());
-  assert.equal(attempts, 2);
+  assert.equal(attempts, 3);
   assert.deepEqual(errors, []);
-  console.log('Chromium: 컴파일 실패 후 재실행과 빌드된 AVR8js 실행·중지 확인');
+  console.log('Chromium: 컴파일 실패, HEX 로딩 실패, 정상 재실행·중지 확인');
 } finally {
   await browser?.close();
   await new Promise((resolve, reject) =>
