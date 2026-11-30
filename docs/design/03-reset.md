@@ -69,9 +69,9 @@
 | `AVRSelfProgramming`       | SPMCSR, 페이지 버퍼, 명령 창, CPU 정지, MCUCR의 IVSEL·IVCE를 초기화한다. 진행 중인 플래시 작업은 끝낸다.                                                                    |
 | `AVREEPROM`                | 쓰기 중이면 쓰기를 계속하고 EEPE와 EEPM1:0을 완료까지 유지한다. 아니면 EECR을 0으로 둔다. EEDR, EEAR은 0이다.                                                               |
 | `AVRUSART`                 | UCSRnA `0x20`, UCSRnB 0, UCSRnC `0x06`, UBRRn 0이다. 송신 버퍼, 시프트 레지스터, 프레임 끝 이벤트를 버린다. 진행 중 수신, 수신 FIFO, 대기 칸, DOR 대기, 라인 버퍼도 버린다. |
-| `AVRSPI`                   | SPCR, SPSR, SPDR은 0이다. 전송 중 상태를 푼다.                                                                                                                              |
+| `AVRSPI`                   | SPCR, SPSR, SPDR과 송신 시프트는 0이다. 전송 중 상태를 풀고 세대 번호를 올린다.                                                                                             |
 | `AVRTWI`                   | TWSR `0xF8`, TWDR `0xFF`, TWAR `0xFE`, 나머지는 0이다. 동작 중이었으면 그 동작의 늦은 `complete*`를 무시한다. 슬레이브 세션과 진행 중 마스터 동작 종류를 비운다.            |
-| `AVRUSI`                   | 레지스터를 0으로 두고 데이터 핀의 덮어쓰기, open-collector, 풀업 끄기를 푼다.                                                                                               |
+| `AVRUSI`                   | 레지스터와 래치 값, 카운터 클록 선택을 0으로 둔다. DO·SDA·SCL 덮어쓰기와 열린 드레인, START 대기, START·넘침 홀드, 비교 일치 구독을 푼다.                                   |
 | `AVRWatchdog`              | "워치독과 WDRF" 절을 따른다.                                                                                                                                                |
 
 - `AVRAnalogComparator`는 리셋 전 ACIC가 1이었으면 `captureSink`의 소스를 끈다. 리셋 리스너가 없는 sink를 위한 호출이다.
@@ -123,7 +123,7 @@
 
 - CPU 클록 이벤트를 쓰지 않는 호스트(`setTimeout`, `Promise`)가 `completeTransfer`를 리셋 뒤에 부르면 그대로 적용된다.
 - TWI의 `complete*`에는 어느 동작의 완료인지 적는 인자가 없다. 새 동작을 시작한 뒤에 온 이전 동작의 완료는 구별하지 못한다.
-- `AVRTimer`, `AVRUSART`, `AVRSPI`의 `reset()`을 단독으로 부르면 그 주변장치만 되돌린다. 단독 호출은 SPI의 기본 `onByte`가 예약한 완료 이벤트를 지우지 않는다.
+- `AVRTimer`, `AVRUSART`, `AVRSPI`의 `reset()`을 단독으로 부르면 그 주변장치만 되돌린다. 단독 호출은 SPI의 기본 `onByte`가 예약한 완료 이벤트를 지우지 않는다. 그 이벤트는 세대 번호가 달라 아무것도 하지 않는다.
 - Brown-out Reset은 `cpu.reset(ResetCause.BrownOut)` 호출만 제공한다. 전압 모델과 BODS 시간 순서는 없다.
 - JTAG는 모델이 없다. `ResetCause.JTAG`는 설정에 플래그가 있으면 MCUSR에 기록한다.
 - 리셋 지연(tTOUT)은 `cpu.cycles`에 더하지 않는다.

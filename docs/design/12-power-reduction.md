@@ -16,12 +16,12 @@ PRR 비트로 주변장치 하나의 클록을 멈추는 계약이다. 소스는
 
 ## 칩별 비트
 
-| 칩         | 레지스터   | 구현 비트 | 연결한 비트                                                                      |
-| ---------- | ---------- | --------- | -------------------------------------------------------------------------------- |
-| ATmega328P | PRR(0x64)  | 0xEF      | PRTWI 7, PRTIM2 6, PRTIM0 5, PRTIM1 3, PRSPI 2, PRUSART0 1, PRADC 0              |
-| ATmega2560 | PRR0(0x64) | 0xEF      | 328P PRR과 같다                                                                  |
-| ATmega2560 | PRR1(0x65) | 0x3F      | PRTIM5 5, PRTIM4 4, PRTIM3 3, PRUSART3 2, PRUSART2 1, PRUSART1 0                 |
-| ATtiny85   | PRR(0x40)  | 0x0F      | PRTIM1 3(`ATtinyTimer1`), PRTIM0 2, PRADC 0(ADC와 비교기). PRUSI 1은 저장만 한다 |
+| 칩         | 레지스터   | 구현 비트 | 연결한 비트                                                         |
+| ---------- | ---------- | --------- | ------------------------------------------------------------------- |
+| ATmega328P | PRR(0x64)  | 0xEF      | PRTWI 7, PRTIM2 6, PRTIM0 5, PRTIM1 3, PRSPI 2, PRUSART0 1, PRADC 0 |
+| ATmega2560 | PRR0(0x64) | 0xEF      | 328P PRR과 같다                                                     |
+| ATmega2560 | PRR1(0x65) | 0x3F      | PRTIM5 5, PRTIM4 4, PRTIM3 3, PRUSART3 2, PRUSART2 1, PRUSART1 0    |
+| ATtiny85   | PRR(0x40)  | 0x0F      | PRTIM1 3(`ATtinyTimer1`), PRTIM0 2, PRUSI 1, PRADC 0(ADC와 비교기)  |
 
 - 근거는 ATmega328P 10.11.3, ATmega2560 11.10.2·11.10.3, ATtiny85 7.5.2다.
 - ATmega328P·2560의 비교기 설정에는 `powerReduction`이 없다. PRADC는 비교기를 멈추지 않고 MUX 입력만 끊는다.
@@ -91,12 +91,13 @@ PRR 비트로 주변장치 하나의 클록을 멈추는 계약이다. 소스는
 - ADEN=1에서 PRADC를 켜면 ADC는 그 상태로 멈춘다. 데이터시트는 먼저 ADEN을 끄라고만 적는다. 멈춘 동안의 자동 트리거와 슬립 진입 변환 시작은 무시한다.
 - ATmega328P·2560에서 PRADC=1이면 `AVRADC.comparatorMux`는 `null`이고 비교기 음입력은 AIN1이다. 데이터시트는 MUX를 쓸 수 없다고만 적는다. PRADC가 바뀌면 MUX 리스너를 부른다.
 - ATtiny85에서 PRADC=1이면 비교기의 ACO 동기화가 멈춘다. 7.5.2의 "can not be used"를 이렇게 해석했다. ACSR 접근은 막지 않는다.
-- `AVRUSART.writeByte`로 넣은 바이트는 멈춘 동안 수신을 끝내지 않는다. 호스트가 부르는 `AVRSPI.completeTransfer`, `AVRTWI.complete*`, `AVRTWI.completeArbitrationLost`는 막지 않는다.
+- `AVRUSART.writeByte`로 넣은 바이트는 멈춘 동안 수신을 끝내지 않는다. 호스트가 부르는 `AVRSPI.completeTransfer`, `AVRTWI.complete*`, `AVRTWI.completeArbitrationLost`는 막지 않는다. `AVRSPI.slaveTransfer`는 막는다.
 - PRTWI=1이면 `AVRTWI`의 `bus*`는 외부 마스터에 응답하지 않는다. TWINT=1이면 SCL을 잡은 것으로 답한다. 데이터시트는 멈춘 TWI의 주소 인식을 적지 않았다.
+- PRSPI=1이면 `AVRSPI.slaveTransfer`는 0xFF를 돌려주고 상태를 바꾸지 않는다. SS 하강은 모드 오류를 만들지 않고 풀린 뒤 다시 보지 않는다.
+- PRUSI=1이면 USI의 레지스터 쓰기, 시작·정지 검출, USCK·DI 에지, 비교 일치 클록을 무시한다. 이미 건 DO·SDA 출력, SCL 홀드, 열린 드레인은 남는다. 풀린 뒤 USIDC는 다음 USIDR 변화나 DI 에지에서 맞춘다.
 
 ## 모델에 없는 것
 
-- PRUSI. 비트는 저장하지만 `AVRUSI`를 멈추지 않는다.
 - Timer2의 비동기 모드와 AS2. PRTIM2는 AS2와 상관없이 Timer2를 멈춘다.
 - Timer0·1의 공유 프리스케일러 위상.
 - 다시 켠 모듈을 다시 초기화하라는 권고의 재현. 풀면 이전 상태에서 이어간다.

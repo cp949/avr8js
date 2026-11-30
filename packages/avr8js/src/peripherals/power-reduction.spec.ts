@@ -25,6 +25,7 @@ import { AVRTimer } from './timer';
 import { ATtinyTimer1 } from './timer-attiny';
 import { AVRTWI, NoopTWIEventHandler } from './twi';
 import { AVRUSART, USARTConfig } from './usart';
+import { AVRUSI } from './usi';
 
 const SREG = 95;
 const I = 0x80;
@@ -636,6 +637,23 @@ describe('통신 정지', () => {
     expect(cpu.data[SPSR] & SPIF).toBe(SPIF);
   });
 
+  it('에뮬레이터 정책: PRSPI=1이면 slaveTransfer가 0xFF이고 SS 하강도 MSTR을 지우지 않는다', () => {
+    const cpu = createCpu(atmega328p);
+    const portB = new AVRIOPort(cpu, atmega328p.ports.portB);
+    const spi = new AVRSPI(cpu, atmega328p.spi, 16e6);
+    cpu.writeData(SPCR, 0x40); // SPE
+    cpu.writeData(PRR, PRSPI);
+    expect([spi.slaveTransfer(0x33), cpu.data[SPSR] & SPIF]).toEqual([0xff, 0]);
+
+    cpu.writeData(PRR, 0);
+    portB.setPin(2, true); // SS
+    cpu.writeData(SPCR, SPE_MSTR);
+    cpu.writeData(PRR, PRSPI);
+    portB.setPin(2, false);
+    cpu.writeData(PRR, 0);
+    expect([cpu.data[SPCR], cpu.data[SPSR] & SPIF]).toEqual([SPE_MSTR, 0]);
+  });
+
   it('정지 중 TWCR의 START와 TWBR 쓰기는 무시된다', () => {
     const cpu = createCpu(atmega328p);
     const twi = new AVRTWI(cpu, atmega328p.twi, 16e6);
@@ -687,6 +705,54 @@ describe('통신 정지', () => {
     run(cpu, 1);
 
     expect(released.count).toBe(1);
+  });
+});
+
+describe('USI 정지', () => {
+  const PORTB = 0x38;
+  const DDRB = 0x37;
+  const PINB = 0x36;
+  const USICR = 0x2d;
+  const USISR = 0x2e;
+  const USIDR = 0x2f;
+  const PRUSI = 0x02;
+  const USIWM1 = 0x20;
+  const USICS1 = 0x08;
+  const USISIF = 0x80;
+
+  it('에뮬레이터 정책: PRUSI=1이면 레지스터 쓰기와 START·USCK 에지를 무시하고 이미 건 SDA low와 SCL 홀드를 유지한다', () => {
+    const cpu = createCpu(attiny85);
+    const port = new AVRIOPort(cpu, attiny85.ports.portB);
+    new AVRUSI(cpu, port, attiny85.usi);
+    port.setPin(0, true); // 버스 풀업
+    port.setPin(2, true);
+    cpu.writeData(PORTB, 0x05);
+    cpu.writeData(DDRB, 0x04); // SCL 출력
+    cpu.writeData(USICR, USIWM1 | USICS1);
+    cpu.writeData(USISR, 0xf0);
+    const registers = () => [cpu.data[USICR], cpu.data[USISR], cpu.data[USIDR]];
+    const before = registers();
+
+    cpu.writeData(TINY_PRR, PRUSI);
+    cpu.writeData(USICR, 0);
+    cpu.writeData(USIDR, 0x80);
+    port.setPin(0, false); // START
+    port.setPin(2, false); // USCK 펄스
+    port.setPin(2, true);
+    expect(registers()).toEqual(before);
+
+    cpu.writeData(TINY_PRR, 0);
+    port.setPin(0, true);
+    cpu.writeData(USISR, 0xf0);
+    port.setPin(0, false); // START
+    port.setPin(2, false); // 홀드
+    cpu.writeData(DDRB, 0x05); // USIDR=0이라 SDA는 low다.
+    cpu.writeData(TINY_PRR, PRUSI);
+    cpu.writeData(USISR, USISIF);
+    cpu.writeData(USIDR, 0x80);
+    port.setPin(0, true);
+    port.setPin(2, true);
+    expect(cpu.data[PINB] & 0x05).toBe(0);
   });
 });
 

@@ -1414,7 +1414,7 @@ describe('MCUCR.PUD', () => {
   it('USI 2선 모드가 풀업을 끈 핀은 PUD가 바뀌어도 알리지 않는다', () => {
     const cpu = new CPU(new Uint16Array(16));
     const portB = new AVRIOPort(cpu, attiny85.ports.portB);
-    new AVRUSI(cpu, portB, 0x36, 0, 2);
+    new AVRUSI(cpu, portB, attiny85.usi);
     const listener = vi.fn();
     portB.addListener(listener);
     cpu.writeData(PORTB_TINY, 0x05); // PB0(SDA)과 PB2(SCL)
@@ -1462,5 +1462,78 @@ describe('MCUCR.PUD', () => {
     portB.addListener(listener);
     cpu.writeData(MCUCR, PUD);
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
+
+// 10.2.4, Table 15-1: USI 2선 모드의 SDA·SCL은 열린 드레인이다. DDR=1이면 PIN은 출력과 외부 레벨의 AND다.
+// 호스트는 버스 풀업을 setPin(pin, true)로 준다.
+describe('열린 드레인 핀', () => {
+  const TINY_PINB = 0x36;
+  const TINY_DDRB = 0x37;
+  const TINY_PORTB = 0x38;
+  const TINY_PCMSK = 0x35;
+  const GIFR = 0x5a;
+  const GIMSK = 0x5b;
+  const PCIF = 1 << 5;
+  const USICR = 0x2d;
+  const USIWM1 = 1 << 5;
+  const USIWM0 = 1 << 4;
+  const SCL = 2;
+
+  /** USI가 붙은 ATtiny85 포트 B */
+  function createTiny() {
+    const cpu = new CPU(new Uint16Array(16));
+    const portB = new AVRIOPort(cpu, attiny85.ports.portB);
+    new AVRUSI(cpu, portB, attiny85.usi);
+    return { cpu, portB };
+  }
+
+  it('출력 1이면 외부 레벨을, 출력 0이면 low를 읽고 외부 low가 에지와 PCINT를 만들며 풀면 출력 값을 읽는다', () => {
+    const { cpu, portB } = createTiny();
+    const edges = vi.fn();
+    portB.addPinEdgeListener(SCL, edges);
+    cpu.writeData(GIMSK, PCIF);
+    cpu.writeData(TINY_PCMSK, 1 << SCL);
+    cpu.writeData(TINY_DDRB, 1 << SCL);
+    cpu.writeData(TINY_PORTB, 1 << SCL);
+    cpu.writeData(USICR, USIWM1);
+    const scl = () => cpu.data[TINY_PINB] & (1 << SCL);
+    expect(scl()).toBe(0); // 버스 풀업이 없다.
+
+    portB.setPin(SCL, true);
+    expect(scl()).toBe(1 << SCL);
+    cpu.writeData(GIFR, PCIF);
+    portB.setPin(SCL, false);
+    expect([scl(), cpu.data[GIFR] & PCIF]).toEqual([0, PCIF]);
+    expect(edges).toHaveBeenLastCalledWith(false);
+
+    portB.setPin(SCL, true);
+    cpu.writeData(TINY_PORTB, 0);
+    expect(scl()).toBe(0);
+
+    cpu.writeData(TINY_PORTB, 1 << SCL);
+    portB.setPin(SCL, false);
+    cpu.writeData(USICR, 0);
+    expect(scl()).toBe(1 << SCL);
+  });
+
+  it('2선 모드로 바꾸거나 풀어 pinState가 바뀌면 GPIOListener를 한 번 부르고 바뀌는 핀이 없으면 부르지 않는다', () => {
+    const { cpu, portB } = createTiny();
+    cpu.writeData(TINY_PORTB, 0x05); // SDA와 SCL의 풀업
+    const listener = vi.fn();
+    portB.addListener(listener);
+
+    cpu.writeData(USICR, USIWM1);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenLastCalledWith(0x05, 0x05);
+    cpu.writeData(USICR, USIWM1 | USIWM0);
+    expect(listener).toHaveBeenCalledTimes(1);
+    cpu.writeData(USICR, 0);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    cpu.writeData(TINY_PORTB, 0);
+    listener.mockClear();
+    cpu.writeData(USICR, USIWM1);
+    expect(listener).not.toHaveBeenCalled();
   });
 });

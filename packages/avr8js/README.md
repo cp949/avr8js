@@ -104,7 +104,7 @@ while (cpu.cycles < 1_600_000) {
 | USART            | `AVRUSART`            | `usarts.usart0`                   |
 | SPI              | `AVRSPI`              | `spi`                             |
 | TWI(I2C)         | `AVRTWI`              | `twi`                             |
-| USI              | `AVRUSI`              | 없음. 포트와 핀 번호를 받는다     |
+| USI              | `AVRUSI`              | 없음. `attiny85.usi`              |
 | ADC              | `AVRADC`              | `adc`                             |
 | 아날로그 비교기  | `AVRAnalogComparator` | `comparator`                      |
 | EEPROM           | `AVREEPROM`           | `eeprom`                          |
@@ -230,7 +230,36 @@ twi.busStart();
 twi.busAddress(0x50, false); // 'ack'이면 TWSR 0x60
 ```
 
-- `AVRUSI`의 USISIF와 USIOIF는 펌웨어가 1을 써야 지워진다.
+- `AVRSPI`의 슬레이브는 `slaveTransfer(mosi)`로 외부 마스터를 흉내 내 구동한다. 호출 안에서 한 바이트를 맞바꾸고 펌웨어가 SPDR에 쓴 바이트를 돌려준다.
+  - 받은 바이트는 SPDR 읽기로 보이고 SPIF가 선다. 펌웨어가 SPDR을 다시 쓰지 않으면 다음 전송은 받은 바이트를 내보낸다.
+  - SPE=0, MSTR=1, 마스터 전송 중, Idle 밖 슬립, PRSPI=1, SS high이면 0xFF를 돌려주고 아무것도 바꾸지 않는다.
+  - SS는 칩 설정의 `spi.slaveSelect`(ATmega328P PB2, ATmega2560 PB0)이고 `setPin`으로 준다.
+  - SPDR 쓰기는 다음 전송에서 내보낼 바이트만 바꾼다. SPDR 읽기는 받은 바이트다.
+- 경고: SS 핀의 포트를 만들었으면 마스터의 SS가 입력이고 low일 때 MSTR이 지워지고 SPIF가 선다(모드 오류). 마스터로 쓰려면 펌웨어가 SS를 출력으로 두거나 호스트가 `setPin(SS, true)`로 high를 준다.
+
+```js
+// 외부 마스터가 SS(PB2)를 내리고 0x33을 보낸다.
+portB.setPin(2, false);
+const miso = spi.slaveTransfer(0x33); // 펌웨어가 SPDR에 쓴 바이트
+```
+
+- `AVRUSI`는 `new AVRUSI(cpu, portB, attiny85.usi)`로 만든다.
+  - 3선 모드는 DO(PB1)에 출력을 낸다. 2선 모드는 SDA(PB0)에 출력을 내고 SCL(PB2)을 잡는다. 두 모드 모두 PORTB 레지스터를 바꾸지 않는다.
+  - 클록원은 USICLK 스트로브, Timer/Counter0 Compare Match A, USCK 핀 에지다. 외부 클록은 샘플 에지에서 시프트하고 두 에지를 센다.
+  - 외부 클록의 출력은 래치를 거쳐 샘플 에지의 반대 에지에서 바뀐다.
+  - 2선 모드는 SCL이 high인 동안의 SDA 하강을 START(USISIF), 상승을 STOP(USIPF)으로 검출한다. START 뒤 첫 SCL 하강과 USIWM=11의 카운터 넘침에서 SCL을 잡는다.
+  - USISIF와 USIOIF는 펌웨어가 1을 써야 지워지고 그때 SCL 홀드가 풀린다.
+- 경고: 2선 모드의 SDA·SCL은 열린 드레인이다. 호스트가 `setPin(pin, true)`로 버스 풀업을 주지 않으면 놓인 선이 low로 읽혀 SCL high를 기다리는 펌웨어가 멈춘다.
+
+```js
+// ATtiny85 USI 2선 슬레이브. 펌웨어는 USICR=USISIE|USIWM1|USICS1로 START를 기다린다.
+new AVRUSI(cpu, portB, attiny85.usi);
+portB.setPin(0, true); // SDA 버스 풀업
+portB.setPin(2, true); // SCL 버스 풀업
+portB.setPin(0, false); // START. USISIF가 선다.
+portB.setPin(2, false); // 첫 SCL 하강. 펌웨어가 USISIF를 지울 때까지 SCL이 low로 잡힌다.
+portB.setPin(2, true); // 마스터가 SCL을 놓아도 홀드 동안 PIN은 low다.
+```
 
 상태 전이는 [외부 인터럽트와 직렬 통신의 내부 상태](https://github.com/cp949/avr8js/blob/main/docs/design/06-serial-and-external-interrupt.md)에 있다.
 
@@ -253,6 +282,8 @@ MCUCR의 PUD를 1로 쓰면 모든 포트의 내부 풀업이 꺼진다.
 - `pinState`는 `PinState.InputPullUp` 대신 `PinState.Input`을 돌려준다.
 - PUD가 바뀌어 핀 상태가 달라진 포트는 `port.addListener`의 리스너를 부른다. 출력 값은 그대로라 두 인자가 같다.
 - 위치는 포트 설정의 `pullUpDisable`이다. 직접 만든 포트 설정에 없으면 PUD를 보지 않는다.
+
+USI 2선 모드의 SDA·SCL처럼 열린 드레인인 출력 핀의 PIN은 출력 값과 `setPin` 값의 AND다. 버스 풀업은 `setPin(pin, true)`로 준다.
 
 ## 입력 캡처
 
@@ -462,7 +493,8 @@ Idle 밖의 모드는 주변장치의 클록을 멈춘다. 깨면 멈춘 곳에�
 - 칩 설정의 `sleep.startUpCycles`만큼 지난 뒤에 클록이 다시 돈다. Power-down과 Power-save는 16384, Standby와 Extended Standby는 6이고 CLKPR 분주비로 나눈다. 16384는 퓨즈 low 바이트 0xFF(크리스털)의 값이다. CKSEL·SUT 퓨즈는 읽지 않으므로 다른 클록은 `{ ...sleep, startUpCycles }`로 바꾼다.
 - 기동 중에 low 레벨 요청이 사라지면 인터럽트 없이 SLEEP 다음 명령을 실행한다.
 - ATmega328P와 ATtiny85는 MCUCR의 BODS·BODSE 시간 순서와 자동 지움을 흉내 낸다. BOD 전압 모델은 없다.
-- Timer2의 비동기 모드와 USI 시작 조건의 깨움은 에뮬레이션하지 않는다.
+- ATtiny85의 USI 시작 조건은 Power-down과 ADC Noise Reduction에서도 깨운다. 깨는 동안 SCL을 잡는다.
+- Timer2의 비동기 모드는 에뮬레이션하지 않는다.
 
 상태 전이와 깨움 순서는 [슬립과 CPU 정지](https://github.com/cp949/avr8js/blob/main/docs/design/10-sleep.md)에 있다.
 
@@ -479,13 +511,13 @@ new AVRTimer(cpu, atmega328p.timers.timer0);
 cpu.writeData(0x64, 0x20); // PRR의 PRTIM0. Timer0이 멈춘다.
 ```
 
-- 멈출 수 있는 주변장치는 설정에 `powerReduction`이 있는 타이머, `ATtinyTimer1`, USART, SPI, TWI, ADC, ATtiny85의 비교기다. 칩 설정 묶음에 값이 들어 있다.
+- 멈출 수 있는 주변장치는 설정에 `powerReduction`이 있는 타이머, `ATtinyTimer1`, USART, SPI, TWI, USI, ADC, ATtiny85의 비교기다. 칩 설정 묶음에 값이 들어 있다.
 - 멈춘 동안 진행 중인 카운트, 송수신, 전송, 변환은 그 자리에서 멈춘다. 비트를 0으로 쓰면 남은 시간만큼 이어 간다.
 - 멈춘 동안 그 주변장치의 레지스터 쓰기는 무시된다. 읽기는 `cpu.data` 값을 돌려주고 부수 효과가 없다.
 - 멈춘 주변장치는 새 인터럽트 플래그를 세우지 않는다. 멈추기 전에 선 요청은 I=1이면 진입한다.
 - 슬립과 함께 쓰면 둘 중 하나라도 멈추게 하면 멈춘다. 깨어도 PRR로 멈춘 주변장치는 계속 멈춘다.
 - ATmega328P·2560의 PRADC는 비교기의 ADC MUX 입력을 끊는다. 그동안 음입력은 AIN1이다.
-- PRUSI는 값만 저장하고 USI를 멈추지 않는다. Timer2의 비동기 모드가 없어 PRTIM2는 항상 Timer2를 멈춘다.
+- Timer2의 비동기 모드가 없어 PRTIM2는 항상 Timer2를 멈춘다.
 
 데이터시트에 없는 동작의 정책과 리셋 순서는 [PRR의 모듈 정지](https://github.com/cp949/avr8js/blob/main/docs/design/12-power-reduction.md)에 있다.
 
@@ -578,12 +610,12 @@ console.log('9ms 이상:', cpu.cycles > 144_000);
 
 ## 핀 출력 덮어쓰기
 
-타이머의 출력 비교와 USI의 데이터 출력은 PORT 레지스터를 바꾸지 않고 핀 출력을 대신한다. 덮어쓰기는 주변장치별로 따로 기록하므로 한 주변장치가 출력을 꺼도 다른 주변장치의 출력은 남는다. 덮어쓰기를 직접 거는 API는 공개하지 않는다.
+타이머의 출력 비교와 USI의 출력은 PORT 레지스터를 바꾸지 않고 핀 출력을 대신한다. 덮어쓰기는 주변장치별로 따로 기록하므로 한 주변장치가 출력을 꺼도 다른 주변장치의 출력은 남는다. 덮어쓰기를 직접 거는 API는 공개하지 않는다.
 
 - `AVRPortConfig.overrideRules`는 한 핀을 둘 이상이 덮어쓸 때의 합성 규칙이다. 값은 핀의 비트 마스크다.
   - `modulatorPins`: PORT 비트가 0이면 AND, 1이면 OR이다. `atmega2560`의 PB7(OC0A·OC1C)이 해당한다.
   - `orPins`: PORT 비트와 상관없이 OR이다.
-- `AVRUSI`의 출력은 `dataPin`에 나온다. 3선 모드는 USIDR bit 7을 내고, 2선 모드는 USIDR bit 7이나 PORT 비트가 0이면 low를 낸다.
+- `AVRUSI`의 3선 모드는 DO(PB1)에 USIDR bit 7을 낸다. 2선 모드의 SDA(PB0)는 USIDR bit 7이나 PORT 비트가 0이면 low이고, SCL(PB2)은 홀드 동안 low다.
 
 합성 규칙은 [핀 출력 덮어쓰기](https://github.com/cp949/avr8js/blob/main/docs/design/05-pin-override.md)에 있다.
 
@@ -698,11 +730,10 @@ while (cpu.cycles < 100) {
 ```
 
 - Timer1은 `AVRTimer`가 아니라 `ATtinyTimer1`로 만든다.
-- USI는 설정 객체가 없다. `new AVRUSI(cpu, portB, ports.portB.PIN, dataPin, clockPin)`으로 만든다.
+- USI는 `new AVRUSI(cpu, portB, attiny85.usi)`로 만든다([직렬 통신](#직렬-통신)).
 - 자기 프로그래밍은 SELFPRGEN 퓨즈(`extended` bit 0)를 프로그램해야 동작한다([자기 프로그래밍](#자기-프로그래밍spm)).
 - `eeprom`의 쓰기·지우기 시간은 8MHz 기준의 사이클 수다. 다른 주파수로 실행하면 `eraseCycles`와 `writeCycles`를 바꾼다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
-  - PRR의 PRUSI([전력 감소](#전력-감소)).
   - Timer1의 PLL 클록과 데드타임 발생기, 반전 출력(OC1A·OC1B의 상보 핀).
 
 ## avr8js에서 옮겨 오기
@@ -738,6 +769,7 @@ import { CPU, avrInstruction } from '@cp949/avr8js';
 | `port.externalClockListeners[pin] = listener`                           | `port.addPinEdgeListener(pin, listener)`               |
 | `ExternalClockListener` 타입                                            | `PinEdgeListener`                                      |
 | `port.timerOverridePin(pin, mode)`, `port.openCollector`                | 없음. 라이브러리 내부 API다.                           |
+| `new AVRUSI(cpu, port, portPin, dataPin, clockPin)`                     | `new AVRUSI(cpu, port, attiny85.usi)`                  |
 
 `attinyTimer1Config`는 `attiny85.attinyTimer1`로 옮겼다.
 

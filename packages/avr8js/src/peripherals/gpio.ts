@@ -173,20 +173,8 @@ export class AVRIOPort {
   private lastValue: u8 = 0;
   private lastDdr: u8 = 0;
   private lastPin: u8 = 0;
-
-  /**
-   * 열린 드레인으로 동작하는 핀의 비트 마스크. USI의 2선 모드가 정한다.
-   *
-   * @internal
-   */
-  openCollector: u8 = 0;
-
-  /**
-   * 내부 풀업이 꺼진 핀의 비트 마스크. USI의 2선 모드가 정한다.
-   *
-   * @internal
-   */
-  pullUpDisabled: u8 = 0;
+  // 열린 드레인 핀. high를 내지 않고 놓으며 내부 풀업이 꺼진다. USI의 2선 모드가 정한다.
+  private openDrain: u8 = 0;
 
   constructor(
     private cpu: CPU,
@@ -364,7 +352,7 @@ export class AVRIOPort {
     const bitMask = 1 << index;
     const pullUp = this.pullUps() & bitMask;
     const openState = pullUp ? PinState.InputPullUp : PinState.Input;
-    const highValue = this.openCollector & bitMask ? openState : PinState.High;
+    const highValue = this.openDrain & bitMask ? openState : PinState.High;
     if (ddr & bitMask) {
       return this.lastValue & bitMask ? highValue : PinState.Low;
     } else {
@@ -383,6 +371,43 @@ export class AVRIOPort {
       this.pinValue |= bitMask;
     }
     this.updatePinRegister(this.cpu.data[this.portConfig.DDR]);
+  }
+
+  /**
+   * 열린 드레인 핀을 정한다. USI의 2선 모드가 SDA와 SCL에 쓴다.
+   *
+   * - 열린 드레인 핀은 high를 내지 않고 놓는다. 내부 풀업이 꺼진다.
+   * - DDR=1이면 PIN은 출력 값과 `setPin` 값의 AND다. 호스트는 버스 풀업을 `setPin(pin, true)`로 준다.
+   * - `pinState`가 바뀌는 핀이 있으면 `GPIOListener`를 출력 값 두 개로 부른다.
+   *
+   * @param mask 열린 드레인 핀의 비트 마스크
+   * @internal
+   */
+  setOpenDrain(mask: u8) {
+    const changed = (this.openDrain ^ mask) & 0xff;
+    if (!changed) {
+      return;
+    }
+    const before = this.pinStates(changed);
+    this.openDrain = mask;
+    this.updatePinRegister(this.cpu.data[this.portConfig.DDR]);
+    if (this.pinStates(changed) !== before) {
+      const { lastValue } = this;
+      for (const listener of this.listeners) {
+        listener(lastValue, lastValue);
+      }
+    }
+  }
+
+  // 핀마다 2비트로 묶은 pinState. 상태가 바뀌었는지 비교하는 데만 쓴다.
+  private pinStates(mask: u8) {
+    let states = 0;
+    for (let pin = 0; pin < 8; pin++) {
+      if (mask & (1 << pin)) {
+        states |= this.pinState(pin) << (pin * 2);
+      }
+    }
+    return states;
   }
 
   /**
@@ -484,7 +509,7 @@ export class AVRIOPort {
     if (pullUpDisable && data[pullUpDisable.register] & pullUpDisable.mask) {
       return 0;
     }
-    return data[PORT] & ~this.pullUpDisabled;
+    return data[PORT] & ~this.openDrain;
   }
 
   // pinState는 PUD를 직접 읽는다. 훅은 상태가 바뀐 것을 리스너에 알리는 데만 쓴다.
@@ -520,10 +545,8 @@ export class AVRIOPort {
     if (portConfig.pullUpDisable?.register !== register) {
       return;
     }
-    const ddr = cpu.data[portConfig.DDR];
-    // 입력 핀과 열린 드레인이 high를 내는 핀의 상태가 풀업에 달려 있다.
-    const open = ~ddr | (this.openCollector & lastValue);
-    if (cpu.data[portConfig.PORT] & ~this.pullUpDisabled & open & 0xff) {
+    // 입력 핀의 상태가 풀업에 달려 있다. 열린 드레인 핀은 풀업이 꺼져 있어 바뀌지 않는다.
+    if (cpu.data[portConfig.PORT] & ~this.openDrain & ~cpu.data[portConfig.DDR] & 0xff) {
       for (const listener of this.listeners) {
         listener(lastValue, lastValue);
       }
@@ -587,6 +610,10 @@ export class AVRIOPort {
 
   private updatePinRegister(ddr: u8) {
     let newPin = (this.pinValue & ~ddr) | (this.lastValue & ddr);
+    if (this.openDrain) {
+      // 열린 드레인 출력은 외부 레벨과 AND다. 입력 핀은 이미 외부 레벨이다.
+      newPin &= this.pinValue | ~this.openDrain;
+    }
     if (this.disabledInputs) {
       newPin &= ~(this.disabledInputs & ~this.pinChangeInputs());
     }

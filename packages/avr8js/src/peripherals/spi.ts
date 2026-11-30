@@ -3,6 +3,7 @@
 
 import { AVRInterruptConfig, CPU, ClockDomain } from '../cpu/cpu';
 import { u16, u8 } from '../types';
+import type { AVRIOPort } from './gpio';
 import type { PowerReductionBit } from './power-reduction';
 import { clearRegisters } from './reset';
 
@@ -15,6 +16,9 @@ export interface SPIConfig {
 
   /** SPI를 멈추는 PRR 비트. 없으면 `AVRPowerReduction`이 멈추지 않는다. */
   powerReduction?: PowerReductionBit;
+
+  /** SS 핀. `port`는 PORT 레지스터 주소다. 없으면 SS를 보지 않는다. */
+  slaveSelect?: { port: u16; pin: u8 };
 }
 
 // Register bits:
@@ -49,14 +53,24 @@ export class AVRSPI {
    * It should call `completeTransfer()` within `transferCycles` CPU cycles.
    */
   public onByte: SPIByteTransferCallback = (value) => {
+    // 모드 오류나 리셋이 전송을 끝내면 세대가 바뀌어 이 완료는 아무것도 하지 않는다.
+    const generation = this.generation;
     const valueIn = this.onTransfer(value);
-    const complete = () => this.completeTransfer(valueIn);
+    const complete = () => {
+      if (generation === this.generation) {
+        this.completeTransfer(valueIn);
+      }
+    };
     this.cpu.addDomainClockEvent(complete, this.transferCycles, ClockDomain.IO | this.powerDomain);
   };
 
   private readonly powerDomain = this.cpu.powerReductionDomain(this.config.powerReduction);
 
   private transmissionActive = false;
+  // 다음 전송에서 내보낼 바이트. SPDR 쓰기가 정하고 cpu.data[SPDR]는 수신 버퍼다(19.2).
+  private transmitShift: u8 = 0;
+  // 마스터 전송 시작, 모드 오류, 리셋마다 오른다.
+  private generation = 0;
   // 플래그가 선 SPSR을 읽으면 켠다. 다음 SPDR 접근에서 SPIF와 WCOL을 지운다.
   private clearFlagsOnAccess = false;
 
@@ -98,26 +112,31 @@ export class AVRSPI {
         return true;
       }
       this.accessDataRegister();
-      if (!(cpu.data[SPCR] & SPCR_SPE)) {
-        // SPI not enabled, ignore write
-        return;
-      }
-
       // Write collision
       if (this.transmissionActive) {
         cpu.data[SPSR] |= SPSR_WCOL;
         return true;
       }
-
-      this.transmissionActive = true;
-      this.onByte(value);
+      // 쓴 값은 송신 시프트에만 들어간다.
+      // 에뮬레이터 정책: SPE=0에서 쓴 값도 송신 시프트에 들어간다.
+      this.transmitShift = value;
+      // 슬레이브는 외부 마스터의 클록을 기다린다(19.2).
+      if ((cpu.data[SPCR] & (SPCR_SPE | SPCR_MSTR)) === (SPCR_SPE | SPCR_MSTR)) {
+        this.transmissionActive = true;
+        this.generation++;
+        this.onByte(value);
+      }
       return true;
     });
     cpu.addWriteHook(SPCR, 0xff, (value: u8) => {
       if (isStopped()) {
         return true;
       }
+      cpu.data[SPCR] = value;
       this.cpu.updateInterruptEnable(this.SPI, value);
+      // 19.5.1 Bit 4: SS 입력이 low인 동안 MSTR을 쓰면 바로 지워진다.
+      this.checkModeFault();
+      return true;
     });
     cpu.addWriteHook(SPSR, 0xff, (value: u8) => {
       if (isStopped()) {
@@ -128,12 +147,15 @@ export class AVRSPI {
       return true;
     });
     cpu.addResetListener(() => this.reset());
+    this.connectSlaveSelect();
   }
 
   /** 레지스터와 전송 상태를 초기값으로 되돌린다. `CPU.reset()`이 호출한다. */
   reset() {
     const { SPCR, SPSR, SPDR } = this.config;
     this.transmissionActive = false;
+    this.transmitShift = 0;
+    this.generation++;
     this.clearFlagsOnAccess = false;
     this.cpu.clearInterrupt(this.SPI);
     clearRegisters(this.cpu, SPCR, SPSR, SPDR);
@@ -147,20 +169,112 @@ export class AVRSPI {
     }
   }
 
+  // SS 핀의 하강 에지를 구독한다. 포트가 나중에 생기면 그때 구독한다.
+  private connectSlaveSelect() {
+    const { cpu } = this;
+    const { slaveSelect } = this.config;
+    if (!slaveSelect) {
+      return;
+    }
+    const connect = (port: AVRIOPort) => {
+      port.addPinEdgeListener(slaveSelect.pin, (value) => {
+        // 에뮬레이터 정책: 클록이 멈춘 동안의 하강은 무시하고 풀린 뒤 다시 보지 않는다.
+        if (!value && !(cpu.stoppedClocks & (ClockDomain.IO | this.powerDomain))) {
+          this.checkModeFault();
+        }
+      });
+    };
+    const port = cpu.gpioByPort[slaveSelect.port];
+    if (port) {
+      connect(port);
+    } else {
+      cpu.portAttachedListeners.add((attached) => {
+        if (attached.portConfig.PORT === slaveSelect.port) {
+          connect(attached);
+        }
+      });
+    }
+  }
+
+  // SS 핀의 PIN 값. 설정이나 포트가 없으면 선택된 것으로 보고 low다.
+  private slaveSelectHigh() {
+    const { slaveSelect } = this.config;
+    const port = slaveSelect && this.cpu.gpioByPort[slaveSelect.port];
+    return !!port && !!(this.cpu.data[port.portConfig.PIN] & (1 << slaveSelect.pin));
+  }
+
+  // 19.3.2: 마스터의 SS 입력이 low면 MSTR을 지우고 SPIF를 세운다.
+  // 에뮬레이터 정책: SPE=0이면 모드 오류가 없다. 진행 중인 전송은 끝난다.
+  private checkModeFault() {
+    const { cpu } = this;
+    const { SPCR, slaveSelect } = this.config;
+    const port = slaveSelect && cpu.gpioByPort[slaveSelect.port];
+    if (!port || (cpu.data[SPCR] & (SPCR_SPE | SPCR_MSTR)) !== (SPCR_SPE | SPCR_MSTR)) {
+      return;
+    }
+    const pinMask = 1 << slaveSelect.pin;
+    const { DDR, PIN } = port.portConfig;
+    if (cpu.data[DDR] & pinMask || cpu.data[PIN] & pinMask) {
+      return;
+    }
+    cpu.data[SPCR] &= ~SPCR_MSTR;
+    this.transmissionActive = false;
+    this.generation++;
+    this.raiseFlag();
+  }
+
+  // SPIF를 세운다. 읽었던 플래그가 벡터 진입으로 이미 지워졌으면 그 읽기는 새 SPIF에 적용하지 않는다.
+  private raiseFlag() {
+    if (!(this.cpu.data[this.config.SPSR] & (SPSR_SPIF | SPSR_WCOL))) {
+      this.clearFlagsOnAccess = false;
+    }
+    this.cpu.setInterruptFlag(this.SPI);
+  }
+
+  // 받은 바이트를 수신 버퍼와 송신 시프트에 둔다. 두 시프트 레지스터가 값을 맞바꾼다(19.2).
+  private receive(byte: number) {
+    this.cpu.data[this.config.SPDR] = byte;
+    this.transmitShift = byte & 0xff;
+    this.raiseFlag();
+  }
+
   /**
    * Completes an SPI transaction. Call this method only from the `onByte` callback.
    *
    * @param receivedByte Byte read from the SPI MISO line.
    */
   completeTransfer(receivedByte: number) {
-    const { SPDR } = this.config;
-    this.cpu.data[SPDR] = receivedByte;
-    // 읽었던 플래그가 벡터 진입으로 이미 지워졌으면 그 읽기는 새 SPIF에 적용하지 않는다.
-    if (!(this.cpu.data[this.config.SPSR] & (SPSR_SPIF | SPSR_WCOL))) {
-      this.clearFlagsOnAccess = false;
-    }
-    this.cpu.setInterruptFlag(this.SPI);
+    this.receive(receivedByte);
     this.transmissionActive = false;
+  }
+
+  /**
+   * 외부 마스터가 슬레이브와 한 바이트를 주고받는다. 호출 안에서 전송이 끝난다.
+   * 받은 바이트는 SPDR 읽기로 보이고 SPIF가 선다. 다음 전송은 펌웨어가 SPDR을 다시 쓰지 않으면 받은 바이트를 내보낸다.
+   *
+   * 응답하지 않으면 0xFF를 돌려주고 상태를 바꾸지 않는다. SPE=0, MSTR=1, 마스터 전송 중,
+   * I/O 클록이나 PRR이 멈춘 동안, SS가 high인 경우다.
+   * 에뮬레이터 정책: 응답 없음의 값 0xFF와 마스터 전송 중·PRR 정지의 판정은 데이터시트에 없다.
+   * DORD·CPOL·CPHA는 보지 않는다. 비트 순서와 모드는 `dataOrder`, `spiMode`로 맞춘다.
+   *
+   * @param mosi 외부 마스터가 MOSI로 보낸 바이트
+   * @returns 슬레이브가 MISO로 내보낸 바이트
+   */
+  slaveTransfer(mosi: number): number {
+    const { cpu } = this;
+    const spcr = cpu.data[this.config.SPCR];
+    if (
+      !(spcr & SPCR_SPE) ||
+      spcr & SPCR_MSTR ||
+      this.transmissionActive ||
+      cpu.stoppedClocks & (ClockDomain.IO | this.powerDomain) ||
+      this.slaveSelectHigh()
+    ) {
+      return 0xff;
+    }
+    const miso = this.transmitShift;
+    this.receive(mosi);
+    return miso;
   }
 
   get isMaster() {

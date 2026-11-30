@@ -1,6 +1,6 @@
 # 외부 인터럽트와 직렬 통신의 내부 상태
 
-레지스터 값만으로는 알 수 없는 상태와 전이를 적는다. 소스는 `packages/avr8js/src/peripherals/`의 `gpio.ts`, `usart.ts`, `twi.ts`, `usi.ts`다. 절 번호는 ATmega328P 데이터시트 기준이다.
+레지스터 값만으로는 알 수 없는 상태와 전이를 적는다. 소스는 `packages/avr8js/src/peripherals/`의 `gpio.ts`, `usart.ts`, `twi.ts`, `spi.ts`, `usi.ts`다. 절 번호는 ATmega328P 데이터시트 기준이다.
 
 ## INTn의 에지 요청과 low 레벨 요청
 
@@ -207,11 +207,160 @@ UCSRnC의 UMSEL이 모드를 정한다(Table 20-8). `bit`는 한 비트의 CPU �
 - TWEN 끄기와 `cpu.reset()`은 슬레이브 세션을 끝내지만 `onSclReleased`로 알리지 않는다.
 - `busError`는 TWI가 전송에 참여 중인지와 상관없이 0x00을 세운다.
 
-## USI 플래그
+## SPI
 
-USISIF와 USIOIF는 벡터를 실행해도 남는다. 소프트웨어가 USISR의 그 비트에 1을 써야 지워진다(ATtiny85 데이터시트 15.5.3). 지우지 않는 ISR은 반복해서 실행된다.
+`AVRSPI`는 송신 시프트와 수신 버퍼를 따로 둔다(19.2).
 
-2선 모드에서는 `pinState()`가 SDA와 SCL의 풀업을 보고하지 않는다(ATtiny85 데이터시트 Table 15-1).
+- SPDR 쓰기는 송신 시프트만 바꾼다. SPDR 읽기와 `cpu.data[SPDR]`는 수신 버퍼다.
+- 전송이 끝나면 받은 바이트가 수신 버퍼와 송신 시프트에 들어간다. 펌웨어가 SPDR을 다시 쓰지 않으면 다음 전송은 받은 바이트를 내보낸다(Figure 19-2).
+- 마스터 전송은 SPE=1이고 MSTR=1일 때 SPDR 쓰기로 시작한다. MSTR=0이면 `onByte`를 부르지 않는다.
+- 전송 중의 SPDR 쓰기는 WCOL을 세우고 송신 시프트를 바꾸지 않는다.
+
+### 슬레이브 전송
+
+`slaveTransfer(mosi)`는 호출 안에서 한 바이트를 끝낸다. 외부 SCK 시각은 호스트가 정한다. 다음 순서로 판정하고 하나라도 맞으면 0xFF를 돌려준다. 이때 레지스터와 내부 상태를 바꾸지 않는다.
+
+1. SPE=0이다.
+2. MSTR=1이다.
+3. 마스터 전송이 진행 중이다.
+4. I/O 클록이나 PRSPI가 멈췄다.
+5. SS PIN이 1이다.
+
+- 응답하면 송신 시프트를 돌려주고 `mosi`를 수신 버퍼와 송신 시프트에 둔다. 읽지 않은 이전 수신 바이트는 잃는다(19.2).
+- SPIF를 세운다. SPSR을 읽은 뒤 SPDR에 접근하면 지워지는 규칙은 마스터 완료와 같다.
+- DORD, CPOL, CPHA는 보지 않는다. 호스트는 `dataOrder`, `spiMode`로 비트 순서와 모드를 맞춘다.
+
+### SS와 모드 오류
+
+- `SPIConfig.slaveSelect`는 SS 핀의 PORT 주소와 핀 번호다. ATmega328P는 PB2, ATmega2560은 PB0이다.
+- 설정이나 포트가 없으면 SS를 보지 않는다. 슬레이브는 선택된 것으로 보고 마스터는 모드 오류가 없다.
+- 포트를 `AVRSPI`보다 나중에 만들어도 SS를 구독한다([핀 입력 구독](04-pin-input.md)).
+- 모드 오류: SPE=1, MSTR=1, SS DDR=0, SS PIN=0이면 MSTR을 지우고 SPIF를 세운다(19.3.2, 19.5.1 Bit 4).
+  - 검사 시점은 SS PIN의 하강 에지와 SPCR 쓰기다. SPCR은 쓴 값을 저장한 뒤 검사한다.
+  - SS가 출력이면 PIN이 low여도 모드 오류가 없다(19.3.2 "general output pin").
+- 모드 오류는 진행 중인 마스터 전송을 끝낸다. 전송 시작, 모드 오류, 리셋마다 세대 번호가 오른다.
+  - 기본 `onByte`가 예약한 완료 이벤트는 세대 번호가 다르면 아무것도 하지 않는다.
+  - 호스트가 부른 `completeTransfer`는 그대로 적용한다.
+
+### 에뮬레이터 정책
+
+- SPE=0에서 쓴 SPDR도 송신 시프트에 들어간다. 전송은 시작하지 않는다.
+- 응답하지 않는 슬레이브의 `slaveTransfer`는 0xFF다. 마스터 전송 중과 PRSPI=1도 응답하지 않는다.
+- SPE=0이면 모드 오류가 없다. 19.5.1 Bit 4는 SPE를 조건에 적지 않았지만 Bit 6은 SPE가 "any SPI operations"에 필요하다고 적는다.
+- I/O 클록이나 PRSPI가 멈춘 동안의 SS 하강은 무시한다. 풀린 뒤 SS를 다시 보지 않는다.
+- 모드 오류는 진행 중인 전송을 끝낸다. 19.3.2는 "becomes a Slave"만 적는다.
+
+## USI
+
+`AVRUSI`는 `USIConfig`에서 레지스터, 벡터, 핀 번호, 비교 일치 플래그, PRR 비트를 받는다. 칩 묶음은 `attiny85.usi`다. 핀 번호는 생성자에 넘긴 포트의 핀이다. 절 번호는 ATtiny85 데이터시트 기준이다.
+
+### 출력 핀
+
+3선 모드는 DO, 2선 모드는 SDA에 출력을 내고 SCL을 잡는다. 모드별 덮어쓰기는 [핀 출력 덮어쓰기](05-pin-override.md)의 "USI 출력" 절에 있다.
+
+- 2선 모드(USIWM1=1)의 SDA와 SCL은 열린 드레인이고 풀업이 꺼진다(Table 15-1). DDR=1인 두 핀의 PIN은 출력과 `setPin` 값의 AND다([핀 입력 구독](04-pin-input.md)).
+- 2선 모드에서는 `pinState()`가 SDA와 SCL의 풀업을 보고하지 않는다.
+
+### 클록원
+
+| USICS1:0 | USICLK | USIDR 시프트           | 카운터                 | 출력 래치          |
+| -------- | ------ | ---------------------- | ---------------------- | ------------------ |
+| 00       | 0      | 없음                   | 없음                   | 열림               |
+| 00       | 1      | USICR 쓰기(스트로브)   | 스트로브               | 열림               |
+| 01       | X      | Timer0 Compare Match A | Timer0 Compare Match A | 열림               |
+| 10       | 0      | USCK 상승 에지         | USCK 두 에지           | USCK low에서 열림  |
+| 11       | 0      | USCK 하강 에지         | USCK 두 에지           | USCK high에서 열림 |
+| 10       | 1      | USCK 상승 에지         | USITC 쓰기             | USCK low에서 열림  |
+| 11       | 1      | USCK 하강 에지         | USITC 쓰기             | USCK high에서 열림 |
+
+- 근거는 Table 15-2와 15.5.4 Bit 3:0이다. "USCK"는 USCK 핀의 PIN 비트다. 2선 모드의 SCL도 같다.
+- USICS1=1인 USICR 쓰기의 USICLK를 카운터 클록 선택으로 저장한다. USICLK와 USITC는 0으로 읽힌다.
+- USITC는 USCK의 PORT 비트를 토글한다. DDR과 상관없다(15.5.4 Bit 0). 핀이 바뀌면 USCK 에지 처리가 시프트하고 센다.
+- USICS=01은 USICS=01인 동안만 비교 일치 플래그를 구독한다. OCF0A가 이미 1이어도 일치마다 클록한다.
+
+### 출력 래치
+
+- 래치가 열린 동안 출력은 USIDR bit 7이다. 닫힌 동안은 닫힌 순간의 bit 7을 낸다(15.5.1).
+- 외부 클록(USICS1=1)이면 USCK PIN이 USICS0과 같은 레벨인 동안 열린다. 내부 클록이면 늘 열려 있다.
+- 시프트는 샘플 에지에서 한다. 출력 변화는 래치 때문에 반대 에지에서 일어난다.
+  - 15.3.1의 "DO is changed (USI Data Register is shifted by one) at negative edges"는 출력 변화를 시프트로 적은 것으로 본다. Table 15-2와 15.3.4 3단계는 샘플 에지에서 시프트한다.
+
+### USCK·DI 에지
+
+USI는 USCK와 DI 핀의 에지를 생성자에서 한 번 구독하고 풀지 않는다. 에지 방향은 리스너 인자로 정하고 다른 핀의 레벨은 PIN 레지스터에서 읽는다. 같은 PB2의 T0·INT0 리스너와 상태를 나누지 않아 구독 순서와 상관없다.
+
+USCK PIN 에지(새 레벨 v):
+
+1. PRUSI가 멈췄으면 끝낸다.
+2. 2선 모드: v=0이고 START 대기이고 USISIF=1이면 START 홀드를 건다. 3선과 USIWM=00: USISIF를 세운다.
+3. I/O 클록이 멈췄으면 4번을 건너뛴다.
+4. USICS1=1이면 처리한다.
+   1. v가 USICS0과 다르면(샘플 에지) DI PIN을 시프트해 넣는다. 래치는 닫혀 있다.
+   2. 같으면 래치를 열고 출력을 갱신한다.
+   3. 카운터 클록 선택이 0이면 카운터를 1 올린다.
+5. 덮어쓰기를 갱신한다.
+
+DI PIN 에지(새 레벨 v):
+
+1. PRUSI가 멈췄으면 끝낸다.
+2. USIDC를 다시 계산한다.
+3. 2선 모드이고 USCK PIN이 1이면 v=0은 START(USISIF, START 대기), v=1은 STOP(USIPF)이다.
+
+- 카운터가 15에서 0이 되면 USIBR에 USIDR을 옮기고 USIOIF를 세운다. USIWM=11이면 넘침 홀드를 건다.
+- 레지스터, 플래그, 홀드를 모두 바꾼 뒤 덮어쓰기를 갱신한다. 덮어쓰기가 부르는 리스너는 새 상태를 본다.
+- USISIF를 세운 뒤에는 USICR을 다시 읽는다. 플래그 감시자가 USICR을 쓰거나 `cpu.reset()`을 불러도 그 에지를 옛 설정으로 처리하지 않는다. START 대기는 USISIF보다 먼저 정해 리셋이 함께 지운다.
+
+### 시작·정지 검출
+
+- 2선 모드에서 SCL PIN이 high인 동안 SDA PIN이 내려가면 START, 올라가면 STOP이다(15.3.4 1단계, Figure 15-6, ATmega328P 22.3.2).
+- 외부 입력(`setPin`)과 자기 출력을 같은 PIN 에지로 본다. SCL low의 SDA 변화와 SDA low 중의 SCL 상승은 둘 다 아니다.
+- 3선과 USIWM=00에서는 검출기가 꺼져 있다(15.3.5). USCK의 모든 에지가 USISIF를 세운다(15.5.3 Bit 7).
+
+### SCL 홀드
+
+- START 홀드: START 뒤 USISIF=1인 채 SCL PIN이 내려가면 SCL을 low로 잡는다(15.3.4 2단계). USISIF에 1을 쓰면 START 대기와 홀드가 풀린다.
+- 넘침 홀드: USIWM=11에서 카운터가 넘치면 잡는다. USIOIF에 1을 쓰면 놓는다. USIWM=10은 잡지 않는다(Table 15-1).
+- 홀드는 SCL 덮어쓰기 `Clear`다. 홀드가 없으면 `None`이라 PORT 비트를 따른다. DDR(SCL)=0이면 핀에 나오지 않는다.
+
+### USIDC
+
+- USIDR bit 7과 DI PIN이 다르면 1이다(15.5.3 Bit 4). USIDR이 바뀔 때와 DI PIN 에지에서 다시 계산한다.
+- USISR 쓰기는 USIDC를 바꾸지 않는다(15.5.3 비트 표의 R).
+- 3선 모드의 값은 정의하지 않는다. 15.5.3은 2선 모드에서만 유효하다고 적는다.
+
+### 레지스터 쓰기
+
+USICR 쓰기:
+
+1. USICLK·USITC를 뺀 값을 저장하고 두 인터럽트의 허용을 갱신한다. 카운터 클록 선택을 정한다.
+2. 열린 드레인, 비교 일치 구독, 래치, 덮어쓰기를 새 값에 맞춘다.
+3. USICS=00이고 USICLK=1이면 한 번 시프트하고 카운터를 1 올린다.
+4. USITC=1이면 USCK의 PORT 비트를 토글한다. USICS1=1이고 USICLK=1이면 카운터를 1 올린다.
+
+USISR 쓰기:
+
+1. 1을 쓴 USISIF, USIOIF, USIPF를 지우고 USICNT를 쓴다. USIDC는 남는다.
+2. USISIF를 지우면 START 대기와 START 홀드를 푼다. USIOIF를 지우면 넘침 홀드를 푼다.
+3. 마지막에 덮어쓰기를 갱신한다. 홀드를 풀어 생긴 SCL 에지는 1번에서 쓴 USICNT부터 센다.
+
+- USIDR 쓰기는 값을 저장하고 래치가 열려 있으면 출력을 바꾼다. USIDC를 다시 계산한다.
+- USIBR 쓰기는 무시한다(15.5.2).
+- USISIF와 USIOIF는 벡터를 실행해도 남는다. 소프트웨어가 USISR의 그 비트에 1을 써야 지워진다(15.5.3). 지우지 않는 ISR은 반복해서 실행된다.
+
+### 슬립과 PRR
+
+- 시작·정지 검출, START 홀드, 3선과 USIWM=00의 USCK 에지 USISIF는 모든 슬립 모드에서 동작한다(15.3.5).
+- 시프트, 카운트, 래치 갱신, 넘침과 넘침 홀드, 비교 일치 클록은 I/O 클록이 필요하다.
+- PRUSI=1이면 레지스터 쓰기, USCK·DI 에지, 비교 일치를 무시한다. 이미 건 DO·SDA 출력, SCL 홀드, 열린 드레인은 남는다.
+
+### 에뮬레이터 정책
+
+- 비교 일치 클록은 Timer/Counter0 Compare Match A만이다. Figure 15-1의 입력은 "TIM0 COMP" 하나이고 채널을 적지 않았다.
+- 한 PIN 갱신에서 SDA와 SCL이 함께 바뀌면 START·STOP은 SCL의 새 값으로 판정한다.
+- 3선과 USIWM=00의 USCK 에지 USISIF도 I/O 클록 없이 동작한다.
+- I/O 클록이 멈춘 동안 무시한 에지는 깬 뒤에 처리하지 않는다. T0·T1 에지와 같은 정책이다.
+- ADC Noise Reduction에서도 USI 시작 조건이 깨운다. 7.1.2의 깨움 목록에는 없지만 Table 7-1과 15.5.3 Bit 7을 따른다.
+- PRUSI로 멈춘 USI는 시작 조건도 보지 않는다. 풀린 뒤 USIDC는 다음 계산 시점에 맞춘다.
 
 ## 한계
 
@@ -219,5 +368,10 @@ USISIF와 USIOIF는 벡터를 실행해도 남는다. 소프트웨어가 USISR�
 - TWI: 비트 타이밍, SCL 주파수, 클록 스트레칭 시간, SDA·SCL 핀 파형이 없다.
 - TWI: 두 AVR을 잇는 버스 객체가 없다. 호스트가 `eventHandler`와 `bus*`를 잇는다.
 - TWI: ATmega2560에서 Power-down 주소 일치 도중 다른 인터럽트가 깨우면 TWI가 동작을 버리는 동작(24.5.4)이 없다.
-- USI: SCL의 open-collector와 클록 홀드가 없다.
-- USI: START는 포트 출력이 바뀔 때 SCL이 1이고 SDA가 0이면 선다. SDA의 하강 에지를 보지 않고 `setPin`의 외부 입력으로는 서지 않는다.
+- SPI: Table 19-1의 핀 방향 덮어쓰기와 SCK·MOSI·MISO 핀 파형이 없다. SS는 PIN 비트만 읽는다.
+- SPI: 슬레이브 전송 중의 WCOL과 슬레이브 SCK 속도 하한(19.2, 19.5.2 Bit 0)이 없다.
+- SPI: SS DDR만 입력으로 바꿔 PIN이 이미 low인 경우의 모드 오류는 다음 SPCR 쓰기에서 검사한다.
+- SPI·USI: 두 AVR을 잇는 버스 객체가 없다. 호스트가 `onByte`, `slaveTransfer`, `setPin`을 잇는다.
+- USI: USIDR을 쓰는 사이클의 클록(15.5.1)과 USICLK 스트로브가 이전 사이클을 샘플하는 것(15.5.4 Bit 1)이 없다.
+- USI: 3선 모드의 USIDC를 정의하지 않는다.
+- USI: ATtiny85 PB0의 2선 출력과 OC0A를 함께 쓰면 [핀 출력 덮어쓰기](05-pin-override.md)의 알려진 차이가 있다.

@@ -110,8 +110,8 @@ describe('ATtiny85 설정 묶음', () => {
       modes: [SleepMode.Idle, SleepMode.ADCNoiseReduction, SleepMode.PowerDown, null],
       // Table 7-1의 깨움 원인을 Table 9-1의 벡터 주소로 옮겼다.
       wakeUpVectors: {
-        [SleepMode.ADCNoiseReduction]: [0x01, 0x02, 0x0c, 0x06, 0x08],
-        [SleepMode.PowerDown]: [0x01, 0x02, 0x0c],
+        [SleepMode.ADCNoiseReduction]: [0x01, 0x02, 0x0c, 0x0d, 0x06, 0x08],
+        [SleepMode.PowerDown]: [0x01, 0x02, 0x0c, 0x0d],
       },
       startUpCycles: { [SleepMode.PowerDown]: 16384 },
       bodSleep: { register: 0x55, bodsMask: 0x80, bodseMask: 0x04 },
@@ -119,7 +119,7 @@ describe('ATtiny85 설정 묶음', () => {
     expect(attiny85.ports.portB.pullUpDisable).toEqual({ register: 0x55, mask: 0x40 });
   });
 
-  // 7.5.2 PRR. PRUSI(bit 1)는 USI 설정이 없어 연결하지 않는다.
+  // 7.5.2 PRR
   it('PRR과 주변장치의 PRR 비트가 7.5.2와 같다', () => {
     const prr = (mask: number) => ({ register: 0x40, mask });
     expect(attiny85.power).toEqual({ registers: [{ address: 0x40, mask: 0x0f }] });
@@ -128,10 +128,17 @@ describe('ATtiny85 설정 묶음', () => {
       timer1: attiny85.attinyTimer1.powerReduction,
       adc: attiny85.adc.powerReduction,
       comparator: attiny85.comparator.powerReduction,
-    }).toEqual({ timer0: prr(0x04), timer1: prr(0x08), adc: prr(0x01), comparator: prr(0x01) });
+      usi: attiny85.usi.powerReduction,
+    }).toEqual({
+      timer0: prr(0x04),
+      timer1: prr(0x08),
+      adc: prr(0x01),
+      comparator: prr(0x01),
+      usi: prr(0x02),
+    });
   });
 
-  // Table 9-1. USI_START(0xD), USI_OVF(0xE)는 AVRUSI가 가진다.
+  // Table 9-1
   it('모든 인터럽트 벡터가 Table 9-1과 같다', () => {
     const { portB } = attiny85.ports;
     const { timer0 } = attiny85.timers;
@@ -150,6 +157,8 @@ describe('ATtiny85 설정 묶음', () => {
       TIMER0_COMPA: timer0.compAInterrupt,
       TIMER0_COMPB: timer0.compBInterrupt,
       WDT: attiny85.watchdog.watchdogInterrupt,
+      USI_START: attiny85.usi.startInterrupt,
+      USI_OVF: attiny85.usi.overflowInterrupt,
     }).toEqual({
       INT0: 0x1,
       PCINT0: 0x2,
@@ -163,8 +172,27 @@ describe('ATtiny85 설정 묶음', () => {
       TIMER0_COMPA: 0xa,
       TIMER0_COMPB: 0xb,
       WDT: 0xc,
+      USI_START: 0xd,
+      USI_OVF: 0xe,
     });
     expect([timer0.captureInterrupt, timer0.compCInterrupt]).toEqual([0, 0]);
+  });
+
+  // 15.5의 USI 레지스터, 10.3의 PB0 DI/SDA·PB1 DO·PB2 USCK/SCL, 11.9.8 TIFR의 OCF0A
+  it('USI 레지스터와 핀, 비교 일치 클록이 15.5·10.3·11.9.8과 같다', () => {
+    expect(attiny85.usi).toEqual({
+      USICR: 0x2d,
+      USISR: 0x2e,
+      USIDR: 0x2f,
+      USIBR: 0x30,
+      startInterrupt: 0x0d,
+      overflowInterrupt: 0x0e,
+      diPin: 0,
+      doPin: 1,
+      usckPin: 2,
+      compareMatchClock: { flagRegister: 0x58, flagMask: 1 << 4 },
+      powerReduction: { register: 0x40, mask: 0x02 },
+    });
   });
 
   it('레지스터 주소와 인터럽트 비트가 Register Summary와 같다', () => {
@@ -268,7 +296,7 @@ describe('ATtiny85 핀을 함께 쓰는 출력', () => {
 
   it('PB1은 USI 3선 모드의 DO와 OC0B의 OR이다', () => {
     const { cpu, portB } = createTimers();
-    new AVRUSI(cpu, portB, PINB, 1, 2);
+    new AVRUSI(cpu, portB, attiny85.usi);
     cpu.writeData(DDRB, 1 << 1);
     forceTimer0(cpu, 'B', SET);
 
@@ -284,7 +312,7 @@ describe('ATtiny85 핀을 함께 쓰는 출력', () => {
 
   it('PB0의 2선 출력은 OR 합성에서도 open-drain이다', () => {
     const { cpu, portB } = createTimers();
-    new AVRUSI(cpu, portB, PINB, 0, 2);
+    new AVRUSI(cpu, portB, attiny85.usi);
     cpu.writeData(DDRB, 1);
     cpu.writeData(PORTB, 1);
     cpu.writeData(USICR, 1 << 5);
@@ -298,7 +326,7 @@ describe('ATtiny85 핀을 함께 쓰는 출력', () => {
   // DDOV가 (SDA' + PORTB0') · DDB0이라 SDA와 PORTB0이 1이면 드라이버를 끄고, SDA가 0이면 켜서 PVOV(OC0A)를 낸다.
   it('PB0은 OC0A를 연결해도 SDA와 PORTB0이 1이면 풀고, 둘의 값이 0이면 low를 낸다', () => {
     const { cpu, portB } = createTimers();
-    new AVRUSI(cpu, portB, PINB, 0, 2);
+    new AVRUSI(cpu, portB, attiny85.usi);
     cpu.writeData(DDRB, 1);
     cpu.writeData(PORTB, 1);
     cpu.writeData(USICR, 1 << 5);

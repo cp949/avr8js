@@ -99,7 +99,13 @@ export interface ClockGate {
 interface FlagWatcher {
   mask: u8;
   listener: () => void;
+  /** true면 비트가 이미 1이어도 세울 때마다 알린다. */
+  everySet: boolean;
 }
+
+/** `watchedRegisters`의 값. 감시자가 있으면 1, 세울 때마다 알리는 감시자가 있으면 2를 더한다. */
+const WATCHED = 1;
+const WATCHED_EVERY_SET = 2;
 
 /** 리셋 원인 */
 export enum ResetCause {
@@ -252,8 +258,8 @@ export class CPU {
   private readonly resetListeners: CPUResetListener[] = [];
   // 플래그 레지스터 주소별 감시자. 알리는 중에 바뀌어도 안전하도록 배열을 새로 만들어 교체한다.
   private readonly flagWatchers: (readonly FlagWatcher[] | undefined)[] = [];
-  // 감시자가 있는 레지스터가 1이다. 감시자가 없을 때 setInterruptFlag가 배열 대신 이 표를 읽으면
-  // 더 빠르다(측정).
+  // 감시자가 있는 레지스터가 0이 아니다(WATCHED, WATCHED_EVERY_SET). 감시자가 없을 때
+  // setInterruptFlag가 배열 대신 이 표를 읽으면 더 빠르다(측정).
   private readonly watchedRegisters = new Uint8Array(this.data.length);
   // oxlint-disable-next-line unicorn/no-new-array -- 인터럽트 인덱스용 길이를 확보한다.
   private readonly pendingInterrupts: (AVRInterruptConfig | null)[] = new Array(MAX_INTERRUPTS);
@@ -912,22 +918,47 @@ export class CPU {
    * @returns 이 등록만 해제하는 함수
    */
   watchInterruptFlag(flagRegister: u16, flagMask: u8, listener: () => void): () => void {
-    const entry: FlagWatcher = { mask: flagMask, listener };
-    this.watchedRegisters[flagRegister] = 1;
+    return this.addFlagWatcher(flagRegister, { mask: flagMask, listener, everySet: false });
+  }
+
+  /**
+   * `setInterruptFlag`가 감시 중인 비트를 세울 때마다 `listener`를 부른다. 비트가 이미 1이어도 부른다.
+   * 나머지 규칙은 `watchInterruptFlag`와 같다. USI가 Timer/Counter0 비교 일치를 클록으로 쓸 때 쓴다.
+   *
+   * @returns 이 등록만 해제하는 함수
+   * @internal
+   */
+  watchInterruptFlagSet(flagRegister: u16, flagMask: u8, listener: () => void): () => void {
+    return this.addFlagWatcher(flagRegister, { mask: flagMask, listener, everySet: true });
+  }
+
+  private addFlagWatcher(flagRegister: u16, entry: FlagWatcher) {
     this.flagWatchers[flagRegister] = [...(this.flagWatchers[flagRegister] ?? []), entry];
+    this.updateWatchedRegister(flagRegister);
     return () => {
       const remaining = this.flagWatchers[flagRegister]?.filter((item) => item !== entry);
       this.flagWatchers[flagRegister] = remaining?.length ? remaining : undefined;
-      this.watchedRegisters[flagRegister] = remaining?.length ? 1 : 0;
+      this.updateWatchedRegister(flagRegister);
     };
+  }
+
+  private updateWatchedRegister(flagRegister: u16) {
+    let watched = 0;
+    for (const { everySet } of this.flagWatchers[flagRegister] ?? []) {
+      watched |= everySet ? WATCHED | WATCHED_EVERY_SET : WATCHED;
+    }
+    this.watchedRegisters[flagRegister] = watched;
   }
 
   setInterruptFlag(interrupt: AVRInterruptConfig) {
     // 감시자가 없는 레지스터에는 이 검사 하나만 더해진다.
-    if (this.watchedRegisters[interrupt.flagRegister]) {
-      this.setWatchedInterruptFlag(interrupt);
-    } else {
+    const watched = this.watchedRegisters[interrupt.flagRegister];
+    if (!watched) {
       this.applyInterruptFlag(interrupt);
+    } else if (watched & WATCHED_EVERY_SET) {
+      this.setEveryWatchedInterruptFlag(interrupt);
+    } else {
+      this.setWatchedInterruptFlag(interrupt);
     }
   }
 
@@ -941,6 +972,20 @@ export class CPU {
         if (mask & rising) {
           listener();
         }
+      }
+    }
+  }
+
+  // 세울 때마다 알리는 감시자가 있는 레지스터다. 상승 감시자의 경로를 키우지 않도록 따로 둔다.
+  private setEveryWatchedInterruptFlag(interrupt: AVRInterruptConfig) {
+    const { flagRegister, flagMask, inverseFlag } = interrupt;
+    const rising = inverseFlag ? 0 : flagMask & ~this.data[flagRegister];
+    const set = inverseFlag ? 0 : flagMask;
+    const watchers = this.flagWatchers[flagRegister]!;
+    this.applyInterruptFlag(interrupt);
+    for (const { mask, listener, everySet } of watchers) {
+      if (mask & (everySet ? set : rising)) {
+        listener();
       }
     }
   }

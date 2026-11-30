@@ -82,5 +82,6 @@ export type {
   USARTTransmitCallback,
 } from './peripherals/usart';
 export { AVRUSI } from './peripherals/usi';
+export type { USIConfig } from './peripherals/usi';
 export { AVRWatchdog } from './peripherals/watchdog';
 export type { WatchdogConfig } from './peripherals/watchdog';

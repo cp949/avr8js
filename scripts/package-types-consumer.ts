@@ -18,6 +18,7 @@ import {
   AVRTimer,
   AVRTWI,
   AVRUSART,
+  AVRUSI,
   CPU,
   ResetCause,
   SleepMode,
@@ -59,6 +60,7 @@ import type {
   ResetConfig,
   SleepConfig,
   SPIByteTransferCallback,
+  SPIConfig,
   AVRTimerConfig,
   TimerDividers,
   TWISlaveResponse,
@@ -68,6 +70,7 @@ import type {
   USARTMspimTransferCallback,
   USARTReceiveOptions,
   USARTTransmitCallback,
+  USIConfig,
 } from '@cp949/avr8js';
 
 export function connectPeripherals(cpu: CPU, spi: AVRSPI, port: AVRIOPort) {
@@ -122,9 +125,7 @@ export function connectPeripherals(cpu: CPU, spi: AVRSPI, port: AVRIOPort) {
   // @ts-expect-error 덮어쓰기 모드는 내부 API의 인자라 공개하지 않는다.
   void avr8js.PinOverrideMode;
   // @ts-expect-error 내부 API
-  port.openCollector = 0;
-  // @ts-expect-error 내부 API
-  port.pullUpDisabled = 0;
+  port.setOpenDrain(0);
   // @ts-expect-error 내부 API
   port.reset();
   // @ts-expect-error 내부 API
@@ -379,6 +380,21 @@ export function connectTWISlave(cpu: CPU) {
   void [started, addressed, read, stopped];
   twi.completeArbitrationLost();
   twi.completeArbitrationLost(0x50, false);
+}
+
+// 호스트가 외부 SPI 마스터를 흉내 내고, USI는 칩 묶음의 설정으로 만든다.
+export function connectSerialSlaves(cpu: CPU, port: AVRIOPort) {
+  const spiConfig: SPIConfig = { ...atmega328p.spi, slaveSelect: { port: 0x25, pin: 2 } };
+  const spi = new AVRSPI(cpu, spiConfig, 16e6);
+  const miso: number = spi.slaveTransfer(0x5a);
+  const usiConfig: USIConfig = attiny85.usi;
+  new AVRUSI(cpu, port, usiConfig);
+  const chip: AVRChipConfig = { ...attiny85, usi: usiConfig };
+  // @ts-expect-error 이전 생성자 인자는 없다.
+  new AVRUSI(cpu, port, 0x36, 0, 2);
+  // @ts-expect-error 내부 API
+  void cpu.watchInterruptFlagSet;
+  return { miso, chip, slaveSelect: atmega2560.spi.slaveSelect };
 }
 
 export function connectTiny(cpu: CPU) {

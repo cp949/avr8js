@@ -657,6 +657,18 @@ describe('그 밖의 주변장치 리셋', () => {
     expect(cpu.data[0x4d]).toBe(0);
   });
 
+  it('SPI 리셋은 송신 시프트를 0으로 만든다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    const spi = new AVRSPI(cpu, atmega328p.spi, 16e6);
+    cpu.writeData(0x4c, 0x40); // SPE
+    cpu.writeData(0x4e, 0x5a);
+
+    cpu.reset();
+    cpu.writeData(0x4c, 0x40);
+
+    expect(spi.slaveTransfer(0x33)).toBe(0);
+  });
+
   it('TWI는 동작 중에 리셋해도 새 START를 보낸다', () => {
     const TWSR = 0xb9;
     const TWCR = 0xbc;
@@ -679,24 +691,85 @@ describe('그 밖의 주변장치 리셋', () => {
     expect(start).toHaveBeenLastCalledWith(false);
   });
 
-  it('USI는 레지스터를 지우고 데이터 핀 출력을 놓는다', () => {
+  const noPreparation = () => {};
+  // 리셋 뒤에 같은 모드를 다시 켜서 리셋 전의 홀드와 래치 값이 남지 않았는지도 본다.
+  // `after`는 다시 켠 뒤의 [DO, SCL] PIN이다. USIDR=0이라 3선 DO는 low다.
+  it.each([
+    { mode: '3선 모드의 DO 출력', usicr: 0x10, prepare: noPreparation, after: [0, 1] },
+    {
+      mode: '외부 클록 래치가 잡은 DO 값',
+      usicr: 0x18,
+      prepare: (cpu: CPU, portB: AVRIOPort) => {
+        cpu.writeData(0x2f, 0x80); // USCK가 low라 래치가 열려 1을 받는다.
+        portB.setPin(2, true); // 샘플 에지에서 래치가 닫힌다.
+      },
+      after: [0, 1],
+    },
+    {
+      mode: '2선 모드의 SDA 출력과 열린 드레인',
+      usicr: 0x20,
+      prepare: noPreparation,
+      after: [1, 1],
+    },
+    {
+      mode: 'START 뒤의 SCL 홀드',
+      usicr: 0x28,
+      prepare: (_cpu: CPU, portB: AVRIOPort) => {
+        portB.setPin(0, true);
+        portB.setPin(2, true);
+        portB.setPin(0, false); // START
+        portB.setPin(2, false); // SCL 하강에서 홀드
+      },
+      after: [1, 1],
+    },
+    {
+      mode: '카운터 넘침 뒤의 SCL 홀드',
+      usicr: 0x30,
+      prepare: (cpu: CPU) => {
+        cpu.writeData(0x2e, 0x0f);
+        cpu.writeData(0x2d, 0x32); // USICLK 스트로브로 넘친다.
+      },
+      after: [1, 1],
+    },
+  ])('USI 리셋은 레지스터, 출력, 홀드, 래치를 지운다: $mode', ({ usicr, prepare, after }) => {
     const cpu = new CPU(new Uint16Array(16));
-    const portB = new AVRIOPort(cpu, {
-      PIN: 0x36,
-      DDR: 0x37,
-      PORT: 0x38,
-      externalInterrupts: [],
-    });
-    new AVRUSI(cpu, portB, 0x36, 0, 2);
-    cpu.writeData(0x2f, 0x80);
-    cpu.writeData(0x2d, 0x10);
+    const portB = new AVRIOPort(cpu, attiny85.ports.portB);
+    new AVRUSI(cpu, portB, attiny85.usi);
+    cpu.writeData(0x2d, usicr); // USIDR=0이라 DO·SDA가 low다.
+    prepare(cpu, portB);
 
     cpu.reset();
 
     expect([0x2d, 0x2e, 0x2f, 0x30].map((address) => cpu.data[address])).toEqual([0, 0, 0, 0]);
-    expect(portB.openCollector).toBe(0);
-    cpu.writeData(0x37, 1);
-    cpu.writeData(0x38, 1);
-    expect(portB.pinState(0)).toBe(PinState.High);
+    cpu.writeData(0x37, 0x07);
+    cpu.writeData(0x38, 0x07);
+    expect([0, 1, 2].map((pin) => portB.pinState(pin))).toEqual([
+      PinState.High,
+      PinState.High,
+      PinState.High,
+    ]);
+
+    portB.setPin(0, true); // 2선 버스의 풀업
+    portB.setPin(2, true);
+    cpu.writeData(0x2d, usicr);
+    expect([1, 2].map((pin) => (cpu.data[0x36] >> pin) & 1)).toEqual(after);
+  });
+
+  it('USI 리셋은 비교 일치 클록 구독을 풀어 리셋 뒤의 Timer0 비교 일치가 USICNT를 바꾸지 않는다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    const portB = new AVRIOPort(cpu, attiny85.ports.portB);
+    new AVRTimer(cpu, attiny85.timers.timer0);
+    new AVRUSI(cpu, portB, attiny85.usi);
+    cpu.writeData(0x2d, 0x04); // USICS=01
+
+    cpu.reset();
+    cpu.writeData(0x49, 9); // OCR0A
+    cpu.writeData(0x4a, 0x02); // CTC
+    cpu.writeData(0x53, 1); // clk/1
+    for (let i = 0; i < 35; i++) {
+      advance(cpu, 1);
+    }
+
+    expect([cpu.data[0x58] & 0x10, cpu.data[0x2e]]).toEqual([0x10, 0]);
   });
 });

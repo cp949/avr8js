@@ -27,6 +27,7 @@ import { AVRTimer } from './timer';
 import { ATtinyTimer1 } from './timer-attiny';
 import { AVRTWI } from './twi';
 import { AVRUSART } from './usart';
+import { AVRUSI } from './usi';
 import { AVRWatchdog } from './watchdog';
 
 const SREG = 95;
@@ -160,7 +161,7 @@ function scheduleWake(cpu: CPU, delay: number) {
 
 describe('모드별 깨움 원인', () => {
   // 벡터의 워드 주소(328P Table 12-6, 2560 Table 14-1, ATtiny85 Table 9-1)와 깨우는 모드.
-  // Idle은 모든 인터럽트가 깨운다. USI 시작 조건의 깨움은 모델에 없다.
+  // Idle은 모든 인터럽트가 깨운다.
   type Mask = readonly SleepMode[];
   const always: Mask = [Idle, ADCNoiseReduction, PowerDown, PowerSave, Standby, ExtendedStandby];
   const timer2: Mask = [Idle, PowerSave, ExtendedStandby];
@@ -239,7 +240,7 @@ describe('모드별 깨움 원인', () => {
         ['ADC', 0x08, adcDomain],
         ['TIMER0 COMPA', 0x0a, idleOnly],
         ['WDT', 0x0c, always],
-        ['USI START', 0x0d, idleOnly],
+        ['USI START', 0x0d, always],
         ['USI OVF', 0x0e, idleOnly],
       ],
     },
@@ -391,6 +392,108 @@ describe('TWI 주소 일치 깨움', () => {
   });
 });
 
+// ATtiny85 15.3.5: 시작 조건 검출기는 클록 없이 동작해 Power-down에서도 깨운다.
+// 깨는 동안 START 홀드가 SCL을 잡는다. 규칙은 docs/design/10-sleep.md "깨움 원인"에 있다.
+describe('USI 시작 조건 깨움', () => {
+  const MCUCR = 0x55;
+  const DDRB = 0x37;
+  const PORTB = 0x38;
+  const PINB = 0x36;
+  const USICR = 0x2d;
+  const USISR = 0x2e;
+  const USIDR = 0x2f;
+  const USISIE = 0x80;
+  const USIWM1 = 0x20;
+  const USIWM0 = 0x10;
+  const USICS1 = 0x08;
+  const USISIF = 0x80;
+  const USI_START = 0x0d;
+  const SDA = 0;
+  const SCL = 2;
+  // Table 7-2의 SM 값
+  const tinyModes: Partial<Record<SleepMode, number>> = {
+    [Idle]: 0,
+    [ADCNoiseReduction]: 1,
+    [PowerDown]: 2,
+  };
+
+  /** `mode`를 고른 ATtiny85와 USI. 버스 풀업을 줬고 2선 모드의 SCL은 출력이다. 아직 잠들지 않았다. */
+  function createUsiSleeper(mode: SleepMode, usicr: number, startUp = false) {
+    const cpu = new CPU(new Uint16Array(attiny85.memory.flashBytes / 2), attiny85.memory);
+    cpu.progMem.fill(RETI_OPCODE, 0, 0x0f);
+    cpu.progMem.set([SLEEP_OPCODE, RJMP_BACK], 0x100);
+    new AVRSleepController(
+      cpu,
+      startUp ? attiny85.sleep : { ...attiny85.sleep, startUpCycles: undefined },
+    );
+    const port = new AVRIOPort(cpu, attiny85.ports.portB);
+    new AVRUSI(cpu, port, attiny85.usi);
+    port.setPin(SDA, true);
+    port.setPin(SCL, true);
+    cpu.writeData(PORTB, 1 << SCL);
+    cpu.writeData(DDRB, usicr & USIWM1 ? 1 << SCL : 0);
+    cpu.writeData(USICR, usicr);
+    cpu.writeData(USISR, 0xf0);
+    cpu.data[MCUCR] = 0x20 | (tinyModes[mode]! << 3);
+    cpu.data[SREG] = I;
+    cpu.pc = 0x100;
+    return { cpu, port };
+  }
+
+  const scl = (cpu: CPU) => cpu.data[PINB] & (1 << SCL);
+
+  it('Power-down에서 외부 START가 깨우고 기동 시간 동안 SCL을 잡은 뒤 USI_START 벡터로 들어간다', () => {
+    const { cpu, port } = createUsiSleeper(PowerDown, USISIE | USIWM1 | USICS1, true);
+    fallAsleep(cpu);
+    const started = cpu.cycles;
+
+    port.setPin(SDA, false);
+    port.setPin(SCL, false);
+    port.setPin(SCL, true);
+    expect([cpu.data[USISR] & USISIF, scl(cpu)]).toEqual([USISIF, 0]);
+    runCycles(cpu, 16000);
+    expect(scl(cpu)).toBe(0);
+    runUntil(cpu, () => cpu.pc === USI_START);
+
+    expect(cpu.cycles - started).toBeGreaterThanOrEqual(16384);
+    expect(scl(cpu)).toBe(0);
+  });
+
+  it('에뮬레이터 정책: ADC Noise Reduction에서도 USI 시작 조건이 깨운다', () => {
+    const { cpu, port } = createUsiSleeper(ADCNoiseReduction, USISIE | USIWM1 | USICS1);
+    fallAsleep(cpu);
+
+    port.setPin(SDA, false);
+
+    runUntil(cpu, () => cpu.pc === USI_START, 100);
+  });
+
+  it('에뮬레이터 정책: Power-down의 USCK 에지는 USIDR과 카운터를 바꾸지 않고 깬 뒤에도 반영되지 않는다', () => {
+    const { cpu, port } = createUsiSleeper(PowerDown, USIWM0 | USICS1);
+    cpu.writeData(USIDR, 0x01);
+    fallAsleep(cpu);
+
+    port.setPin(SCL, false);
+    port.setPin(SCL, true);
+    port.setPin(SCL, false);
+    expect([cpu.data[USIDR], cpu.data[USISR] & 0x0f]).toEqual([0x01, 0]);
+    cpu.queueInterrupt({ ...WAKE_IRQ, address: 0x02, constant: true }); // PCINT0
+    runUntil(cpu, () => !cpu.sleeping, 100);
+    runCycles(cpu, 10);
+
+    expect([cpu.data[USIDR], cpu.data[USISR] & 0x0f]).toEqual([0x01, 0]);
+  });
+
+  it('에뮬레이터 정책: 3선 모드의 USCK 에지가 세운 USISIF도 Power-down에서 깨운다', () => {
+    const { cpu, port } = createUsiSleeper(PowerDown, USISIE | USIWM0 | USICS1);
+    fallAsleep(cpu);
+
+    port.setPin(SCL, false);
+
+    runUntil(cpu, () => cpu.pc === USI_START, 100);
+  });
+});
+
 describe('모드별 클록 정지', () => {
   function createTimers(mode: SleepMode) {
     const { cpu } = createSleeper(mode);
@@ -524,6 +627,7 @@ describe('모드별 클록 정지', () => {
       cpu.writeData(UBRR0L, 12);
       cpu.writeData(UCSR0B, 0x08);
       cpu.writeData(UDR0, 0x41);
+      portB.setPin(2, true); // SS를 high로 둬 마스터를 유지한다(19.3.2).
       cpu.writeData(SPCR, 0x53); // SPE, MSTR, /128
       cpu.writeData(SPDR, 0x12);
       cpu.data[WAKE_IRQ.enableRegister] = WAKE_IRQ.enableMask;
@@ -718,6 +822,16 @@ describe('모드별 클록 정지', () => {
     cpu.setInterruptFlag(WAKE_IRQ);
     runCycles(cpu, 100);
     expect(done(cpu)).toBe(true);
+  });
+
+  it('에뮬레이터 정책: Power-down에서 slaveTransfer는 0xFF이고 SPIF가 서지 않는다', () => {
+    const { cpu } = createSleeper(PowerDown);
+    const spi = new AVRSPI(cpu, atmega328p.spi, 16e6);
+    cpu.writeData(SPCR, 0x40); // SPE, 슬레이브
+    cpu.writeData(SPDR, 0x5a);
+    fallAsleep(cpu);
+
+    expect([spi.slaveTransfer(0x33), cpu.data[SPSR] & 0x80]).toEqual([0xff, 0]);
   });
 
   it('ATtiny85 Timer1은 Power-down과 ADC Noise Reduction에서 멈추고 Idle에서 센다', () => {

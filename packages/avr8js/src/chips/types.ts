@@ -21,6 +21,7 @@ import type { AVRTimerConfig } from '../peripherals/timer';
 import type { ATtinyTimer1Config } from '../peripherals/timer-attiny';
 import type { TWIConfig } from '../peripherals/twi';
 import type { USARTConfig } from '../peripherals/usart';
+import type { USIConfig } from '../peripherals/usi';
 import type { WatchdogConfig } from '../peripherals/watchdog';
 
 /** 칩의 메모리 크기. `CPU` 생성자의 옵션으로 그대로 넘길 수 있다. */
@@ -72,6 +73,9 @@ export interface AVRChipConfig {
 
   /** TWI 설정. TWI가 없는 칩은 생략한다. */
   twi?: TWIConfig;
+
+  /** `AVRUSI` 설정. USI가 없는 칩은 생략한다. */
+  usi?: USIConfig;
 
   /** EEPROM 설정 */
   eeprom: AVREEPROMConfig;

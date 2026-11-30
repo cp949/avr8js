@@ -337,6 +337,7 @@ const spi: SPIConfig = {
   SPSR: 0x4d,
   SPDR: 0x4e,
   powerReduction: { register: PRR, mask: 0x04 }, // PRSPI
+  slaveSelect: { port: portB.PORT, pin: 2 }, // PB2(14.3.1)
 };
 
 const twi: TWIConfig = {

@@ -4,7 +4,6 @@
 /**
  * ATtiny85 설정 묶음이다. 값은 데이터시트 2586Q에서 옮겼다.
  * 인터럽트 벡터는 Table 9-1의 Program Address(워드 주소)다.
- * USI는 설정 객체가 없다. `AVRUSI`가 ATtiny85의 레지스터와 벡터를 가진다.
  */
 
 import { ResetCause } from '../cpu/cpu';
@@ -18,6 +17,7 @@ import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
 import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { AVRTimerConfig } from '../peripherals/timer';
 import type { ATtinyTimer1Config } from '../peripherals/timer-attiny';
+import type { USIConfig } from '../peripherals/usi';
 import type { WatchdogConfig } from '../peripherals/watchdog';
 import type { AVRChipConfig, AVRCPUConfig } from './types';
 
@@ -29,7 +29,7 @@ const GIFR = 0x5a;
 /** Timer0과 Timer1이 함께 쓰는 타이머 인터럽트 레지스터 */
 const TIMSK = 0x59;
 const TIFR = 0x58;
-/** PRR(7.5.2). bit 7:4는 예약 비트다. PRUSI(bit 1)는 저장만 한다. */
+/** PRR(7.5.2). bit 7:4는 예약 비트다. */
 const PRR = 0x40;
 const power: PowerReductionConfig = { registers: [{ address: PRR, mask: 0x0f }] };
 
@@ -149,8 +149,9 @@ const attinyTimer1: ATtinyTimer1Config = {
   powerReduction: { register: PRR, mask: 0x08 }, // PRTIM1
 };
 
-// Table 7-1의 깨움 원인. USI 시작 조건의 깨움은 모델에 없다.
-const powerDownWakeUp = [0x01, 0x02, 0x0c]; // INT0, PCINT0, WDT
+// Table 7-1의 깨움 원인.
+// 에뮬레이터 정책: 7.1.2의 깨움 목록에는 USI 시작 조건이 없지만 Table 7-1을 따라 ADC Noise Reduction도 깨운다.
+const powerDownWakeUp = [0x01, 0x02, 0x0c, 0x0d]; // INT0, PCINT0, WDT, USI_START
 const noiseReductionWakeUp = [...powerDownWakeUp, 0x06, 0x08]; // EEPROM Ready, ADC
 
 // 7.5.1과 Table 7-2
@@ -168,6 +169,21 @@ const sleep: SleepConfig = {
   startUpCycles: { [SleepMode.PowerDown]: 16384 },
   // MCUCR bit 7 BODS, bit 2 BODSE(7.5.1)
   bodSleep: { register: MCUCR, bodsMask: 0x80, bodseMask: 0x04 },
+};
+
+/** USI 레지스터(15.5), 벡터(Table 9-1), 핀(10.3) */
+const usi: USIConfig = {
+  USICR: 0x2d,
+  USISR: 0x2e,
+  USIDR: 0x2f,
+  USIBR: 0x30,
+  startInterrupt: 0x0d,
+  overflowInterrupt: 0x0e,
+  diPin: 0, // PB0 DI/SDA
+  doPin: 1, // PB1 DO
+  usckPin: 2, // PB2 USCK/SCL
+  compareMatchClock: { flagRegister: TIFR, flagMask: 1 << 4 }, // OCF0A(11.9.8)
+  powerReduction: { register: PRR, mask: 0x02 }, // PRUSI
 };
 
 /** SPMCSR(19.9.1), 페이지 크기(Table 20-8), SELFPRGEN(Table 20-3) */
@@ -310,6 +326,7 @@ export const attiny85 = {
   timers: { timer0 },
   attinyTimer1,
   ports: { portB },
+  usi,
   adc,
   comparator,
   eeprom,

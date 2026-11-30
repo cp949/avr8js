@@ -716,6 +716,7 @@ describe('ATmega2560의 SPI, TWI, EEPROM, 워치독, 클록, 리셋', () => {
   it('SPI, TWI, EE READY, 워치독 인터럽트가 2560 벡터로 진입한다', () => {
     const spi = createChip();
     new AVRSPI(spi.cpu, atmega2560.spi, 16e6);
+    spi.ports.portB.setPin(0, true); // SS를 high로 둬 마스터를 유지한다(21.1.2).
     spi.cpu.writeData(0x4c, 0xd0); // SPIE, SPE, MSTR
     spi.cpu.writeData(0x4e, 1);
     spi.cpu.cycles += 1000;
