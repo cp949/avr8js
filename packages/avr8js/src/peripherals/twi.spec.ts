@@ -57,7 +57,8 @@ describe('TWI', () => {
     twi.completeStart(); // This will set the TWINT flag
     cpu.tick();
     expect(cpu.pc).toEqual(0x30); // 2-wire Serial Interface Vector
-    expect(cpu.cycles).toEqual(2);
+    // 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+    expect(cpu.cycles).toEqual(4);
     // 데이터시트 22.9.2 TWCR: TWINT는 인터럽트 벡터를 실행해도 지워지지 않는다.
     expect(cpu.data[TWCR] & TWINT).toEqual(TWINT);
   });

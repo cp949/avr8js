@@ -272,10 +272,12 @@ describe('timer', () => {
     cpu.cycles = 2;
     cpu.tick();
     const tcnt = cpu.readData(TCNT0);
-    expect(tcnt).toEqual(2); // TCNT should be 2 (one tick above + 2 cycles for interrupt)
+    // 위의 tick과 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+    expect(tcnt).toEqual(4);
     expect(cpu.data[TIFR0] & TOV0).toEqual(0);
     expect(cpu.pc).toEqual(0x20);
-    expect(cpu.cycles).toEqual(4);
+    // 진입 전 2사이클 + 인터럽트 응답 4사이클
+    expect(cpu.cycles).toEqual(6);
   });
 
   it('should support overriding TIFR/TOV and TIMSK/TOIE bits (issue #64)', () => {
@@ -300,10 +302,12 @@ describe('timer', () => {
     cpu.cycles = 2;
     cpu.tick();
     const tcnt = cpu.readData(TCNT0);
-    expect(tcnt).toEqual(2); // TCNT should be 2 (one tick above + 2 cycles for interrupt)
+    // 위의 tick과 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+    expect(tcnt).toEqual(4);
     expect(cpu.data[TIFR0] & 2).toEqual(0);
     expect(cpu.pc).toEqual(0x20);
-    expect(cpu.cycles).toEqual(4);
+    // 진입 전 2사이클 + 인터럽트 응답 4사이클
+    expect(cpu.cycles).toEqual(6);
   });
 
   it('should not generate an overflow interrupt when global interrupts disabled', () => {
@@ -497,10 +501,12 @@ describe('timer', () => {
     cpu.cycles = 2;
     cpu.tick();
     const tcnt = cpu.readData(TCNT0);
-    expect(tcnt).toEqual(0x23); // TCNT should be 0x23 (one tick above + 2 cycles for interrupt)
+    // 0x21 + 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+    expect(tcnt).toEqual(0x25);
     expect(cpu.data[TIFR0] & OCF0A).toEqual(0);
     expect(cpu.pc).toEqual(0x1c);
-    expect(cpu.cycles).toEqual(4);
+    // 진입 전 2사이클 + 인터럽트 응답 4사이클
+    expect(cpu.cycles).toEqual(6);
   });
 
   it('should not generate Timer Compare A interrupt when OCIEA is disabled', () => {
@@ -534,10 +540,12 @@ describe('timer', () => {
     cpu.cycles = 2;
     cpu.tick();
     const tcnt = cpu.readData(TCNT0);
-    expect(tcnt).toEqual(0x23); // TCNT should be 0x23 (0x23 + 2 cycles for interrupt)
+    // 0x21 + 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+    expect(tcnt).toEqual(0x25);
     expect(cpu.data[TIFR0] & OCF0B).toEqual(0);
     expect(cpu.pc).toEqual(0x1e);
-    expect(cpu.cycles).toEqual(4);
+    // 진입 전 2사이클 + 인터럽트 응답 4사이클
+    expect(cpu.cycles).toEqual(6);
   });
 
   it('should not increment TCNT on the same cycle of TCNT write (issue #36)', () => {
@@ -1160,10 +1168,12 @@ describe('timer', () => {
       cpu.cycles++;
       cpu.tick(); // This is where we cause the overflow
       cpu.readData(TCNT1); // Refresh TCNT1
-      expect(cpu.dataView.getUint16(TCNT1, true)).toEqual(2);
+      // 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)을 타이머가 센다
+      expect(cpu.dataView.getUint16(TCNT1, true)).toEqual(4);
       expect(cpu.data[TIFR1] & TOV1).toEqual(0);
       expect(cpu.pc).toEqual(0x1a);
-      expect(cpu.cycles).toEqual(5);
+      // 진입 전 3사이클 + 인터럽트 응답 4사이클
+      expect(cpu.cycles).toEqual(7);
     });
 
     it('should reset the timer once it reaches ICR value in mode 12', () => {

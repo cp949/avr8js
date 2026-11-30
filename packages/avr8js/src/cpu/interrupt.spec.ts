@@ -14,7 +14,8 @@ describe('avrInterrupt', () => {
     cpu.data[93] = 0x80; // SP <- 0x80
     cpu.data[95] = 0b10000001; // SREG <- I------C
     avrInterrupt(cpu, 5);
-    expect(cpu.cycles).toEqual(2);
+    // ATmega328P 데이터시트 Interrupt Response Time: 16비트 PC의 인터럽트 응답은 4사이클이다.
+    expect(cpu.cycles).toEqual(4);
     expect(cpu.pc).toEqual(5);
     expect(cpu.data[93]).toEqual(0x7e); // SP
     expect(cpu.data[0x80]).toEqual(0x20); // Return addr low
@@ -32,7 +33,8 @@ describe('avrInterrupt', () => {
     cpu.data[95] = 0b10000001; // SREG <- I------C
 
     avrInterrupt(cpu, 5);
-    expect(cpu.cycles).toEqual(2);
+    // ATmega2560 데이터시트 Interrupt Response Time: 22비트 PC의 인터럽트 응답은 5사이클이다.
+    expect(cpu.cycles).toEqual(5);
     expect(cpu.pc).toEqual(5);
     expect(cpu.data[93]).toEqual(0x7d); // SP should decrement by 3
     expect(cpu.data[0x80]).toEqual(0x20); // Return addr low
@@ -56,6 +58,6 @@ describe('avrInterrupt', () => {
     expect(cpu.pc).toBe(0x10000);
     expect(cpu.SP).toBe(0x100);
     expect(cpu.SREG).toBe(0b10000001);
-    expect(cpu.cycles).toBe(7);
+    expect(cpu.cycles).toBe(10); // 인터럽트 응답 5, RETI 5
   });
 });

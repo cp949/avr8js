@@ -216,7 +216,8 @@ describe('USART', () => {
       cpu.data[SREG] = 0x80; // SREG: I-------
       cpu.tick();
       expect(cpu.pc).toEqual(PC_INT_UDRE);
-      expect(cpu.cycles).toEqual(2);
+      // 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+      expect(cpu.cycles).toEqual(4);
       // 데이터시트 20.6.3: UDRE는 UDR에 써야 지워진다. 인터럽트 벡터 실행으로는 지워지지 않는다.
       expect(cpu.data[UCSR0A] & UDRE).toEqual(UDRE);
     });
@@ -230,7 +231,8 @@ describe('USART', () => {
       cpu.cycles = 1e6;
       cpu.tick();
       expect(cpu.pc).toEqual(PC_INT_TXC);
-      expect(cpu.cycles).toEqual(1e6 + 2);
+      // 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+      expect(cpu.cycles).toEqual(1e6 + 4);
       expect(cpu.data[UCSR0A] & TXC).toEqual(0);
     });
 

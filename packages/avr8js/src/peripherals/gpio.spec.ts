@@ -248,7 +248,8 @@ describe('GPIO', () => {
       cpu.data[SREG] = 0x80; // SREG: I------- (enable interrupts)
       cpu.tick();
       expect(cpu.pc).toEqual(PC_INT_INT0);
-      expect(cpu.cycles).toEqual(2);
+      // 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+      expect(cpu.cycles).toEqual(4);
       expect(cpu.data[EIFR]).toEqual(0);
 
       port.setPin(PD2, false);
@@ -270,7 +271,8 @@ describe('GPIO', () => {
       cpu.data[SREG] = 0x80; // SREG: I------- (enable interrupts)
       cpu.tick();
       expect(cpu.pc).toEqual(PC_INT_INT0);
-      expect(cpu.cycles).toEqual(2);
+      // 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+      expect(cpu.cycles).toEqual(4);
       expect(cpu.data[EIFR]).toEqual(0);
     });
 
@@ -309,7 +311,8 @@ describe('GPIO', () => {
       cpu.data[SREG] = 0x80; // SREG: I------- (enable interrupts)
       cpu.tick();
       expect(cpu.pc).toEqual(PC_INT_INT0);
-      expect(cpu.cycles).toEqual(2);
+      // 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+      expect(cpu.cycles).toEqual(4);
 
       // Flag shouldn't be cleared, as the interrupt is sticky
       expect(cpu.data[EIFR]).toEqual(1 << INT0);
@@ -333,7 +336,8 @@ describe('GPIO', () => {
       cpu.data[SREG] = 0x80; // SREG: I-------
       cpu.tick();
       expect(cpu.pc).toEqual(PC_INT_PCINT0);
-      expect(cpu.cycles).toEqual(2);
+      // 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+      expect(cpu.cycles).toEqual(4);
       expect(cpu.data[PCIFR]).toEqual(0);
     });
 
@@ -352,7 +356,8 @@ describe('GPIO', () => {
       cpu.data[SREG] = 0x80; // SREG: I-------
       cpu.tick();
       expect(cpu.pc).toEqual(PC_INT_PCINT0);
-      expect(cpu.cycles).toEqual(2);
+      // 인터럽트 응답 4사이클(데이터시트 Interrupt Response Time)
+      expect(cpu.cycles).toEqual(4);
       expect(cpu.data[PCIFR]).toEqual(0);
     });
 
