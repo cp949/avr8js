@@ -126,12 +126,13 @@ export class AVRTWI {
       if (clearInt && value & TWCR_TWEN && !this.busy) {
         const twdrValue = this.cpu.data[this.config.TWDR];
         this.cpu.addClockEvent(() => {
-          if (value & TWCR_TWSTA) {
-            this.busy = true;
-            this.eventHandler.start(status !== STATUS_TWI_IDLE);
-          } else if (value & TWCR_TWSTO) {
+          // TWSTA와 TWSTO를 함께 쓰면 STOP을 먼저 보낸다. START는 completeStop이 이어서 보낸다.
+          if (value & TWCR_TWSTO) {
             this.busy = true;
             this.eventHandler.stop();
+          } else if (value & TWCR_TWSTA) {
+            this.busy = true;
+            this.eventHandler.start(status !== STATUS_TWI_IDLE);
           } else if (status === STATUS_START || status === STATUS_REPEATED_START) {
             this.busy = true;
             this.eventHandler.connectToSlave(twdrValue >> 1, twdrValue & 0x1 ? false : true);
@@ -179,6 +180,11 @@ export class AVRTWI {
     this.cpu.data[this.config.TWCR] &= ~TWCR_TWSTO;
     // STOP을 보낸 뒤에는 TWINT를 세우지 않는다.
     this.setStatus(STATUS_TWI_IDLE);
+    // TWSTA가 남아 있으면 STOP과 함께 요청된 START를 보낸다.
+    if (this.cpu.data[this.config.TWCR] & TWCR_TWSTA) {
+      this.busy = true;
+      this.eventHandler.start(false);
+    }
   }
 
   completeConnect(ack: boolean) {

@@ -541,6 +541,25 @@ describe('TWI', () => {
       expect(cpu.pc).toEqual(0);
     });
 
+    // 데이터시트 표 22-2: TWSTA와 TWSTO를 함께 쓰면 STOP을 보낸 뒤 START를 보내고 TWSTO를 지운다.
+    it('TWSTA와 TWSTO를 함께 쓰면 STOP 뒤 START를 보낸다', () => {
+      const { cpu, twi, runBusOperation } = createTWI();
+      const stop = vi.spyOn(twi.eventHandler, 'stop');
+      const start = vi.spyOn(twi.eventHandler, 'start');
+      cpu.writeData(TWCR, TWINT | TWSTA | TWEN);
+      runBusOperation();
+      start.mockClear();
+
+      cpu.writeData(TWCR, TWINT | TWSTA | TWSTO | TWEN);
+      runBusOperation();
+
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledExactlyOnceWith(false);
+      expect(stop.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[0]);
+      expect(cpu.data[TWCR] & (TWINT | TWSTO)).toEqual(TWINT);
+      expect(cpu.data[TWSR] & 0xf8).toEqual(0x08);
+    });
+
     it('버스 동작 중에 TWINT를 다시 써도 플래그가 서지 않는다', () => {
       const { cpu, twi, runBusOperation } = createTWI();
       twi.eventHandler.start = vi.fn(); // 완료를 알리지 않아 동작 중 상태가 유지된다
