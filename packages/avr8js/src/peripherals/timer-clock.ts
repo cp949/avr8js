@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) Uri Shaked and contributors
 
-import type { AVRClockEventCallback, ClockDomain, ClockGate, CPU } from '../cpu/cpu';
+import type { AVRClockEventCallback, ClockGate, CPU } from '../cpu/cpu';
 
 /**
  * 타이머의 분주 클록이다. `AVRTimer`와 `ATtinyTimer1`이 만든다.
@@ -30,7 +30,7 @@ export class TimerClock<ClockSelect extends number> implements ClockGate {
       divider: number,
       previousDivider: number,
     ) => void,
-    readonly domain: ClockDomain,
+    readonly domain: number,
   ) {
     cpu.addClockGate(this);
   }

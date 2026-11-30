@@ -10,6 +10,7 @@ import {
   AVRAnalogComparator,
   AVRAnalogInputs,
   AVRIOPort,
+  AVRPowerReduction,
   AVRResetController,
   AVRSelfProgramming,
   AVRSleepController,
@@ -51,6 +52,9 @@ import type {
   CPUResetListener,
   InputCaptureAnalogSink,
   PinEdgeListener,
+  PowerReductionBit,
+  PowerReductionConfig,
+  PowerReductionRegister,
   ResetConfig,
   SleepConfig,
   SPIByteTransferCallback,
@@ -281,6 +285,34 @@ export function connectSleep(cpu: CPU) {
   void avr8js.sleepConfig;
   const values = { wakeUp, startUp, bodSleep, asyncEdge };
   return { mode, sleeping, port, custom, values, mega: atmega2560.sleep };
+}
+
+export function connectPowerReduction(cpu: CPU) {
+  const config: PowerReductionConfig = atmega2560.power;
+  const registers: ReadonlyArray<PowerReductionRegister> = config.registers;
+  const controller = new AVRPowerReduction(cpu, config);
+  const bit: PowerReductionBit | undefined = atmega328p.timers.timer0.powerReduction;
+  const timer: AVRTimerConfig = {
+    ...atmega328p.timers.timer1,
+    powerReduction: { register: 0x64, mask: 0x08 },
+  };
+  const usart: USARTConfig = { ...atmega328p.usarts.usart0, powerReduction: bit };
+  const chip: AVRChipConfig = {
+    ...attiny85,
+    power: { registers: [{ address: 0x40, mask: 0x0f }] },
+  };
+  // @ts-expect-error 상태 조회 API는 없다.
+  void controller.isStopped;
+  // PRR과 클록 영역의 연결은 라이브러리 내부 API라 배포 타입에 없다.
+  // @ts-expect-error 내부 API
+  cpu.setPowerReduction(0);
+  // @ts-expect-error 내부 API
+  void cpu.powerReductionDomain;
+  // @ts-expect-error 내부 API
+  void cpu.isPowerReduced;
+  // @ts-expect-error 칩별 설정은 묶음으로만 공개한다.
+  void avr8js.powerReductionConfig;
+  return { registers, timer, usart, chip };
 }
 
 export function connectSelfProgramming() {

@@ -7,7 +7,7 @@
  * 상태와 호출 순서는 docs/design/07-input-capture.md에 있다.
  */
 
-import type { ClockDomain, ClockGate, CPU } from '../cpu/cpu';
+import type { ClockGate, CPU } from '../cpu/cpu';
 
 /**
  * 소스 레벨이 바뀐 사이클부터 TCNTn을 ICRn에 복사하는 사이클까지의 지연이다.
@@ -81,7 +81,7 @@ export class InputCaptureUnit implements ClockGate {
   constructor(
     private readonly cpu: CPU,
     private readonly timer: InputCaptureTimer,
-    readonly domain: ClockDomain,
+    readonly domain: number,
   ) {
     cpu.addClockGate(this);
   }

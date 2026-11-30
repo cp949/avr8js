@@ -47,6 +47,12 @@ export type {
   GPIOListener,
   PinEdgeListener,
 } from './peripherals/gpio';
+export { AVRPowerReduction } from './peripherals/power-reduction';
+export type {
+  PowerReductionBit,
+  PowerReductionConfig,
+  PowerReductionRegister,
+} from './peripherals/power-reduction';
 export { AVRResetController } from './peripherals/reset';
 export type { ResetConfig } from './peripherals/reset';
 export { AVRSelfProgramming } from './peripherals/self-programming';

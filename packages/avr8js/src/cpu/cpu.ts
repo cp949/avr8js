@@ -9,9 +9,12 @@
  */
 
 import { AVRIOPort } from '../peripherals/gpio';
+import type { PowerReductionBit } from '../peripherals/power-reduction';
 import { i16, u16, u32, u8 } from '../types';
 import { avrInterrupt } from './interrupt';
 
+/** PRR 레지스터마다 8비트씩 두는 정지 마스크의 자리 수. 3개면 비트 31을 써서 부호가 생긴다. */
+const MAX_POWER_REDUCTION_LANES = 2;
 /** `dataBytes`를 생략했을 때의 데이터 공간 크기 */
 const defaultDataBytes = 0x2100;
 /** 레지스터 파일, 64개 I/O 레지스터, SREG까지의 크기. 데이터 공간은 이보다 커야 한다. */
@@ -66,6 +69,7 @@ export type AVRClockEventCallback = () => void;
 
 /**
  * 슬립이 멈출 수 있는 클록 영역의 비트다. `Always`의 이벤트는 모든 슬립 모드에서 실행한다.
+ * PRR 비트는 bit 8부터 둔다(`CPU.powerReductionDomain`). 이 비트들과 겹치지 않는다.
  *
  * @internal
  */
@@ -83,7 +87,8 @@ export enum ClockDomain {
  * @internal
  */
 export interface ClockGate {
-  readonly domain: ClockDomain;
+  /** `ClockDomain` 비트와 PRR 도메인 비트의 OR */
+  readonly domain: number;
   /** 클록이 멈춘다. 지금 사이클을 기록하고, 멈춘 동안 시각은 이 사이클로 계산한다. */
   stop(): void;
   /** 클록이 다시 돈다. 보관한 시각을 기록한 사이클부터 지금까지 민다. */
@@ -227,7 +232,7 @@ interface AVRClockEventEntry {
   // 멈춘 목록에 있는 동안은 남은 사이클이다.
   cycles: number;
   callback: AVRClockEventCallback;
-  domain: ClockDomain;
+  domain: number;
   next: AVRClockEventEntry | null;
 }
 
@@ -368,11 +373,20 @@ export class CPU {
   readonly noiseReductionListeners: (() => void)[] = [];
 
   /**
-   * 슬립이 멈춘 클록 영역의 `ClockDomain` 비트다. 모두 동작하면 0이다.
+   * 멈춘 클록 영역의 비트다. 슬립이 멈춘 `ClockDomain` 비트와 PRR이 멈춘 도메인 비트의 OR이다.
+   * 모두 동작하면 0이다.
    *
    * @internal
    */
   stoppedClocks = 0;
+
+  // 슬립이 멈춘 몫과 PRR이 멈춘 몫. 슬립 로직은 앞의 것만 본다.
+  private sleepStoppedClocks = 0;
+  private powerReducedClocks = 0;
+  // PRR 레지스터 주소. 색인이 도메인 비트의 바이트 자리다.
+  private readonly powerReductionLanes: u16[] = [];
+  // updateStoppedClocks가 전이하는 중이면 true다.
+  private updatingClocks = false;
 
   private readonly clockGates: ClockGate[] = [];
 
@@ -460,8 +474,10 @@ export class CPU {
    * 순서는 docs/design/03-reset.md의 "순서" 절에 있다.
    */
   reset(cause: ResetCause = ResetCause.PowerOn) {
-    // 주변장치가 초기화하기 전에 멈춘 클록을 되돌린다.
+    // 주변장치가 초기화하기 전에 멈춘 클록을 되돌린다. 리셋 리스너가 게이트를 초기화한 뒤에
+    // 재개하면 게이트의 시각이 망가진다.
     this.endSleep();
+    this.setPowerReduction(0);
     this.onIOReset?.(cause);
     this.data[95] = 0; // SREG
     this.SP = this.data.length - 1;
@@ -654,7 +670,8 @@ export class CPU {
     this.wakeUpVectors = wakeUpVectors;
     this.startUpClocks = startUpClocks;
     if (stoppedDomains) {
-      this.stopClocks(stoppedDomains);
+      this.sleepStoppedClocks = stoppedDomains;
+      this.updateStoppedClocks();
     }
   }
 
@@ -745,56 +762,127 @@ export class CPU {
       this.startingUp = false;
       this.clearClockEvent(this.finishWakeUp);
     }
-    if (this.stoppedClocks) {
-      this.resumeClocks();
+    if (this.sleepStoppedClocks) {
+      this.sleepStoppedClocks = 0;
+      this.updateStoppedClocks();
     }
     this.sleepAddress = -1;
     this.stallUntil = 0;
   }
 
-  // 기한이 된 이벤트는 남겨 이 사이클의 tick()이 실행하게 한다.
-  private stopClocks(domains: number) {
-    this.stoppedClocks = domains;
-    let previous: AVRClockEventEntry | null = null;
-    let entry = this.nextClockEvent;
-    while (entry) {
-      const next: AVRClockEventEntry | null = entry.next;
-      if (entry.domain & domains && entry.cycles > this.cycles) {
-        if (previous) {
-          previous.next = next;
-        } else {
-          this.nextClockEvent = next;
-        }
-        entry.cycles -= this.cycles;
-        this.stoppedEvents.push(entry);
-      } else {
-        previous = entry;
-      }
-      entry = next;
+  /**
+   * PRR 비트 하나를 도메인 비트로 바꾼다. 비트가 없으면 0이다.
+   * 레지스터 주소마다 처음 본 순서로 바이트 자리를 정한다. 그래서 컨트롤러와 주변장치의 생성 순서와 상관없다.
+   *
+   * @throws RangeError PRR 레지스터가 2개보다 많은 경우
+   * @internal
+   */
+  powerReductionDomain(bit: PowerReductionBit | undefined): number {
+    if (!bit) {
+      return 0;
     }
-    for (const gate of this.clockGates) {
-      if (gate.domain & domains) {
-        gate.stop();
+    const lanes = this.powerReductionLanes;
+    let lane = lanes.indexOf(bit.register);
+    if (lane < 0) {
+      if (lanes.length === MAX_POWER_REDUCTION_LANES) {
+        throw new RangeError(
+          `At most ${MAX_POWER_REDUCTION_LANES} PRR registers are supported: 0x${bit.register.toString(16)}`,
+        );
       }
+      lane = lanes.push(bit.register) - 1;
+    }
+    return (bit.mask & 0xff) << (8 + 8 * lane);
+  }
+
+  /**
+   * PRR이 멈춘 도메인 비트를 바꾼다. `AVRPowerReduction`이 부른다.
+   *
+   * @internal
+   */
+  setPowerReduction(domains: number) {
+    if (domains !== this.powerReducedClocks) {
+      this.powerReducedClocks = domains;
+      this.updateStoppedClocks();
     }
   }
 
-  private resumeClocks() {
-    const domains = this.stoppedClocks;
-    this.stoppedClocks = 0;
-    for (const gate of this.clockGates) {
-      if (gate.domain & domains) {
-        gate.resume();
+  /**
+   * `domain`의 PRR 비트가 하나라도 1이면 true다. 주변장치의 레지스터 훅이 접근을 막을 때 쓴다.
+   *
+   * @internal
+   */
+  isPowerReduced(domain: number) {
+    return (this.powerReducedClocks & domain) !== 0;
+  }
+
+  // 두 몫의 OR로 전이한다. 게이트 콜백(ADC의 MUX 리스너)이 PRR을 다시 쓰면 안쪽 호출은
+  // 몫만 바꾸고 돌아온다. 바깥 호출이 지금 전이를 끝낸 뒤 바뀐 몫으로 다시 전이한다.
+  private updateStoppedClocks() {
+    if (this.updatingClocks) {
+      return;
+    }
+    this.updatingClocks = true;
+    try {
+      let domains;
+      while ((domains = this.sleepStoppedClocks | this.powerReducedClocks) !== this.stoppedClocks) {
+        this.transitionClocks(domains);
+      }
+    } finally {
+      this.updatingClocks = false;
+    }
+  }
+
+  // 게이트는 멈춤과 재개가 바뀌는 전이에서만 부른다.
+  // 기한이 된 이벤트는 남겨 이 사이클의 tick()이 실행하게 한다.
+  private transitionClocks(domains: number) {
+    const previous = this.stoppedClocks;
+    this.stoppedClocks = domains;
+    const stopping = domains & ~previous;
+    const { stoppedEvents, clockGates } = this;
+    if (stopping) {
+      let before: AVRClockEventEntry | null = null;
+      let entry = this.nextClockEvent;
+      while (entry) {
+        const next: AVRClockEventEntry | null = entry.next;
+        if (entry.domain & stopping && !(entry.domain & previous) && entry.cycles > this.cycles) {
+          if (before) {
+            before.next = next;
+          } else {
+            this.nextClockEvent = next;
+          }
+          entry.cycles -= this.cycles;
+          stoppedEvents.push(entry);
+        } else {
+          before = entry;
+        }
+        entry = next;
+      }
+      for (const gate of clockGates) {
+        if (gate.domain & stopping && !(gate.domain & previous)) {
+          gate.stop();
+        }
       }
     }
-    // 같은 사이클에서는 나중에 넣은 이벤트가 앞서므로 뒤에서부터 넣어 순서를 지킨다.
-    const { stoppedEvents } = this;
-    for (let i = stoppedEvents.length - 1; i >= 0; i--) {
-      const entry = stoppedEvents[i];
-      entry.cycles += this.cycles;
-      this.insertClockEvent(entry);
+    if (previous & ~domains) {
+      for (const gate of clockGates) {
+        if (gate.domain & previous && !(gate.domain & domains)) {
+          gate.resume();
+        }
+      }
+      // 같은 사이클에서는 나중에 넣은 이벤트가 앞서므로 뒤에서부터 넣어 순서를 지킨다.
+      // 계속 멈추는 항목은 순서를 지켜 남긴다.
+      let kept = stoppedEvents.length;
+      for (let i = stoppedEvents.length - 1; i >= 0; i--) {
+        const entry = stoppedEvents[i];
+        if (entry.domain & domains) {
+          stoppedEvents[--kept] = entry;
+        } else {
+          entry.cycles += this.cycles;
+          this.insertClockEvent(entry);
+        }
+      }
+      stoppedEvents.splice(0, kept);
     }
-    stoppedEvents.length = 0;
   }
 
   get SP() {
@@ -941,7 +1029,7 @@ export class CPU {
    *
    * @internal
    */
-  addDomainClockEvent(callback: AVRClockEventCallback, cycles: number, domain: ClockDomain) {
+  addDomainClockEvent(callback: AVRClockEventCallback, cycles: number, domain: number) {
     const delay = Math.max(1, cycles);
     cycles = this.cycles + delay;
     const maybeEntry = this.clockEventPool.pop();
@@ -1028,8 +1116,8 @@ export class CPU {
   }
 
   tick() {
-    // 호스트가 pc나 cycles를 바꿔 슬립에서 벗어났으면 멈춘 클록을 다시 돌린다.
-    if (this.stoppedClocks && !this.sleeping) {
+    // 호스트가 pc나 cycles를 바꿔 슬립에서 벗어났으면 멈춘 클록을 다시 돌린다. PRR의 몫은 남는다.
+    if (this.sleepStoppedClocks && !this.sleeping) {
       this.endSleep();
     }
 

@@ -11,6 +11,7 @@
 
 import { AVRClockEventCallback, AVRInterruptConfig, CPU, ClockDomain } from '../cpu/cpu';
 import { u16, u8 } from '../types';
+import type { PowerReductionBit } from './power-reduction';
 import { clearRegisters } from './reset';
 
 export interface USARTConfig {
@@ -24,6 +25,9 @@ export interface USARTConfig {
   UBRRL: u16;
   UBRRH: u16;
   UDR: u16;
+
+  /** 이 USART를 멈추는 PRR 비트. 없으면 `AVRPowerReduction`이 멈추지 않는다. */
+  powerReduction?: PowerReductionBit;
 }
 
 export type USARTTransmitCallback = (value: u8) => void;
@@ -77,6 +81,9 @@ export class AVRUSART {
   public onRxComplete: (() => void) | null = null;
   public onConfigurationChange: USARTConfigurationChangeCallback | null = null;
 
+  private readonly powerDomain = this.cpu.powerReductionDomain(this.config.powerReduction);
+  // 송수신 이벤트의 영역. PRR이 멈추면 이벤트가 남은 사이클과 함께 멈춘다.
+  private readonly clockDomain = ClockDomain.IO | this.powerDomain;
   private rxBusyValue = false;
   private rxByte = 0;
   // 진행 중인 수신을 끝내는 클럭 이벤트. 수신기를 끄면 취소한다.
@@ -119,7 +126,12 @@ export class AVRUSART {
     private freqHz: number,
   ) {
     this.reset();
+    // PRR이 멈춘 동안 레지스터 훅은 쓰기를 무시하고 읽기 부수 효과 없이 cpu.data를 돌려준다.
+    const isStopped = () => cpu.isPowerReduced(this.powerDomain);
     this.cpu.addWriteHook(config.UCSRA, 0xff, (value, oldValue, _addr, mask) => {
+      if (isStopped()) {
+        return true;
+      }
       // MPCM·U2X만 쓴 값을 저장한다. 나머지는 이전 값을 유지하고, TXC는 1을 쓸 때만 지운다.
       // SBI·CBI는 지정한 비트만 바꾼다(8.5).
       const writable = UCSRA_RW_MASK & mask;
@@ -132,6 +144,9 @@ export class AVRUSART {
       return true;
     });
     this.cpu.addWriteHook(config.UCSRB, 0xff, (value, oldValue) => {
+      if (isStopped()) {
+        return true;
+      }
       cpu.updateInterruptEnable(this.RXC, value);
       cpu.updateInterruptEnable(this.UDRE, value);
       cpu.updateInterruptEnable(this.TXC, value);
@@ -155,11 +170,17 @@ export class AVRUSART {
       return true;
     });
     this.cpu.addWriteHook(config.UCSRC, 0xff, (value) => {
+      if (isStopped()) {
+        return true;
+      }
       cpu.data[config.UCSRC] = value;
       this.onConfigurationChange?.();
       return true;
     });
-    this.cpu.readHooks[config.UDR] = () => {
+    this.cpu.readHooks[config.UDR] = (addr) => {
+      if (isStopped()) {
+        return cpu.data[addr];
+      }
       const mask = rxMasks[this.bitsPerChar] ?? 0xff;
       const result = this.rxByte & mask;
       this.rxByte = 0;
@@ -167,6 +188,9 @@ export class AVRUSART {
       return result;
     };
     this.cpu.addWriteHook(config.UDR, 0xff, (value) => {
+      if (isStopped()) {
+        return true;
+      }
       // UDRE가 0일 때의 쓰기는 송신기가 무시한다(20.11.1).
       if (this.txBuffer !== null) {
         return;
@@ -179,11 +203,17 @@ export class AVRUSART {
       }
     });
     this.cpu.addWriteHook(config.UBRRH, 0xff, (value) => {
+      if (isStopped()) {
+        return true;
+      }
       this.cpu.data[config.UBRRH] = value & UBRRH_MASK;
       this.onConfigurationChange?.();
       return true;
     });
     this.cpu.addWriteHook(config.UBRRL, 0xff, (value) => {
+      if (isStopped()) {
+        return true;
+      }
       this.cpu.data[config.UBRRL] = value;
       this.onConfigurationChange?.();
       return true;
@@ -218,7 +248,7 @@ export class AVRUSART {
     }
     this.txBuffer = null;
     this.txShifting = true;
-    this.cpu.addDomainClockEvent(this.completeFrame, this.cyclesPerChar, ClockDomain.IO);
+    this.cpu.addDomainClockEvent(this.completeFrame, this.cyclesPerChar, this.clockDomain);
     this.cpu.setInterruptFlag(this.UDRE);
     // 콜백이 USART를 다시 호출해도 되도록 상태를 모두 바꾼 뒤에 알린다.
     this.notifyTransmit(value);
@@ -276,7 +306,11 @@ export class AVRUSART {
         this.rxBusyValue = false;
         this.writeByte(value, true);
       };
-      this.rxCompleteEvent = cpu.addDomainClockEvent(complete, this.cyclesPerChar, ClockDomain.IO);
+      this.rxCompleteEvent = cpu.addDomainClockEvent(
+        complete,
+        this.cyclesPerChar,
+        this.clockDomain,
+      );
       return true;
     }
   }

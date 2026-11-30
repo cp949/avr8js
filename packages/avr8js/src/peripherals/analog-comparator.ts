@@ -11,6 +11,7 @@ import { AVRInterruptConfig, CPU, ClockDomain } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { AVRADC } from './adc';
 import { AVRAnalogInputs } from './analog-inputs';
+import type { PowerReductionBit } from './power-reduction';
 import { clearRegisters } from './reset';
 import { InputCaptureAnalogSink } from './timer-input-capture';
 
@@ -29,6 +30,12 @@ export interface AVRAnalogComparatorConfig {
 
   /** ACBG로 고르는 내부 기준 전압 */
   bandgapVoltage: number;
+
+  /**
+   * ACO 동기화를 멈추는 PRR 비트. ATtiny85는 PRADC다(7.5.2).
+   * ATmega328P·2560의 PRADC는 비교기가 아니라 MUX 입력만 끊으므로 생략한다.
+   */
+  powerReduction?: PowerReductionBit;
 }
 
 // ACSR 비트
@@ -160,7 +167,8 @@ export class AVRAnalogComparator {
     // 대기 중인 동기화는 그때의 결과를 옮긴다. 다시 예약하면 입력이 자주 바뀔 때 ACO가 밀린다.
     if (!this.syncPending) {
       this.syncPending = true;
-      this.cpu.addDomainClockEvent(this.synchronize, this.syncCycles, ClockDomain.IO);
+      const domain = ClockDomain.IO | this.cpu.powerReductionDomain(this.config.powerReduction);
+      this.cpu.addDomainClockEvent(this.synchronize, this.syncCycles, domain);
     }
   }
 

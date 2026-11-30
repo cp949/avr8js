@@ -10,6 +10,7 @@
 import { AVRInterruptConfig, ClockDomain, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { PinOverrideMode } from './gpio';
+import type { PowerReductionBit } from './power-reduction';
 import { clearRegisters } from './reset';
 import { TimerClock } from './timer-clock';
 import { registerTimerInterrupts } from './timer-interrupts';
@@ -41,6 +42,9 @@ export interface ATtinyTimer1Config {
   compPinB: u8;
 
   dividers: Record<number, number>;
+
+  /** Timer1을 멈추는 PRR 비트. 없으면 `AVRPowerReduction`이 멈추지 않는다. */
+  powerReduction?: PowerReductionBit;
 }
 
 // TCCR1 bits
@@ -60,6 +64,9 @@ const OCR1C_INITIAL = 0xff;
 
 export class ATtinyTimer1 {
   private readonly clock: TimerClock<number>;
+  private readonly powerDomain = this.cpu.powerReductionDomain(this.config.powerReduction);
+  // PRR이 멈춘 동안 레지스터 훅은 쓰기를 무시하고 읽기 부수 효과 없이 cpu.data를 돌려준다.
+  private readonly isStopped = () => this.cpu.isPowerReduced(this.powerDomain);
   private tcnt = 0;
   private tcntNext = 0;
   private tcntUpdated = false;
@@ -108,17 +115,23 @@ export class ATtinyTimer1 {
           this.updatePwmBottom();
         }
       },
-      ClockDomain.IO,
+      ClockDomain.IO | this.powerDomain,
     );
     const { TCCR1, GTCCR, TCNT1, OCR1A, OCR1B, OCR1C } = config;
     cpu.data[OCR1C] = OCR1C_INITIAL;
 
     cpu.readHooks[TCNT1] = () => {
+      if (this.isStopped()) {
+        return cpu.data[TCNT1];
+      }
       this.count(false);
       return (cpu.data[TCNT1] = this.tcnt & 0xff);
     };
 
     cpu.addWriteHook(TCNT1, 0xff, (value: number) => {
+      if (this.isStopped()) {
+        return true;
+      }
       this.tcntNext = value;
       this.tcntUpdated = true;
       this.clock.expediteCount();
@@ -128,16 +141,28 @@ export class ATtinyTimer1 {
     });
 
     cpu.addWriteHook(OCR1A, 0xff, (value: number) => {
+      if (this.isStopped()) {
+        return true;
+      }
       this.ocrA = value;
     });
     cpu.addWriteHook(OCR1B, 0xff, (value: number) => {
+      if (this.isStopped()) {
+        return true;
+      }
       this.ocrB = value;
     });
     cpu.addWriteHook(OCR1C, 0xff, (value: number) => {
+      if (this.isStopped()) {
+        return true;
+      }
       this.ocrC = value;
     });
 
     cpu.addWriteHook(TCCR1, 0xff, (value: number) => {
+      if (this.isStopped()) {
+        return true;
+      }
       cpu.data[TCCR1] = value;
       this.clock.requestDividerUpdate();
       this.updateCompConfig();
@@ -145,7 +170,12 @@ export class ATtinyTimer1 {
     });
 
     // GTCCR은 Timer0(TSM·PSR0)과 함께 쓰는 레지스터라 Timer1의 비트만 소유한다.
-    cpu.addWriteHook(GTCCR, GTCCR_TIMER1_MASK, (value: number) => {
+    cpu.addWriteHook(GTCCR, GTCCR_TIMER1_MASK, (value: number, oldValue: number) => {
+      if (this.isStopped()) {
+        // 훅이 혼자일 때를 위해 Timer0의 비트는 쓴 값대로 저장한다.
+        cpu.data[GTCCR] = (oldValue & GTCCR_TIMER1_MASK) | (value & ~GTCCR_TIMER1_MASK);
+        return true;
+      }
       if (value & FOC1A) {
         this.forceCompare('A');
       }
@@ -162,7 +192,7 @@ export class ATtinyTimer1 {
       return true;
     });
 
-    registerTimerInterrupts(cpu, [this.OVF, this.OCFA, this.OCFB]);
+    registerTimerInterrupts(cpu, [this.OVF, this.OCFA, this.OCFB], this.isStopped);
     cpu.addResetListener(() => this.reset());
   }
 

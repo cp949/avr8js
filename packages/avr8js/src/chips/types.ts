@@ -12,6 +12,7 @@ import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type { AVRPortConfig } from '../peripherals/gpio';
+import type { PowerReductionConfig } from '../peripherals/power-reduction';
 import type { ResetConfig } from '../peripherals/reset';
 import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
 import type { SleepConfig } from '../peripherals/sleep';
@@ -87,8 +88,8 @@ export interface AVRChipConfig {
   /** `AVRSleepController` 설정 */
   sleep?: SleepConfig;
 
-  /** 전원 관리 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
-  power?: never;
+  /** `AVRPowerReduction` 설정. PRR이 없는 칩은 생략한다. */
+  power?: PowerReductionConfig;
 
   /** `AVRSelfProgramming` 설정 */
   spm?: AVRSelfProgrammingConfig;

@@ -119,6 +119,51 @@ describe('ATmega2560 설정 묶음', () => {
     );
   });
 
+  // 11.10.2 PRR0과 11.10.3 PRR1의 비트
+  it('PRR0·PRR1과 주변장치의 PRR 비트가 11.10.2·11.10.3과 같다', () => {
+    const prr0 = (mask: number) => ({ register: 0x64, mask });
+    const prr1 = (mask: number) => ({ register: 0x65, mask });
+    const { timers, usarts } = atmega2560;
+    expect(atmega2560.power).toEqual({
+      registers: [
+        { address: 0x64, mask: 0xef },
+        { address: 0x65, mask: 0x3f },
+      ],
+    });
+    expect({
+      timer0: timers.timer0.powerReduction,
+      timer1: timers.timer1.powerReduction,
+      timer2: timers.timer2.powerReduction,
+      timer3: timers.timer3.powerReduction,
+      timer4: timers.timer4.powerReduction,
+      timer5: timers.timer5.powerReduction,
+      usart0: usarts.usart0.powerReduction,
+      usart1: usarts.usart1.powerReduction,
+      usart2: usarts.usart2.powerReduction,
+      usart3: usarts.usart3.powerReduction,
+      spi: atmega2560.spi.powerReduction,
+      twi: atmega2560.twi.powerReduction,
+      adc: atmega2560.adc.powerReduction,
+      comparator: atmega2560.comparator.powerReduction,
+    }).toEqual({
+      timer0: prr0(0x20),
+      timer1: prr0(0x08),
+      timer2: prr0(0x40),
+      timer3: prr1(0x08),
+      timer4: prr1(0x10),
+      timer5: prr1(0x20),
+      usart0: prr0(0x02),
+      usart1: prr1(0x01),
+      usart2: prr1(0x02),
+      usart3: prr1(0x04),
+      spi: prr0(0x04),
+      twi: prr0(0x80),
+      adc: prr0(0x01),
+      // PRADC는 비교기를 멈추지 않고 MUX 입력만 끊는다.
+      comparator: undefined,
+    });
+  });
+
   // Table 14-1의 Program Address. 설정에 필드가 없는 ANALOG COMP($0038)와 SPM READY($0050)는 뺀다.
   it('모든 인터럽트 벡터가 Table 14-1과 같다', () => {
     // prettier-ignore

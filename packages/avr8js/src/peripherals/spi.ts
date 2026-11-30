@@ -3,6 +3,7 @@
 
 import { AVRInterruptConfig, CPU, ClockDomain } from '../cpu/cpu';
 import { u16, u8 } from '../types';
+import type { PowerReductionBit } from './power-reduction';
 import { clearRegisters } from './reset';
 
 export interface SPIConfig {
@@ -11,6 +12,9 @@ export interface SPIConfig {
   SPCR: u16;
   SPSR: u16;
   SPDR: u16;
+
+  /** SPI를 멈추는 PRR 비트. 없으면 `AVRPowerReduction`이 멈추지 않는다. */
+  powerReduction?: PowerReductionBit;
 }
 
 // Register bits:
@@ -47,8 +51,10 @@ export class AVRSPI {
   public onByte: SPIByteTransferCallback = (value) => {
     const valueIn = this.onTransfer(value);
     const complete = () => this.completeTransfer(valueIn);
-    this.cpu.addDomainClockEvent(complete, this.transferCycles, ClockDomain.IO);
+    this.cpu.addDomainClockEvent(complete, this.transferCycles, ClockDomain.IO | this.powerDomain);
   };
+
+  private readonly powerDomain = this.cpu.powerReductionDomain(this.config.powerReduction);
 
   private transmissionActive = false;
   // 플래그가 선 SPSR을 읽으면 켠다. 다음 SPDR 접근에서 SPIF와 WCOL을 지운다.
@@ -69,18 +75,28 @@ export class AVRSPI {
     private freqHz: number,
   ) {
     const { SPCR, SPSR, SPDR } = config;
+    // PRR이 멈춘 동안 레지스터 훅은 쓰기를 무시하고 읽기 부수 효과 없이 cpu.data를 돌려준다.
+    const isStopped = () => cpu.isPowerReduced(this.powerDomain);
     cpu.readHooks[SPSR] = () => {
       const value = cpu.data[SPSR];
+      if (isStopped()) {
+        return value;
+      }
       if (value & (SPSR_SPIF | SPSR_WCOL)) {
         this.clearFlagsOnAccess = true;
       }
       return value;
     };
     cpu.readHooks[SPDR] = () => {
-      this.accessDataRegister();
+      if (!isStopped()) {
+        this.accessDataRegister();
+      }
       return cpu.data[SPDR];
     };
     cpu.addWriteHook(SPDR, 0xff, (value: u8) => {
+      if (isStopped()) {
+        return true;
+      }
       this.accessDataRegister();
       if (!(cpu.data[SPCR] & SPCR_SPE)) {
         // SPI not enabled, ignore write
@@ -98,9 +114,15 @@ export class AVRSPI {
       return true;
     });
     cpu.addWriteHook(SPCR, 0xff, (value: u8) => {
+      if (isStopped()) {
+        return true;
+      }
       this.cpu.updateInterruptEnable(this.SPI, value);
     });
     cpu.addWriteHook(SPSR, 0xff, (value: u8) => {
+      if (isStopped()) {
+        return true;
+      }
       // SPI2X만 쓸 수 있다. SPIF와 WCOL은 읽기 전용이다.
       cpu.data[SPSR] = (cpu.data[SPSR] & ~SPSR_SPI2X) | (value & SPSR_SPI2X);
       return true;

@@ -93,13 +93,15 @@ describe('아날로그 비교기', () => {
       ['ATmega328P', atmega328p.comparator, 0x50, 0x2e, 3, true],
       ['ATmega2560', atmega2560.comparator, 0x50, 0x38, 4, true],
       ['ATtiny85', attiny85.comparator, 0x28, 0x07, 2, false],
-    ] as const)('%s', (_name, config, acsr, interrupt, muxBits, inputCapture) => {
+    ] as const)('%s', (name, config, acsr, interrupt, muxBits, inputCapture) => {
       expect(config).toEqual({
         ACSR: acsr,
         interrupt,
         muxBits,
         inputCapture,
         bandgapVoltage: 1.1,
+        // ATtiny85만 PRADC가 비교기를 멈춘다(7.5.2).
+        powerReduction: name === 'ATtiny85' ? { register: 0x40, mask: 0x01 } : undefined,
       });
     });
   });

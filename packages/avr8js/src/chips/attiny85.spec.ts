@@ -119,6 +119,18 @@ describe('ATtiny85 설정 묶음', () => {
     expect(attiny85.ports.portB.pullUpDisable).toEqual({ register: 0x55, mask: 0x40 });
   });
 
+  // 7.5.2 PRR. PRUSI(bit 1)는 USI 설정이 없어 연결하지 않는다.
+  it('PRR과 주변장치의 PRR 비트가 7.5.2와 같다', () => {
+    const prr = (mask: number) => ({ register: 0x40, mask });
+    expect(attiny85.power).toEqual({ registers: [{ address: 0x40, mask: 0x0f }] });
+    expect({
+      timer0: attiny85.timers.timer0.powerReduction,
+      timer1: attiny85.attinyTimer1.powerReduction,
+      adc: attiny85.adc.powerReduction,
+      comparator: attiny85.comparator.powerReduction,
+    }).toEqual({ timer0: prr(0x04), timer1: prr(0x08), adc: prr(0x01), comparator: prr(0x01) });
+  });
+
   // Table 9-1. USI_START(0xD), USI_OVF(0xE)는 AVRUSI가 가진다.
   it('모든 인터럽트 벡터가 Table 9-1과 같다', () => {
     const { portB } = attiny85.ports;

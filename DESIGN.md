@@ -15,3 +15,4 @@
 | [09-analog-comparator.md](docs/design/09-analog-comparator.md)                         | 아날로그 비교기의 입력 선택, ACO 동기화, 인터럽트, 입력 캡처 연결               |
 | [10-sleep.md](docs/design/10-sleep.md)                                                 | 슬립 모드의 클록 정지와 깨움 원인, 기동 시간, BODS, CPU 정지 기구               |
 | [11-self-programming.md](docs/design/11-self-programming.md)                           | SPMCSR 명령 창, SPM의 플래시 쓰기와 CPU 정지, 부트 섹션, IVSEL, EEPROM과의 관계 |
+| [12-power-reduction.md](docs/design/12-power-reduction.md)                             | PRR의 모듈 정지, 정지 중 레지스터 접근, 슬립과의 결합, 리셋 순서                |

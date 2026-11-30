@@ -17,6 +17,7 @@ import type {
   AVRPortConfig,
   AVRPullUpDisable,
 } from '../peripherals/gpio';
+import type { PowerReductionConfig } from '../peripherals/power-reduction';
 import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
 import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { SPIConfig } from '../peripherals/spi';
@@ -112,6 +113,10 @@ const portD: AVRPortConfig = {
   externalInterrupts: [null, null, INT0, INT1],
 };
 
+// PRR(10.11.3). bit 4는 예약 비트다.
+const PRR = 0x64;
+const power: PowerReductionConfig = { registers: [{ address: PRR, mask: 0xef }] };
+
 const timer01Dividers: TimerDividers = {
   0: 0,
   1: 1,
@@ -175,6 +180,7 @@ const timer0: AVRTimerConfig = {
   externalClockPin: 4,
   ...noCapture,
   ...defaultTimerBits,
+  powerReduction: { register: PRR, mask: 0x20 }, // PRTIM0
 };
 
 const timer1: AVRTimerConfig = {
@@ -212,6 +218,7 @@ const timer1: AVRTimerConfig = {
   ICIE: 1 << 5,
   // TIMSK1 bit 7, 6, 4, 3(16.11.8)
   TIMSKReserved: 0xd8,
+  powerReduction: { register: PRR, mask: 0x08 }, // PRTIM1
 };
 
 const timer2: AVRTimerConfig = {
@@ -252,6 +259,7 @@ const timer2: AVRTimerConfig = {
   externalClockPin: 0,
   ...noCapture,
   ...defaultTimerBits,
+  powerReduction: { register: PRR, mask: 0x40 }, // PRTIM2
 };
 
 const usart0: USARTConfig = {
@@ -264,6 +272,7 @@ const usart0: USARTConfig = {
   UBRRL: 0xc4,
   UBRRH: 0xc5,
   UDR: 0xc6,
+  powerReduction: { register: PRR, mask: 0x02 }, // PRUSART0
 };
 
 const muxChannels: ADCMuxConfiguration = {
@@ -310,6 +319,7 @@ const adc: ADCConfig = {
     ADCReference.Reserved,
     ADCReference.Internal1V1,
   ],
+  powerReduction: { register: PRR, mask: 0x01 }, // PRADC
 };
 
 // 벡터는 Table 12-6, 음입력의 MUX2:0은 Table 23-1, 밴드갭 전형값은 Table 29-11이다.
@@ -326,6 +336,7 @@ const spi: SPIConfig = {
   SPCR: 0x4c,
   SPSR: 0x4d,
   SPDR: 0x4e,
+  powerReduction: { register: PRR, mask: 0x04 }, // PRSPI
 };
 
 const twi: TWIConfig = {
@@ -336,6 +347,7 @@ const twi: TWIConfig = {
   TWDR: 0xbb,
   TWCR: 0xbc,
   TWAMR: 0xbd,
+  powerReduction: { register: PRR, mask: 0x80 }, // PRTWI
 };
 
 // 10.11.1과 Table 10-2
@@ -455,5 +467,6 @@ export const atmega328p = {
   watchdog,
   clock,
   sleep,
+  power,
   spm,
 } as const satisfies AVRChipConfig;

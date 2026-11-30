@@ -3,6 +3,7 @@
 
 import { AVRInterruptConfig, ClockDomain, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
+import type { PowerReductionBit } from './power-reduction';
 import { clearRegisters } from './reset';
 
 export interface TWIEventHandler {
@@ -26,6 +27,9 @@ export interface TWIConfig {
   TWDR: u16;
   TWAR: u16;
   TWAMR: u16;
+
+  /** TWI를 멈추는 PRR 비트. 없으면 `AVRPowerReduction`이 멈추지 않는다. */
+  powerReduction?: PowerReductionBit;
 }
 
 /* oxlint-disable eslint/no-unused-vars */
@@ -101,6 +105,7 @@ export class AVRTWI {
   private terminated = false;
   // 동작을 끊을 때마다 늘린다. 예약만 하고 시작하지 않은 동작을 버리는 데 쓴다.
   private generation = 0;
+  private readonly powerDomain = this.cpu.powerReductionDomain(this.config.powerReduction);
 
   // Interrupts
   private TWI: AVRInterruptConfig = {
@@ -119,17 +124,30 @@ export class AVRTWI {
     private freqHz: number,
   ) {
     this.setInitialValues();
+    // PRR이 멈춘 동안 레지스터 훅은 쓰기를 무시한다. TWBR과 TWAR은 멈추지 않았으면 쓴 값을 저장한다.
+    const isStopped = () => cpu.isPowerReduced(this.powerDomain);
+    this.cpu.addWriteHook(config.TWBR, 0xff, isStopped);
+    this.cpu.addWriteHook(config.TWAR, 0xff, isStopped);
     this.cpu.addWriteHook(config.TWAMR, 0xff, (value) => {
+      if (isStopped()) {
+        return true;
+      }
       this.cpu.data[config.TWAMR] = value & TWAMR_TWAM_MASK;
       return true;
     });
     this.cpu.addWriteHook(config.TWSR, 0xff, (value) => {
+      if (isStopped()) {
+        return true;
+      }
       // TWS7:3은 읽기 전용 상태 비트다. TWPS1:0만 쓸 수 있다.
       const { TWSR } = config;
       this.cpu.data[TWSR] = (this.cpu.data[TWSR] & ~TWSR_TWPS_MASK) | (value & TWSR_TWPS_MASK);
       return true;
     });
     this.cpu.addWriteHook(config.TWDR, 0xff, (value) => {
+      if (isStopped()) {
+        return true;
+      }
       // TWDR은 TWINT가 1일 때만 쓸 수 있다. 그 밖의 쓰기는 버려지고 TWWC가 선다(22.7.1).
       const { TWCR, TWDR } = config;
       if (this.cpu.data[TWCR] & TWCR_TWINT) {
@@ -141,6 +159,9 @@ export class AVRTWI {
       return true;
     });
     this.cpu.addWriteHook(config.TWCR, 0xff, (value, oldValue) => {
+      if (isStopped()) {
+        return true;
+      }
       // TWINT는 이전 값을 유지하고 1을 쓸 때만 지운다. TWWC는 이전 값을 유지한다.
       this.cpu.data[config.TWCR] = (value & TWCR_RW_MASK) | (oldValue & (TWCR_TWINT | TWCR_TWWC));
       const clearInt = value & TWCR_TWINT;
@@ -179,7 +200,7 @@ export class AVRTWI {
             this.eventHandler.readByte(ack);
           }
         };
-        this.cpu.addDomainClockEvent(operate, 0, ClockDomain.IO);
+        this.cpu.addDomainClockEvent(operate, 0, ClockDomain.IO | this.powerDomain);
       }
       // true가 아니면 writeData가 쓴 값을 그대로 저장해 지운 TWINT가 되살아난다.
       return true;

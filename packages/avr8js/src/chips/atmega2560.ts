@@ -16,6 +16,7 @@ import type {
   AVRPinChangeInterrupt,
   AVRPortConfig,
 } from '../peripherals/gpio';
+import type { PowerReductionBit, PowerReductionConfig } from '../peripherals/power-reduction';
 import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
 import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { SPIConfig } from '../peripherals/spi';
@@ -118,6 +119,16 @@ const timer2Dividers: TimerDividers = {
   7: 1024,
 };
 
+// PRR0(11.10.2)과 PRR1(11.10.3). PRR0 bit 4와 PRR1 bit 7:6은 예약 비트다.
+const PRR0 = 0x64;
+const PRR1 = 0x65;
+const power: PowerReductionConfig = {
+  registers: [
+    { address: PRR0, mask: 0xef },
+    { address: PRR1, mask: 0x3f },
+  ],
+};
+
 // 채널 C와 입력 캡처가 없는 8비트 타이머의 TIFRn·TIMSKn 비트와 없는 레지스터
 const timer8Common = {
   bits: 8,
@@ -162,6 +173,7 @@ const timer0: AVRTimerConfig = {
   compPinB: 5,
   externalClockPort: portD.PORT,
   externalClockPin: 7,
+  powerReduction: { register: PRR0, mask: 0x20 }, // PRTIM0
 };
 
 const timer2: AVRTimerConfig = {
@@ -184,6 +196,7 @@ const timer2: AVRTimerConfig = {
   compPinB: 6,
   externalClockPort: 0, // T2 핀이 없다.
   externalClockPin: 0,
+  powerReduction: { register: PRR0, mask: 0x40 }, // PRTIM2
 };
 
 interface Timer16Layout {
@@ -203,6 +216,8 @@ interface Timer16Layout {
   captureInputPin: u8;
   /** ACO를 캡처 소스로 고를 수 있는지 여부. Timer1만 가능하다(17.6 Figure 17-3 Note). */
   analogCaptureSource?: boolean;
+  /** 이 타이머를 멈추는 PRR 비트 */
+  powerReduction: PowerReductionBit;
 }
 
 function timer16(layout: Timer16Layout): AVRTimerConfig {
@@ -248,6 +263,7 @@ function timer16(layout: Timer16Layout): AVRTimerConfig {
     captureInputPort: layout.captureInputPort,
     captureInputPin: layout.captureInputPin,
     analogCaptureSource: layout.analogCaptureSource ?? false,
+    powerReduction: layout.powerReduction,
   };
 }
 
@@ -263,6 +279,7 @@ const timer1 = timer16({
   captureInputPort: portD.PORT,
   captureInputPin: 4,
   analogCaptureSource: true,
+  powerReduction: { register: PRR0, mask: 0x08 }, // PRTIM1
 });
 
 const timer3 = timer16({
@@ -276,6 +293,7 @@ const timer3 = timer16({
   externalClockPin: 6,
   captureInputPort: portE.PORT,
   captureInputPin: 7,
+  powerReduction: { register: PRR1, mask: 0x08 }, // PRTIM3
 });
 
 const timer4 = timer16({
@@ -289,6 +307,7 @@ const timer4 = timer16({
   externalClockPin: 7,
   captureInputPort: portL.PORT,
   captureInputPin: 0,
+  powerReduction: { register: PRR1, mask: 0x10 }, // PRTIM4
 });
 
 const timer5 = timer16({
@@ -302,10 +321,11 @@ const timer5 = timer16({
   externalClockPin: 2,
   captureInputPort: portL.PORT,
   captureInputPin: 1,
+  powerReduction: { register: PRR1, mask: 0x20 }, // PRTIM5
 });
 
 /** 네 USART는 UCSRnA부터 UDRn까지의 배치와 RX, UDRE, TX 벡터 순서가 같다. */
-function usart(base: u16, rxCompleteInterrupt: u8): USARTConfig {
+function usart(base: u16, rxCompleteInterrupt: u8, powerReduction: PowerReductionBit): USARTConfig {
   return {
     rxCompleteInterrupt,
     dataRegisterEmptyInterrupt: rxCompleteInterrupt + 2,
@@ -316,6 +336,7 @@ function usart(base: u16, rxCompleteInterrupt: u8): USARTConfig {
     UBRRL: base + 4,
     UBRRH: base + 5,
     UDR: base + 6,
+    powerReduction,
   };
 }
 
@@ -389,6 +410,7 @@ const adc: ADCConfig = {
     ADCReference.Internal1V1,
     ADCReference.Internal2V56,
   ],
+  powerReduction: { register: PRR0, mask: 0x01 }, // PRADC
 };
 
 // 벡터는 Table 14-1, 음입력의 MUX5와 MUX2:0은 Table 25-1이다.
@@ -405,6 +427,7 @@ const spi: SPIConfig = {
   SPCR: 0x4c,
   SPSR: 0x4d,
   SPDR: 0x4e,
+  powerReduction: { register: PRR0, mask: 0x04 }, // PRSPI
 };
 
 const twi: TWIConfig = {
@@ -415,6 +438,7 @@ const twi: TWIConfig = {
   TWDR: 0xbb,
   TWCR: 0xbc,
   TWAMR: 0xbd,
+  powerReduction: { register: PRR0, mask: 0x80 }, // PRTWI
 };
 
 // Table 11-1의 깨움 원인. TWI 주소 일치는 TWI 슬레이브가 없어 넣지 않는다.
@@ -559,10 +583,10 @@ export const atmega2560 = {
   timers: { timer0, timer1, timer2, timer3, timer4, timer5 },
   ports,
   usarts: {
-    usart0: usart(0xc0, 0x32),
-    usart1: usart(0xc8, 0x48),
-    usart2: usart(0xd0, 0x66),
-    usart3: usart(0x130, 0x6c),
+    usart0: usart(0xc0, 0x32, { register: PRR0, mask: 0x02 }), // PRUSART0
+    usart1: usart(0xc8, 0x48, { register: PRR1, mask: 0x01 }), // PRUSART1
+    usart2: usart(0xd0, 0x66, { register: PRR1, mask: 0x02 }), // PRUSART2
+    usart3: usart(0x130, 0x6c, { register: PRR1, mask: 0x04 }), // PRUSART3
   },
   adc,
   comparator,
@@ -572,5 +596,6 @@ export const atmega2560 = {
   watchdog,
   clock,
   sleep,
+  power,
   spm,
 } as const satisfies AVRChipConfig;

@@ -13,6 +13,7 @@
 import { AVRInterruptConfig, CPU, ClockDomain } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { AVRAnalogInputs } from './analog-inputs';
+import type { PowerReductionBit } from './power-reduction';
 import { clearRegisters } from './reset';
 
 export enum ADCReference {
@@ -97,6 +98,9 @@ export interface ADCConfig {
   /** `AVRADC.temperatureVoltage`의 기본값. 생략하면 0.314V다. */
   temperatureVoltage?: number;
   adcReferences: ADCReference[];
+
+  /** ADC를 멈추는 PRR 비트(PRADC). 없으면 `AVRPowerReduction`이 멈추지 않는다. */
+  powerReduction?: PowerReductionBit;
 }
 
 const fallbackMuxInput = {
@@ -211,6 +215,9 @@ export class AVRADC {
   // ADCL을 읽은 뒤 ADCH를 읽기 전까지는 결과를 옮기지 않는다.
   private dataLocked = false;
   private readonly muxListeners: (() => void)[] = [];
+  private readonly powerDomain = this.cpu.powerReductionDomain(this.config.powerReduction);
+  // 변환 이벤트와 게이트의 영역. 슬립의 ADC 영역이나 PRADC가 멈춘다.
+  private readonly clockDomain = ClockDomain.ADC | this.powerDomain;
 
   // Interrupts
   private ADC: AVRInterruptConfig = {
@@ -238,6 +245,9 @@ export class AVRADC {
       );
     }
     cpu.addWriteHook(ADCSRA, 0xff, (value, oldValue, _addr, mask) => {
+      if (this.stopped) {
+        return true;
+      }
       const turningOff = !(value & ADEN) && !!(oldValue & ADEN);
       const turningOn = !!(value & ADEN) && !(oldValue & ADEN);
       if (turningOff || turningOn) {
@@ -265,6 +275,9 @@ export class AVRADC {
       return true;
     });
     cpu.addWriteHook(ADMUX, 0xff, (value, oldValue) => {
+      if (this.stopped) {
+        return true;
+      }
       this.latchIfStarted();
       cpu.data[ADMUX] = value & config.admuxWritableMask;
       if ((cpu.data[ADMUX] ^ oldValue) & this.extendingMask) {
@@ -279,6 +292,11 @@ export class AVRADC {
     // ACME는 다른 모듈이 훅을 걸 수 있게 남긴다. 혼자일 때는 저장까지 맡는다.
     // 아날로그 비교기는 훅을 걸지 않고 `addMuxListener`로 변화를 안다.
     cpu.addWriteHook(ADCSRB, 0xff & ~ACME, (value, oldValue) => {
+      if (this.stopped) {
+        // ACME는 비교기의 비트라 막지 않는다. 비교기는 PRADC가 풀릴 때 알림을 받는다.
+        cpu.data[ADCSRB] = (oldValue & ~ACME) | (value & ACME & config.adcsrbWritableMask);
+        return true;
+      }
       this.latchIfStarted();
       cpu.data[ADCSRB] = value & config.adcsrbWritableMask;
       this.triggerOnSourceChange(oldValue & ADTS_MASK, value & ADTS_MASK);
@@ -296,20 +314,25 @@ export class AVRADC {
     });
     // 먼저 건 읽기 훅은 잠금을 바꾼 뒤에 부른다. 읽기 훅은 주소마다 하나라서 덮어쓰면 사라진다.
     const previousLowRead = cpu.readHooks[ADCL];
+    // PRADC가 1이면 잠금은 그대로 두고 앞 훅만 부른다.
     cpu.readHooks[ADCL] = (addr) => {
-      this.dataLocked = true;
+      if (!this.stopped) {
+        this.dataLocked = true;
+      }
       return previousLowRead ? previousLowRead(addr) : cpu.data[addr];
     };
     const previousHighRead = cpu.readHooks[ADCH];
     cpu.readHooks[ADCH] = (addr) => {
-      this.dataLocked = false;
+      if (!this.stopped) {
+        this.dataLocked = false;
+      }
       return previousHighRead ? previousHighRead(addr) : cpu.data[addr];
     };
     // 목록이 CPU에 있어 슬립 컨트롤러와 어느 쪽을 먼저 만들어도 된다.
     cpu.noiseReductionListeners.push(() => this.startConversionOnSleep());
     // 멈춘 ADC 클록은 프리스케일러와 진행 중인 변환의 시각을 함께 민다.
     cpu.addClockGate({
-      domain: ClockDomain.ADC,
+      domain: this.clockDomain,
       stop: () => {
         this.clockStoppedAt = cpu.cycles;
       },
@@ -321,7 +344,17 @@ export class AVRADC {
         this.completeCycle += stoppedCycles;
       },
     });
+    // PRADC만 보는 게이트다. 슬립과 상관없이 PRADC가 바뀔 때만 비교기에 MUX 변화를 알린다.
+    if (this.powerDomain) {
+      const notify = () => this.notifyMuxListeners();
+      cpu.addClockGate({ domain: this.powerDomain, stop: notify, resume: notify });
+    }
     cpu.addResetListener(() => this.reset());
+  }
+
+  // PRADC가 1이면 레지스터 훅은 쓰기를 무시하고 읽기 부수 효과가 없다.
+  private get stopped() {
+    return this.cpu.isPowerReduced(this.powerDomain);
   }
 
   /**
@@ -335,13 +368,17 @@ export class AVRADC {
   startConversionOnSleep() {
     const { ADCSRA } = this.config;
     const { data } = this.cpu;
-    if (data[ADCSRA] & ADEN && !this.converting) {
+    // 에뮬레이터 정책: PRADC로 멈춘 ADC는 변환을 시작하지 않는다.
+    if (data[ADCSRA] & ADEN && !this.converting && !this.stopped) {
       data[ADCSRA] |= ADSC;
       this.startRequestedConversion();
     }
   }
 
-  /** ADMUX, ADCSRA, ADCSRB를 쓰고 값을 저장한 뒤에 `listener`를 부른다. 리셋은 알리지 않는다. */
+  /**
+   * ADMUX, ADCSRA, ADCSRB를 쓰고 값을 저장한 뒤에 `listener`를 부른다. PRADC가 바뀐 뒤에도 부른다.
+   * 리셋이 레지스터를 지우는 것은 알리지 않는다. 리셋이 PRADC를 풀면 레지스터를 지우기 전에 알린다.
+   */
   addMuxListener(listener: () => void) {
     this.muxListeners.push(listener);
   }
@@ -349,11 +386,12 @@ export class AVRADC {
   /**
    * 아날로그 비교기가 음입력으로 쓰는 멀티플렉서 값(MUX5:0)이다.
    * ACME가 1이고 ADEN이 0이 아니면 null이다(23.2).
+   * PRADC가 1이어도 null이다(ATmega328P 10.11.3). 에뮬레이터 정책: 그동안 비교기는 AIN1을 쓴다.
    */
   get comparatorMux(): number | null {
     const { ADCSRA, ADCSRB } = this.config;
     const { data } = this.cpu;
-    return data[ADCSRB] & ACME && !(data[ADCSRA] & ADEN) ? this.muxValue : null;
+    return data[ADCSRB] & ACME && !(data[ADCSRA] & ADEN) && !this.stopped ? this.muxValue : null;
   }
 
   private get muxValue() {
@@ -395,7 +433,7 @@ export class AVRADC {
       this.converting = true;
       this.startCycle = Infinity;
       const delay = FIRST_CONVERSION.complete * this.prescaler;
-      cpu.addDomainClockEvent(this.completeEvent, delay, ClockDomain.ADC);
+      cpu.addDomainClockEvent(this.completeEvent, delay, this.clockDomain);
       return;
     }
     // 에지와 같은 사이클에 쓴 ADSC는 그다음 에지에서 시작한다.
@@ -410,8 +448,8 @@ export class AVRADC {
     const { cpu } = this;
     const { ADCSRA } = this.config;
     const control = cpu.data[ADCSRA];
-    // 변환 중의 에지는 무시한다(24.3).
-    if (!(control & ADEN) || !(control & ADATE) || this.converting) {
+    // 변환 중의 에지는 무시한다(24.3). 에뮬레이터 정책: PRADC로 멈춘 동안의 에지도 무시한다.
+    if (!(control & ADEN) || !(control & ADATE) || this.converting || this.stopped) {
       return;
     }
     this.prescalerEpoch = this.now + AUTO_TRIGGER_SYNC_CYCLES;
@@ -486,11 +524,11 @@ export class AVRADC {
     // 넣은 완료가 먼저 실행되므로 완료를 샘플앤홀드보다 뒤에 둔다.
     const now = this.now;
     const sampleDelay = Math.max(1, startCycle + sample * divider - now);
-    cpu.addDomainClockEvent(this.sampleEvent, sampleDelay, ClockDomain.ADC);
+    cpu.addDomainClockEvent(this.sampleEvent, sampleDelay, this.clockDomain);
     cpu.addDomainClockEvent(
       this.completeEvent,
       Math.max(sampleDelay + 1, this.completeCycle - now),
-      ClockDomain.ADC,
+      this.clockDomain,
     );
   }
 

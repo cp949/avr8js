@@ -112,6 +112,7 @@ while (cpu.cycles < 1_600_000) {
 | 워치독           | `AVRWatchdog`         | `watchdog`                        |
 | 리셋 원인        | `AVRResetController`  | `cpu.reset`                       |
 | 슬립             | `AVRSleepController`  | `sleep`                           |
+| 전력 감소        | `AVRPowerReduction`   | `power`                           |
 | 자기 프로그래밍  | `AVRSelfProgramming`  | `spm`                             |
 
 - `atmega2560`은 같은 필드에 `timers.timer0` ~ `timers.timer5`, `usarts.usart0` ~ `usarts.usart3`, `ports.portA` ~ `ports.portL`(`portI`는 없다)을 둔다.
@@ -421,9 +422,32 @@ Idle 밖의 모드는 주변장치의 클록을 멈춘다. 깨면 멈춘 곳에�
 - 칩 설정의 `sleep.startUpCycles`만큼 지난 뒤에 클록이 다시 돈다. Power-down과 Power-save는 16384, Standby와 Extended Standby는 6이고 CLKPR 분주비로 나눈다. 16384는 퓨즈 low 바이트 0xFF(크리스털)의 값이다. CKSEL·SUT 퓨즈는 읽지 않으므로 다른 클록은 `{ ...sleep, startUpCycles }`로 바꾼다.
 - 기동 중에 low 레벨 요청이 사라지면 인터럽트 없이 SLEEP 다음 명령을 실행한다.
 - ATmega328P와 ATtiny85는 MCUCR의 BODS·BODSE 시간 순서와 자동 지움을 흉내 낸다. BOD 전압 모델은 없다.
-- PRR, Timer2의 비동기 모드, TWI 슬레이브와 USI 시작 조건의 깨움은 에뮬레이션하지 않는다.
+- Timer2의 비동기 모드, TWI 슬레이브와 USI 시작 조건의 깨움은 에뮬레이션하지 않는다.
 
 상태 전이와 깨움 순서는 [슬립과 CPU 정지](https://github.com/cp949/avr8js/blob/main/docs/design/10-sleep.md)에 있다.
+
+## 전력 감소
+
+`AVRPowerReduction`을 만들면 PRR 비트가 1인 주변장치의 클록이 멈춘다. 만들지 않으면 PRR은 일반 메모리다.
+
+```js
+import { AVRPowerReduction, AVRTimer, CPU, atmega328p } from '@cp949/avr8js';
+
+const cpu = new CPU(new Uint16Array(atmega328p.memory.flashBytes / 2), atmega328p.memory);
+new AVRPowerReduction(cpu, atmega328p.power);
+new AVRTimer(cpu, atmega328p.timers.timer0);
+cpu.writeData(0x64, 0x20); // PRR의 PRTIM0. Timer0이 멈춘다.
+```
+
+- 멈출 수 있는 주변장치는 설정에 `powerReduction`이 있는 타이머, `ATtinyTimer1`, USART, SPI, TWI, ADC, ATtiny85의 비교기다. 칩 설정 묶음에 값이 들어 있다.
+- 멈춘 동안 진행 중인 카운트, 송수신, 전송, 변환은 그 자리에서 멈춘다. 비트를 0으로 쓰면 남은 시간만큼 이어 간다.
+- 멈춘 동안 그 주변장치의 레지스터 쓰기는 무시된다. 읽기는 `cpu.data` 값을 돌려주고 부수 효과가 없다.
+- 멈춘 주변장치는 새 인터럽트 플래그를 세우지 않는다. 멈추기 전에 선 요청은 I=1이면 진입한다.
+- 슬립과 함께 쓰면 둘 중 하나라도 멈추게 하면 멈춘다. 깨어도 PRR로 멈춘 주변장치는 계속 멈춘다.
+- ATmega328P·2560의 PRADC는 비교기의 ADC MUX 입력을 끊는다. 그동안 음입력은 AIN1이다.
+- PRUSI는 값만 저장하고 USI를 멈추지 않는다. Timer2의 비동기 모드가 없어 PRTIM2는 항상 Timer2를 멈춘다.
+
+데이터시트에 없는 동작의 정책과 리셋 순서는 [PRR의 모듈 정지](https://github.com/cp949/avr8js/blob/main/docs/design/12-power-reduction.md)에 있다.
 
 ## 자기 프로그래밍(SPM)
 
@@ -590,7 +614,6 @@ while (cpu.cycles < 100) {
 - 타이머의 출력 비교와 외부 클록은 해당 핀의 포트를 만들어야 동작한다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
   - ADC 차동 변환의 CKADC2 동기화(13·14 ADC 클록). 차동 변환도 단일 입력과 같은 시간이 걸린다.
-  - PRR([슬립](#슬립)).
   - Timer2의 비동기 모드.
   - 외부 메모리 인터페이스(XMEM). RAMEND(`0x21FF`) 뒤에 쓴 값은 버린다. 프로그램이 LD·LDS로 읽으면 0이다.
   - JTAG. `ResetCause.JTAG`로 리셋하면 JTRF만 남는다.
@@ -639,7 +662,7 @@ while (cpu.cycles < 100) {
 - 자기 프로그래밍은 SELFPRGEN 퓨즈(`extended` bit 0)를 프로그램해야 동작한다([자기 프로그래밍](#자기-프로그래밍spm)).
 - `eeprom`의 쓰기·지우기 시간은 8MHz 기준의 사이클 수다. 다른 주파수로 실행하면 `eraseCycles`와 `writeCycles`를 바꾼다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
-  - PRR([슬립](#슬립)).
+  - PRR의 PRUSI([전력 감소](#전력-감소)).
   - Timer1의 PLL 클록과 데드타임 발생기, 반전 출력(OC1A·OC1B의 상보 핀).
 
 ## avr8js에서 옮겨 오기

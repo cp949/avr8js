@@ -12,6 +12,7 @@
 import { AVRInterruptConfig, ClockDomain, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { type AVRIOPort, PinOverrideMode } from './gpio';
+import type { PowerReductionBit } from './power-reduction';
 import { clearRegisters } from './reset';
 import { TimerClock } from './timer-clock';
 import { type InputCaptureAnalogSink, InputCaptureUnit } from './timer-input-capture';
@@ -114,6 +115,9 @@ export interface AVRTimerConfig {
   /** 아날로그 비교기 출력을 캡처 소스로 고를 수 있는 타이머인지 여부 */
   analogCaptureSource: boolean;
 
+  /** 이 타이머를 멈추는 PRR 비트. 없으면 `AVRPowerReduction`이 멈추지 않는다. */
+  powerReduction?: PowerReductionBit;
+
   /**
    * 타이머를 구동하는 클록 영역. 없으면 `ClockDomain.IO`다.
    *
@@ -215,7 +219,10 @@ const FOCC = 1 << 5;
 
 export class AVRTimer implements InputCaptureAnalogSink {
   private readonly MAX = this.config.bits === 16 ? 0xffff : 0xff;
-  private readonly clockDomain = this.config.clockDomain ?? ClockDomain.IO;
+  private readonly powerDomain = this.cpu.powerReductionDomain(this.config.powerReduction);
+  private readonly clockDomain = (this.config.clockDomain ?? ClockDomain.IO) | this.powerDomain;
+  // PRR이 멈춘 동안 레지스터 훅은 쓰기를 무시하고 읽기 부수 효과 없이 cpu.data를 돌려준다.
+  private readonly isStopped = () => this.cpu.isPowerReduced(this.powerDomain);
   private readonly clock: TimerClock<AVRTimer['CS']>;
   private ocrA: u16 = 0;
   private nextOcrA: u16 = 0;
@@ -247,7 +254,8 @@ export class AVRTimer implements InputCaptureAnalogSink {
   // This is the temporary register used to access 16-bit registers (section 16.3 of the datasheet)
   private highByteTemp: u8 = 0;
 
-  private readTempRegister = () => this.highByteTemp;
+  private readTempRegister = (addr: u16) =>
+    this.isStopped() ? this.cpu.data[addr] : this.highByteTemp;
 
   // Interrupts
   private OVF: AVRInterruptConfig = {
@@ -308,6 +316,9 @@ export class AVRTimer implements InputCaptureAnalogSink {
       this.createCaptureUnit();
     }
     this.cpu.readHooks[config.TCNT] = (addr: u16) => {
+      if (this.isStopped()) {
+        return this.cpu.data[addr];
+      }
       this.count(false);
       if (this.config.bits === 16) {
         // 하위 바이트를 읽는 순간의 상위 바이트를 TEMP에 둔다(16.3).
@@ -322,6 +333,9 @@ export class AVRTimer implements InputCaptureAnalogSink {
     }
 
     this.cpu.addWriteHook(config.TCNT, 0xff, (value: u8) => {
+      if (this.isStopped()) {
+        return true;
+      }
       this.drainDueCaptures();
       this.tcntNext = (this.highByteTemp << 8) | value;
       this.countingUp = true;
@@ -332,12 +346,18 @@ export class AVRTimer implements InputCaptureAnalogSink {
       }
     });
     this.cpu.addWriteHook(config.OCRA, 0xff, (value: u8) => {
+      if (this.isStopped()) {
+        return true;
+      }
       this.nextOcrA = (this.highByteTemp << 8) | value;
       if (this.ocrUpdateMode === OCRUpdateMode.Immediate) {
         this.ocrA = this.nextOcrA;
       }
     });
     this.cpu.addWriteHook(config.OCRB, 0xff, (value: u8) => {
+      if (this.isStopped()) {
+        return true;
+      }
       this.nextOcrB = (this.highByteTemp << 8) | value;
       if (this.ocrUpdateMode === OCRUpdateMode.Immediate) {
         this.ocrB = this.nextOcrB;
@@ -345,6 +365,9 @@ export class AVRTimer implements InputCaptureAnalogSink {
     });
     if (this.hasOCRC) {
       this.cpu.addWriteHook(config.OCRC, 0xff, (value: u8) => {
+        if (this.isStopped()) {
+          return true;
+        }
         this.nextOcrC = (this.highByteTemp << 8) | value;
         if (this.ocrUpdateMode === OCRUpdateMode.Immediate) {
           this.ocrC = this.nextOcrC;
@@ -352,7 +375,10 @@ export class AVRTimer implements InputCaptureAnalogSink {
       });
     }
     if (this.config.bits === 16) {
-      this.cpu.readHooks[config.ICR] = () => {
+      this.cpu.readHooks[config.ICR] = (addr) => {
+        if (this.isStopped()) {
+          return cpu.data[addr];
+        }
         this.drainDueCaptures();
         this.highByteTemp = this.icr >> 8;
         return this.icr & 0xff;
@@ -360,15 +386,21 @@ export class AVRTimer implements InputCaptureAnalogSink {
       this.cpu.readHooks[config.ICR + 1] = this.readTempRegister;
       // ICR은 TOP으로 쓰는 모드에서만 쓸 수 있다(16.6).
       this.cpu.addWriteHook(config.ICR, 0xff, (value: u8) => {
-        if (this.topValue === TopICR) {
+        if (this.topValue === TopICR && !this.isStopped()) {
           this.storeICR((this.highByteTemp << 8) | value);
         }
         return true;
       });
       const updateTempRegister = (value: u8) => {
+        if (this.isStopped()) {
+          return true;
+        }
         this.highByteTemp = value;
       };
       const updateOCRHighRegister = (value: u8, old: u8, addr: u16) => {
+        if (this.isStopped()) {
+          return true;
+        }
         this.highByteTemp = value & (this.ocrMask >> 8);
         cpu.data[addr] = this.highByteTemp;
         return true;
@@ -381,17 +413,25 @@ export class AVRTimer implements InputCaptureAnalogSink {
       }
       // ICR 상위 바이트 쓰기는 TEMP에만 남는다. data는 ICR 값을 그대로 보인다.
       this.cpu.addWriteHook(config.ICR + 1, 0xff, (value: u8) => {
-        this.highByteTemp = value;
+        if (!this.isStopped()) {
+          this.highByteTemp = value;
+        }
         return true;
       });
     }
     cpu.addWriteHook(config.TCCRA, 0xff, (value) => {
+      if (this.isStopped()) {
+        return true;
+      }
       this.drainDueCaptures();
       this.cpu.data[config.TCCRA] = value;
       this.updateWGMConfig();
       return true;
     });
     cpu.addWriteHook(config.TCCRB, 0xff, (value) => {
+      if (this.isStopped()) {
+        return true;
+      }
       // 캡처 이벤트가 밀렸으면 바꾸기 전의 설정으로 먼저 처리한다.
       this.drainDueCaptures();
       if (!config.TCCRC) {
@@ -408,6 +448,9 @@ export class AVRTimer implements InputCaptureAnalogSink {
     });
     if (config.TCCRC) {
       cpu.addWriteHook(config.TCCRC, 0xff, (value) => {
+        if (this.isStopped()) {
+          return true;
+        }
         this.checkForceCompare(value);
       });
     }
@@ -417,12 +460,14 @@ export class AVRTimer implements InputCaptureAnalogSink {
       // 지우기 전에 이미 일어난 캡처를 반영한다. 그러지 않으면 지운 ICFn이 뒤늦게 다시 선다.
       const previousRead = cpu.readHooks[config.TIFR];
       cpu.readHooks[config.TIFR] = (addr) => {
-        this.drainDueCaptures();
+        if (!this.isStopped()) {
+          this.drainDueCaptures();
+        }
         return previousRead ? previousRead(addr) : cpu.data[addr];
       };
-      registerTimerInterrupts(cpu, this.interrupts, () => this.drainDueCaptures());
+      registerTimerInterrupts(cpu, this.interrupts, this.isStopped, () => this.drainDueCaptures());
     } else {
-      registerTimerInterrupts(cpu, this.interrupts);
+      registerTimerInterrupts(cpu, this.interrupts, this.isStopped);
     }
     // 설정을 펼쳐 채널을 더한 경우를 위해, 쓰는 활성화 비트는 예약에서 뺀다.
     const reserved = this.interrupts.reduce(
@@ -430,8 +475,8 @@ export class AVRTimer implements InputCaptureAnalogSink {
       config.TIMSKReserved ?? 0,
     );
     if (reserved) {
-      cpu.addWriteHook(config.TIMSK, reserved, (value) => {
-        cpu.data[config.TIMSK] = value & ~reserved;
+      cpu.addWriteHook(config.TIMSK, reserved, (value, oldValue) => {
+        cpu.data[config.TIMSK] = this.isStopped() ? oldValue : value & ~reserved;
         return true;
       });
     }
@@ -750,13 +795,16 @@ export class AVRTimer implements InputCaptureAnalogSink {
   // 카운터를 지난 `cycle`까지만 진행한다. `count()` 본문을 따로 빼면 명령마다 도는 경로가
   // 느려져(V8 인라인) 클럭에 상한을 걸고 `count()`를 부른다.
   private advanceTo(cycle: number) {
-    const { limit } = this.clock;
+    const { limit, stopped } = this.clock;
     this.clock.limit = cycle;
     try {
       this.count(false);
     } finally {
       // 호스트 리스너가 예외를 던져도 상한이 남아 타이머가 멈추지 않게 한다.
-      this.clock.limit = limit;
+      // 리스너가 PRR로 클록을 멈췄으면 stop()이 정한 멈춘 사이클을 남긴다.
+      if (this.clock.stopped === stopped) {
+        this.clock.limit = limit;
+      }
     }
   }
 

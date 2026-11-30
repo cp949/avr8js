@@ -54,6 +54,7 @@ cpu.addWriteHook(addr, mask, hook);
 - 일반 메모리로 동작하는 비트가 함께 있는 레지스터의 훅은 가능하면 `true`를 돌려주지 않는다. 다른 훅이 모두 `true`를 돌려줘도 그 비트가 저장된다.
 - `mask`가 0xFF가 아닌 훅이 `true`를 돌려줘야 하면, 훅이 혼자일 때를 위해 소유 밖의 비트도 `value`대로 저장한다.
 - SBI·CBI의 W1C 플래그는 `value & mask`로 판정한다.
+- PRR로 멈춘 주변장치의 훅은 `true`를 돌려주고 소유 비트를 바꾸지 않는다([PRR의 모듈 정지](12-power-reduction.md)).
 
 ## 라이브러리가 나눠 쓰는 레지스터
 
@@ -71,10 +72,11 @@ cpu.addWriteHook(addr, mask, hook);
 | MCUCR의 IVSEL, IVCE       | `boot` 방식의 `AVRSelfProgramming`이 가진다. 훅은 `true`를 돌려주고 나머지 비트도 저장한다.                                                                    |
 | MCUCR의 BODS, BODSE       | `bodSleep`이 있는 `AVRSleepController`가 가진다. 일반 메모리와 함께 있는 훅이다.                                                                               |
 | PCICR, PCIFR, EIMSK, EIFR | `AVRIOPort`의 훅 하나가 레지스터 전체를 가지고 모든 포트를 처리한다. CPU마다 한 번만 등록한다.                                                                 |
+| PRR, PRR0, PRR1           | `AVRPowerReduction`이 레지스터 전체를 가진다. 구현 비트만 저장한다.                                                                                            |
 
 SE와 SM(ATtiny85는 MCUCR)에는 훅이 없다. `AVRSleepController`는 SLEEP을 실행할 때 값을 읽는다.
 
-그 밖의 레지스터는 한 모듈이 0xFF로 등록한다. 16비트 타이머의 TCCRnB 훅은 bit 5를 0으로 저장한다.
+그 밖의 레지스터는 한 모듈이 0xFF로 등록한다. 16비트 타이머의 TCCRnB 훅은 bit 5를 0으로 저장한다. `AVRTWI`는 PRTWI로 멈춘 동안의 쓰기를 막으려고 TWBR과 TWAR에도 0xFF 훅을 건다.
 
 ## CPU가 소유하는 비트
 

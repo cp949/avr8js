@@ -13,6 +13,7 @@ import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator
 import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type { AVRPortConfig } from '../peripherals/gpio';
+import type { PowerReductionConfig } from '../peripherals/power-reduction';
 import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
 import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { AVRTimerConfig } from '../peripherals/timer';
@@ -28,6 +29,9 @@ const GIFR = 0x5a;
 /** Timer0과 Timer1이 함께 쓰는 타이머 인터럽트 레지스터 */
 const TIMSK = 0x59;
 const TIFR = 0x58;
+/** PRR(7.5.2). bit 7:4는 예약 비트다. PRUSI(bit 1)는 저장만 한다. */
+const PRR = 0x40;
+const power: PowerReductionConfig = { registers: [{ address: PRR, mask: 0x0f }] };
 
 const portB: AVRPortConfig = {
   pullUpDisable: { register: MCUCR, mask: 0x40 },
@@ -95,6 +99,7 @@ const timer0: AVRTimerConfig = {
   captureInputPort: 0,
   captureInputPin: 0,
   analogCaptureSource: false,
+  powerReduction: { register: PRR, mask: 0x04 }, // PRTIM0
 };
 
 const attinyTimer1: ATtinyTimer1Config = {
@@ -141,6 +146,7 @@ const attinyTimer1: ATtinyTimer1Config = {
     14: 8192,
     15: 16384,
   },
+  powerReduction: { register: PRR, mask: 0x08 }, // PRTIM1
 };
 
 // Table 7-1의 깨움 원인. USI 시작 조건의 깨움은 모델에 없다.
@@ -193,6 +199,8 @@ const comparator: AVRAnalogComparatorConfig = {
   muxBits: 2,
   inputCapture: false,
   bandgapVoltage: 1.1,
+  // PRADC는 비교기가 쓰는 ADC 클록도 멈춘다(7.5.2).
+  powerReduction: { register: PRR, mask: 0x01 },
 };
 
 function differential(positiveChannel: number, negativeChannel: number, gain: number) {
@@ -260,6 +268,7 @@ const adc: ADCConfig = {
   // 에뮬레이터 정책: 데이터시트는 +25°C의 값을 300 LSB로만 적는다(Table 17-2).
   // 1.1V 기준에서 300이 나오는 전압이다.
   temperatureVoltage: (300 * 1.1) / 1024,
+  powerReduction: { register: PRR, mask: 0x01 }, // PRADC
 };
 
 const watchdog: WatchdogConfig = {
@@ -307,5 +316,6 @@ export const attiny85 = {
   watchdog,
   clock,
   sleep,
+  power,
   spm,
 } as const satisfies AVRChipConfig;
