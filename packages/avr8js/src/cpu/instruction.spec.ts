@@ -948,6 +948,65 @@ describe('avrInstruction', () => {
     expect(cpu.cycles).toEqual(2);
   });
 
+  // PC는 플래시 크기에서 감긴다. 상대 분기가 주소 0 앞으로 가면 플래시 끝에서 이어진다.
+  describe('상대 분기의 PC 감김', () => {
+    const FLASH_WORDS = 16;
+
+    beforeEach(() => {
+      cpu = new CPU(new Uint16Array(FLASH_WORDS));
+    });
+
+    it.each([
+      { instruction: 'RJMP -6', sreg: 0 },
+      { instruction: 'RCALL -6', sreg: 0 },
+      { instruction: 'BRBS 3, -6', sreg: SREG_V },
+      { instruction: 'BRBC 3, -6', sreg: 0 },
+    ])('주소 0의 $instruction 명령은 플래시 끝의 워드 14로 이동한다', ({ instruction, sreg }) => {
+      loadProgram(instruction);
+      cpu.data[SREG] = sreg;
+
+      avrInstruction(cpu);
+
+      expect(cpu.pc).toBe(14);
+    });
+
+    it('감긴 주소의 명령을 이어서 실행한다', () => {
+      loadProgram('RJMP -6');
+      cpu.progMem[14] = new Uint16Array(assemble('LDI r16, 0x42').bytes.buffer)[0];
+
+      avrInstruction(cpu);
+      avrInstruction(cpu);
+
+      expect(cpu.data[r16]).toBe(0x42);
+      expect(cpu.pc).toBe(15);
+      expect(cpu.cycles).toBe(3); // RJMP 2, LDI 1
+    });
+
+    it.each([
+      { instruction: 'RJMP -40', target: 13 },
+      { instruction: 'RJMP -34', target: 0 },
+    ])('$instruction 처럼 플래시보다 크게 뒤로 가도 워드 $target 으로 감긴다', (testCase) => {
+      loadProgram(testCase.instruction);
+
+      avrInstruction(cpu);
+
+      expect(cpu.pc).toBe(testCase.target);
+    });
+
+    it('감기는 RCALL은 다음 워드 주소를 복귀 주소로 저장하고 RET로 돌아온다', () => {
+      loadProgram('RCALL -6');
+      cpu.progMem[14] = new Uint16Array(assemble('RET').bytes.buffer)[0];
+      cpu.SP = 0x80;
+
+      avrInstruction(cpu);
+      expect(cpu.dataView.getUint16(0x80, true)).toBe(1);
+      avrInstruction(cpu);
+
+      expect(cpu.pc).toBe(1);
+      expect(cpu.SP).toBe(0x80);
+    });
+  });
+
   /**
    * ROL
    */

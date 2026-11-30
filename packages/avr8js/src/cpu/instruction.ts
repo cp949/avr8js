@@ -766,6 +766,15 @@ export function avrInstruction(cpu: CPU) {
     cpu.data[r] = val2;
   }
 
-  cpu.pc = (cpu.pc + 1) % cpu.progMem.length;
+  // PC는 플래시 크기에서 감긴다. JS의 %는 음수에 음수를 돌려주므로 뒤로 감길 때는 길이를 더한다.
+  // 상대 분기의 범위가 플래시보다 클 수 있어 길이를 한 번 더하는 것만으로는 부족하다.
+  const { length } = cpu.progMem;
+  let pc = cpu.pc + 1;
+  if (pc >= length) {
+    pc %= length;
+  } else if (pc < 0) {
+    pc = ((pc % length) + length) % length;
+  }
+  cpu.pc = pc;
   cpu.cycles++;
 }
