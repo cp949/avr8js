@@ -23,7 +23,7 @@
     "check:browser": "pnpm build:demo && pnpm --filter @avr8js/demo check:browser"
   },
   "devDependencies": {
-    "@changesets/cli": "2.29.8",
+    "@changesets/cli": "3.1.0",
     "husky": "9.1.7",
     "lint-staged": "16.2.7",
     "oxfmt": "0.80.0",
