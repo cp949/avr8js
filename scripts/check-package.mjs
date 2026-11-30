@@ -38,7 +38,7 @@ try {
   assert(
     !archive.files.some(({ path }) => /(^|\/)(src|benchmark|node_modules)\/|\.spec\./.test(path)),
   );
-  // 어셈블러와 테스트 유틸리티는 저장소의 테스트와 벤치마크만 src에서 가져다 쓴다.
+  // 어셈블러와 테스트 유틸리티는 저장소의 테스트만 src에서 가져다 쓴다.
   assert.deepEqual(
     archive.files
       .map(({ path }) => path)
