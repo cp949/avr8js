@@ -2,12 +2,16 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { describe, expect, it, vi } from 'vitest';
+import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
 import { avrInstruction } from '../cpu/instruction';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
-import { AVRIOPort, PinOverrideMode, portBConfig, portDConfig } from './gpio';
-import { AVRTimer, timer0Config, timer1Config, timer2Config } from './timer';
+import { AVRIOPort, PinOverrideMode } from './gpio';
+import { AVRTimer } from './timer';
 import { ATtinyTimer1, attinyTimer1Config } from './timer-attiny';
+
+const { timer0: timer0Config, timer1: timer1Config, timer2: timer2Config } = atmega328p.timers;
+const { portB: portBConfig, portD: portDConfig } = atmega328p.ports;
 
 // CPU registers
 const R1 = 1;

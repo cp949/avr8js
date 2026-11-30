@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) Uri Shaked and contributors
+
+/**
+ * ATmega328P(Arduino Uno) 설정 묶음이다.
+ * 참고: http://ww1.microchip.com/downloads/en/DeviceDoc/ATmega48A-PA-88A-PA-168A-PA-328-P-DS-DS40002061A.pdf
+ */
+
+import { ADCConfig, ADCMuxConfiguration, ADCMuxInputType, ADCReference } from '../peripherals/adc';
+import type { AVRClockConfig } from '../peripherals/clock';
+import type { AVREEPROMConfig } from '../peripherals/eeprom';
+import type {
+  AVRExternalInterrupt,
+  AVRPinChangeInterrupt,
+  AVRPortConfig,
+} from '../peripherals/gpio';
+import type { SPIConfig } from '../peripherals/spi';
+import type { AVRTimerConfig, TimerDividers } from '../peripherals/timer';
+import type { TWIConfig } from '../peripherals/twi';
+import type { USARTConfig } from '../peripherals/usart';
+import type { WatchdogConfig } from '../peripherals/watchdog';
+import type { AVRChipConfig } from './types';
+
+const INT0: AVRExternalInterrupt = {
+  EICR: 0x69,
+  EIMSK: 0x3d,
+  EIFR: 0x3c,
+  index: 0,
+  iscOffset: 0,
+  interrupt: 2,
+};
+
+const INT1: AVRExternalInterrupt = {
+  EICR: 0x69,
+  EIMSK: 0x3d,
+  EIFR: 0x3c,
+  index: 1,
+  iscOffset: 2,
+  interrupt: 4,
+};
+
+const PCINT0: AVRPinChangeInterrupt = {
+  PCIE: 0,
+  PCICR: 0x68,
+  PCIFR: 0x3b,
+  PCMSK: 0x6b,
+  pinChangeInterrupt: 6,
+  mask: 0xff,
+  offset: 0,
+};
+
+const PCINT1: AVRPinChangeInterrupt = {
+  PCIE: 1,
+  PCICR: 0x68,
+  PCIFR: 0x3b,
+  PCMSK: 0x6c,
+  pinChangeInterrupt: 8,
+  mask: 0xff,
+  offset: 0,
+};
+
+const PCINT2: AVRPinChangeInterrupt = {
+  PCIE: 2,
+  PCICR: 0x68,
+  PCIFR: 0x3b,
+  PCMSK: 0x6d,
+  pinChangeInterrupt: 10,
+  mask: 0xff,
+  offset: 0,
+};
+
+const portB: AVRPortConfig = {
+  PIN: 0x23,
+  DDR: 0x24,
+  PORT: 0x25,
+
+  // Interrupt settings
+  pinChange: PCINT0,
+  externalInterrupts: [],
+};
+
+const portC: AVRPortConfig = {
+  PIN: 0x26,
+  DDR: 0x27,
+  PORT: 0x28,
+
+  // Interrupt settings
+  pinChange: PCINT1,
+  externalInterrupts: [],
+};
+
+const portD: AVRPortConfig = {
+  PIN: 0x29,
+  DDR: 0x2a,
+  PORT: 0x2b,
+
+  // Interrupt settings
+  pinChange: PCINT2,
+  externalInterrupts: [null, null, INT0, INT1],
+};
+
+const timer01Dividers: TimerDividers = {
+  0: 0,
+  1: 1,
+  2: 8,
+  3: 64,
+  4: 256,
+  5: 1024,
+  6: 0, // External clock - see ExternalClockMode
+  7: 0, // Ditto
+};
+
+/** These are differnet for some devices (e.g. ATtiny85) */
+const defaultTimerBits = {
+  // TIFR bits
+  TOV: 1,
+  OCFA: 2,
+  OCFB: 4,
+  OCFC: 0, // Unused
+
+  // TIMSK bits
+  TOIE: 1,
+  OCIEA: 2,
+  OCIEB: 4,
+  OCIEC: 0, // Unused
+};
+
+const timer0: AVRTimerConfig = {
+  bits: 8,
+  captureInterrupt: 0, // not available
+  compAInterrupt: 0x1c,
+  compBInterrupt: 0x1e,
+  compCInterrupt: 0,
+  ovfInterrupt: 0x20,
+  TIFR: 0x35,
+  OCRA: 0x47,
+  OCRB: 0x48,
+  OCRC: 0, // not available
+  ICR: 0, // not available
+  TCNT: 0x46,
+  TCCRA: 0x44,
+  TCCRB: 0x45,
+  TCCRC: 0, // not available
+  TIMSK: 0x6e,
+  dividers: timer01Dividers,
+  compPortA: portD.PORT,
+  compPinA: 6,
+  compPortB: portD.PORT,
+  compPinB: 5,
+  compPortC: 0, // Not available
+  compPinC: 0,
+  externalClockPort: portD.PORT,
+  externalClockPin: 4,
+  ...defaultTimerBits,
+};
+
+const timer1: AVRTimerConfig = {
+  bits: 16,
+  captureInterrupt: 0x14,
+  compAInterrupt: 0x16,
+  compBInterrupt: 0x18,
+  compCInterrupt: 0,
+  ovfInterrupt: 0x1a,
+  TIFR: 0x36,
+  OCRA: 0x88,
+  OCRB: 0x8a,
+  OCRC: 0, // not available
+  ICR: 0x86,
+  TCNT: 0x84,
+  TCCRA: 0x80,
+  TCCRB: 0x81,
+  TCCRC: 0x82,
+  TIMSK: 0x6f,
+  dividers: timer01Dividers,
+  compPortA: portB.PORT,
+  compPinA: 1,
+  compPortB: portB.PORT,
+  compPinB: 2,
+  compPortC: 0, // Not available
+  compPinC: 0,
+  externalClockPort: portD.PORT,
+  externalClockPin: 5,
+  ...defaultTimerBits,
+};
+
+const timer2: AVRTimerConfig = {
+  bits: 8,
+  captureInterrupt: 0, // not available
+  compAInterrupt: 0x0e,
+  compBInterrupt: 0x10,
+  compCInterrupt: 0,
+  ovfInterrupt: 0x12,
+  TIFR: 0x37,
+  OCRA: 0xb3,
+  OCRB: 0xb4,
+  OCRC: 0, // not available
+  ICR: 0, // not available
+  TCNT: 0xb2,
+  TCCRA: 0xb0,
+  TCCRB: 0xb1,
+  TCCRC: 0, // not available
+  TIMSK: 0x70,
+  dividers: {
+    0: 0,
+    1: 1,
+    2: 8,
+    3: 32,
+    4: 64,
+    5: 128,
+    6: 256,
+    7: 1024,
+  },
+  compPortA: portB.PORT,
+  compPinA: 3,
+  compPortB: portD.PORT,
+  compPinB: 3,
+  compPortC: 0, // Not available
+  compPinC: 0,
+  externalClockPort: 0, // Not available
+  externalClockPin: 0,
+  ...defaultTimerBits,
+};
+
+const usart0: USARTConfig = {
+  rxCompleteInterrupt: 0x24,
+  dataRegisterEmptyInterrupt: 0x26,
+  txCompleteInterrupt: 0x28,
+  UCSRA: 0xc0,
+  UCSRB: 0xc1,
+  UCSRC: 0xc2,
+  UBRRL: 0xc4,
+  UBRRH: 0xc5,
+  UDR: 0xc6,
+};
+
+const muxChannels: ADCMuxConfiguration = {
+  0: { type: ADCMuxInputType.SingleEnded, channel: 0 },
+  1: { type: ADCMuxInputType.SingleEnded, channel: 1 },
+  2: { type: ADCMuxInputType.SingleEnded, channel: 2 },
+  3: { type: ADCMuxInputType.SingleEnded, channel: 3 },
+  4: { type: ADCMuxInputType.SingleEnded, channel: 4 },
+  5: { type: ADCMuxInputType.SingleEnded, channel: 5 },
+  6: { type: ADCMuxInputType.SingleEnded, channel: 6 },
+  7: { type: ADCMuxInputType.SingleEnded, channel: 7 },
+  8: { type: ADCMuxInputType.Temperature },
+  14: { type: ADCMuxInputType.Constant, voltage: 1.1 },
+  15: { type: ADCMuxInputType.Constant, voltage: 0 },
+};
+
+const adc: ADCConfig = {
+  ADMUX: 0x7c,
+  ADCSRA: 0x7a,
+  ADCSRB: 0x7b,
+  ADCL: 0x78,
+  ADCH: 0x79,
+  DIDR0: 0x7e,
+  adcInterrupt: 0x2a,
+  numChannels: 8,
+  muxInputMask: 0xf,
+  muxChannels,
+  adcReferences: [
+    ADCReference.AREF,
+    ADCReference.AVCC,
+    ADCReference.Reserved,
+    ADCReference.Internal1V1,
+  ],
+};
+
+const spi: SPIConfig = {
+  spiInterrupt: 0x22,
+  SPCR: 0x4c,
+  SPSR: 0x4d,
+  SPDR: 0x4e,
+};
+
+const twi: TWIConfig = {
+  twiInterrupt: 0x30,
+  TWBR: 0xb8,
+  TWSR: 0xb9,
+  TWAR: 0xba,
+  TWDR: 0xbb,
+  TWCR: 0xbc,
+  TWAMR: 0xbd,
+};
+
+const eeprom: AVREEPROMConfig = {
+  eepromReadyInterrupt: 0x2c,
+  EECR: 0x3f,
+  EEDR: 0x40,
+  EEARL: 0x41,
+  EEARH: 0x42,
+  eraseCycles: 28800, // 1.8ms at 16MHz
+  writeCycles: 28800, // 1.8ms at 16MHz
+};
+
+const watchdog: WatchdogConfig = {
+  watchdogInterrupt: 0x0c,
+  MCUSR: 0x54,
+  WDTCSR: 0x60,
+};
+
+const clock: AVRClockConfig = {
+  CLKPR: 0x61,
+};
+
+/** ATmega328P 설정 묶음 */
+export const atmega328p = {
+  name: 'ATmega328P',
+  memory: { flashBytes: 0x8000, dataBytes: 0x900, eepromBytes: 1024 },
+  timers: { timer0, timer1, timer2 },
+  ports: { portB, portC, portD },
+  usarts: { usart0 },
+  adc,
+  spi,
+  twi,
+  eeprom,
+  watchdog,
+  clock,
+} as const satisfies AVRChipConfig;

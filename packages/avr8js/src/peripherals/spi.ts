@@ -2,14 +2,14 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
-import { u8 } from '../types';
+import { u16, u8 } from '../types';
 
 export interface SPIConfig {
   spiInterrupt: u8;
 
-  SPCR: u8;
-  SPSR: u8;
-  SPDR: u8;
+  SPCR: u16;
+  SPSR: u16;
+  SPDR: u16;
 }
 
 // Register bits:
@@ -26,13 +26,6 @@ const SPSR_SPR_MASK = SPCR_SPR1 | SPCR_SPR0;
 const SPSR_SPIF = 0x80; // SPI Interrupt Flag
 const SPSR_WCOL = 0x40; // Write COLlision Flag
 const SPSR_SPI2X = 0x1; // Double SPI Speed Bit
-
-export const spiConfig: SPIConfig = {
-  spiInterrupt: 0x22,
-  SPCR: 0x4c,
-  SPSR: 0x4d,
-  SPDR: 0x4e,
-};
 
 export type SPITransferCallback = (value: u8) => number;
 export type SPIByteTransferCallback = (value: u8) => void;
@@ -85,7 +78,7 @@ export class AVRSPI {
       this.accessDataRegister();
       return cpu.data[SPDR];
     };
-    cpu.writeHooks[SPDR] = (value: u8) => {
+    cpu.addWriteHook(SPDR, 0xff, (value: u8) => {
       this.accessDataRegister();
       if (!(cpu.data[SPCR] & SPCR_SPE)) {
         // SPI not enabled, ignore write
@@ -101,15 +94,15 @@ export class AVRSPI {
       this.transmissionActive = true;
       this.onByte(value);
       return true;
-    };
-    cpu.writeHooks[SPCR] = (value: u8) => {
+    });
+    cpu.addWriteHook(SPCR, 0xff, (value: u8) => {
       this.cpu.updateInterruptEnable(this.SPI, value);
-    };
-    cpu.writeHooks[SPSR] = (value: u8) => {
+    });
+    cpu.addWriteHook(SPSR, 0xff, (value: u8) => {
       // SPI2X만 쓸 수 있다. SPIF와 WCOL은 읽기 전용이다.
       cpu.data[SPSR] = (cpu.data[SPSR] & ~SPSR_SPI2X) | (value & SPSR_SPI2X);
       return true;
-    };
+    });
   }
 
   reset() {

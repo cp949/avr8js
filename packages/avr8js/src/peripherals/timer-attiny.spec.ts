@@ -2,10 +2,13 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { describe, expect, it } from 'vitest';
+import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
 import { AVRIOPort, PinState } from './gpio';
-import { AVRTimer, timer0Config } from './timer';
+import { AVRTimer } from './timer';
 import { ATtinyTimer1, attinyTimer1Config } from './timer-attiny';
+
+const { timer0: timer0Config } = atmega328p.timers;
 
 const attinyPortB = {
   PIN: 0x36,
@@ -263,5 +266,16 @@ describe('ATtiny Timer1', () => {
       cpu.writeData(TIFR, TOV1);
       expect(cpu.data[TIFR] & TOV1).toEqual(0);
     });
+  });
+});
+
+describe('ATtiny Timer1의 GTCCR 소유 범위', () => {
+  it('TSM·PSR0 비트는 다른 모듈이 등록할 수 있다', () => {
+    const { cpu } = createTimer();
+    const { GTCCR } = attinyTimer1Config;
+    expect(() => cpu.addWriteHook(GTCCR, 0x81, () => {})).not.toThrow();
+    cpu.writeData(GTCCR, 0xf3);
+    // PSR1은 스트로브라 저장하지 않는다. 나머지 비트는 쓴 값이 남는다.
+    expect(cpu.data[GTCCR]).toBe(0xf1);
   });
 });

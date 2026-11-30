@@ -2,8 +2,11 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { describe, expect, it } from 'vitest';
+import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
-import { AVRClock, clockConfig } from './clock';
+import { AVRClock } from './clock';
+
+const { clock: clockConfig } = atmega328p;
 
 // Clock Registers
 const CLKPC = 0x61;

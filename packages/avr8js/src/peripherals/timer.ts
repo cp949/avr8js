@@ -10,28 +10,15 @@
  */
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
-import { AVRIOPort, PinOverrideMode, portBConfig, portDConfig } from './gpio';
+import { u16, u8 } from '../types';
+import { AVRIOPort, PinOverrideMode } from './gpio';
 import { TimerClock } from './timer-clock';
 import { registerTimerInterrupts } from './timer-interrupts';
-
-const timer01Dividers = {
-  0: 0,
-  1: 1,
-  2: 8,
-  3: 64,
-  4: 256,
-  5: 1024,
-  6: 0, // External clock - see ExternalClockMode
-  7: 0, // Ditto
-};
 
 enum ExternalClockMode {
   FallingEdge = 6,
   RisingEdge = 7,
 }
-
-type u8 = number;
-type u16 = number;
 
 /**
  * 클럭 선택(CS) 비트 값별 prescaler 분주비.
@@ -75,16 +62,16 @@ export interface AVRTimerConfig {
   ovfInterrupt: u8;
 
   // Register addresses
-  TIFR: u8;
-  OCRA: u8;
-  OCRB: u8;
-  OCRC: u8; // Optional, 0 = unused
-  ICR: u8;
-  TCNT: u8;
-  TCCRA: u8;
-  TCCRB: u8;
-  TCCRC: u8;
-  TIMSK: u8;
+  TIFR: u16;
+  OCRA: u16;
+  OCRB: u16;
+  OCRC: u16; // Optional, 0 = unused
+  ICR: u16;
+  TCNT: u16;
+  TCCRA: u16;
+  TCCRB: u16;
+  TCCRC: u16;
+  TIMSK: u16;
 
   // TIFR bits
   TOV: u8;
@@ -110,117 +97,6 @@ export interface AVRTimerConfig {
   externalClockPort: u16;
   externalClockPin: u8;
 }
-
-/** These are differnet for some devices (e.g. ATtiny85) */
-const defaultTimerBits = {
-  // TIFR bits
-  TOV: 1,
-  OCFA: 2,
-  OCFB: 4,
-  OCFC: 0, // Unused
-
-  // TIMSK bits
-  TOIE: 1,
-  OCIEA: 2,
-  OCIEB: 4,
-  OCIEC: 0, // Unused
-};
-
-export const timer0Config: AVRTimerConfig = {
-  bits: 8,
-  captureInterrupt: 0, // not available
-  compAInterrupt: 0x1c,
-  compBInterrupt: 0x1e,
-  compCInterrupt: 0,
-  ovfInterrupt: 0x20,
-  TIFR: 0x35,
-  OCRA: 0x47,
-  OCRB: 0x48,
-  OCRC: 0, // not available
-  ICR: 0, // not available
-  TCNT: 0x46,
-  TCCRA: 0x44,
-  TCCRB: 0x45,
-  TCCRC: 0, // not available
-  TIMSK: 0x6e,
-  dividers: timer01Dividers,
-  compPortA: portDConfig.PORT,
-  compPinA: 6,
-  compPortB: portDConfig.PORT,
-  compPinB: 5,
-  compPortC: 0, // Not available
-  compPinC: 0,
-  externalClockPort: portDConfig.PORT,
-  externalClockPin: 4,
-  ...defaultTimerBits,
-};
-
-export const timer1Config: AVRTimerConfig = {
-  bits: 16,
-  captureInterrupt: 0x14,
-  compAInterrupt: 0x16,
-  compBInterrupt: 0x18,
-  compCInterrupt: 0,
-  ovfInterrupt: 0x1a,
-  TIFR: 0x36,
-  OCRA: 0x88,
-  OCRB: 0x8a,
-  OCRC: 0, // not available
-  ICR: 0x86,
-  TCNT: 0x84,
-  TCCRA: 0x80,
-  TCCRB: 0x81,
-  TCCRC: 0x82,
-  TIMSK: 0x6f,
-  dividers: timer01Dividers,
-  compPortA: portBConfig.PORT,
-  compPinA: 1,
-  compPortB: portBConfig.PORT,
-  compPinB: 2,
-  compPortC: 0, // Not available
-  compPinC: 0,
-  externalClockPort: portDConfig.PORT,
-  externalClockPin: 5,
-  ...defaultTimerBits,
-};
-
-export const timer2Config: AVRTimerConfig = {
-  bits: 8,
-  captureInterrupt: 0, // not available
-  compAInterrupt: 0x0e,
-  compBInterrupt: 0x10,
-  compCInterrupt: 0,
-  ovfInterrupt: 0x12,
-  TIFR: 0x37,
-  OCRA: 0xb3,
-  OCRB: 0xb4,
-  OCRC: 0, // not available
-  ICR: 0, // not available
-  TCNT: 0xb2,
-  TCCRA: 0xb0,
-  TCCRB: 0xb1,
-  TCCRC: 0, // not available
-  TIMSK: 0x70,
-  dividers: {
-    0: 0,
-    1: 1,
-    2: 8,
-    3: 32,
-    4: 64,
-    5: 128,
-    6: 256,
-    7: 1024,
-  },
-  compPortA: portBConfig.PORT,
-  compPinA: 3,
-  compPortB: portDConfig.PORT,
-  compPinB: 3,
-  compPortC: 0, // Not available
-  compPinC: 0,
-  externalClockPort: 0, // Not available
-  externalClockPin: 0,
-  ...defaultTimerBits,
-};
 
 /* All the following types and constants are related to WGM (Waveform Generation Mode) bits: */
 enum TimerMode {
@@ -376,7 +252,7 @@ export class AVRTimer {
       (selection, divider) => this.updateExternalClock(selection, divider),
     );
     this.updateWGMConfig();
-    this.cpu.readHooks[config.TCNT] = (addr: u8) => {
+    this.cpu.readHooks[config.TCNT] = (addr: u16) => {
       this.count(false);
       if (this.config.bits === 16) {
         this.cpu.data[addr + 1] = this.tcnt >> 8;
@@ -384,7 +260,7 @@ export class AVRTimer {
       return (this.cpu.data[addr] = this.tcnt & 0xff);
     };
 
-    this.cpu.writeHooks[config.TCNT] = (value: u8) => {
+    this.cpu.addWriteHook(config.TCNT, 0xff, (value: u8) => {
       this.tcntNext = (this.highByteTemp << 8) | value;
       this.countingUp = true;
       this.tcntUpdated = true;
@@ -392,31 +268,31 @@ export class AVRTimer {
       if (this.clock.currentDivider) {
         this.timerUpdated(this.tcntNext, this.tcntNext);
       }
-    };
-    this.cpu.writeHooks[config.OCRA] = (value: u8) => {
+    });
+    this.cpu.addWriteHook(config.OCRA, 0xff, (value: u8) => {
       this.nextOcrA = (this.highByteTemp << 8) | value;
       if (this.ocrUpdateMode === OCRUpdateMode.Immediate) {
         this.ocrA = this.nextOcrA;
       }
-    };
-    this.cpu.writeHooks[config.OCRB] = (value: u8) => {
+    });
+    this.cpu.addWriteHook(config.OCRB, 0xff, (value: u8) => {
       this.nextOcrB = (this.highByteTemp << 8) | value;
       if (this.ocrUpdateMode === OCRUpdateMode.Immediate) {
         this.ocrB = this.nextOcrB;
       }
-    };
+    });
     if (this.hasOCRC) {
-      this.cpu.writeHooks[config.OCRC] = (value: u8) => {
+      this.cpu.addWriteHook(config.OCRC, 0xff, (value: u8) => {
         this.nextOcrC = (this.highByteTemp << 8) | value;
         if (this.ocrUpdateMode === OCRUpdateMode.Immediate) {
           this.ocrC = this.nextOcrC;
         }
-      };
+      });
     }
     if (this.config.bits === 16) {
-      this.cpu.writeHooks[config.ICR] = (value: u8) => {
+      this.cpu.addWriteHook(config.ICR, 0xff, (value: u8) => {
         this.icr = (this.highByteTemp << 8) | value;
-      };
+      });
       const updateTempRegister = (value: u8) => {
         this.highByteTemp = value;
       };
@@ -425,20 +301,20 @@ export class AVRTimer {
         cpu.data[addr] = this.highByteTemp;
         return true;
       };
-      this.cpu.writeHooks[config.TCNT + 1] = updateTempRegister;
-      this.cpu.writeHooks[config.OCRA + 1] = updateOCRHighRegister;
-      this.cpu.writeHooks[config.OCRB + 1] = updateOCRHighRegister;
+      this.cpu.addWriteHook(config.TCNT + 1, 0xff, updateTempRegister);
+      this.cpu.addWriteHook(config.OCRA + 1, 0xff, updateOCRHighRegister);
+      this.cpu.addWriteHook(config.OCRB + 1, 0xff, updateOCRHighRegister);
       if (this.hasOCRC) {
-        this.cpu.writeHooks[config.OCRC + 1] = updateOCRHighRegister;
+        this.cpu.addWriteHook(config.OCRC + 1, 0xff, updateOCRHighRegister);
       }
-      this.cpu.writeHooks[config.ICR + 1] = updateTempRegister;
+      this.cpu.addWriteHook(config.ICR + 1, 0xff, updateTempRegister);
     }
-    cpu.writeHooks[config.TCCRA] = (value) => {
+    cpu.addWriteHook(config.TCCRA, 0xff, (value) => {
       this.cpu.data[config.TCCRA] = value;
       this.updateWGMConfig();
       return true;
-    };
-    cpu.writeHooks[config.TCCRB] = (value) => {
+    });
+    cpu.addWriteHook(config.TCCRB, 0xff, (value) => {
       if (!config.TCCRC) {
         this.checkForceCompare(value);
         value &= ~(FOCA | FOCB);
@@ -447,11 +323,11 @@ export class AVRTimer {
       this.clock.requestDividerUpdate();
       this.updateWGMConfig();
       return true;
-    };
+    });
     if (config.TCCRC) {
-      cpu.writeHooks[config.TCCRC] = (value) => {
+      cpu.addWriteHook(config.TCCRC, 0xff, (value) => {
         this.checkForceCompare(value);
-      };
+      });
     }
     // 채널 C가 없는 타이머는 OCFC 설정이 0이라 등록하지 않는다.
     registerTimerInterrupts(

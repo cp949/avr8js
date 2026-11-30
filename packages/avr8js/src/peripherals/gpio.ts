@@ -10,13 +10,13 @@
  */
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
-import { u8 } from '../types';
+import { u16, u8 } from '../types';
 
 export interface AVRExternalInterrupt {
   /** either EICRA or EICRB, depending on which register holds the ISCx0/ISCx1 bits for this interrupt */
-  EICR: u8;
-  EIMSK: u8;
-  EIFR: u8;
+  EICR: u16;
+  EIMSK: u16;
+  EIFR: u16;
 
   /* Offset of the ISCx0/ISCx1 bits in the EICRx register */
   iscOffset: u8;
@@ -30,9 +30,9 @@ export interface AVRExternalInterrupt {
 
 export interface AVRPinChangeInterrupt {
   PCIE: u8; // bit index in PCICR/PCIFR
-  PCICR: u8;
-  PCIFR: u8;
-  PCMSK: u8;
+  PCICR: u16;
+  PCIFR: u16;
+  PCMSK: u16;
   pinChangeInterrupt: u8;
   mask: u8;
   offset: u8;
@@ -40,151 +40,17 @@ export interface AVRPinChangeInterrupt {
 
 export interface AVRPortConfig {
   // Register addresses
-  PIN: u8;
-  DDR: u8;
-  PORT: u8;
+  PIN: u16;
+  DDR: u16;
+  PORT: u16;
 
   // Interrupt settings
   pinChange?: AVRPinChangeInterrupt;
   externalInterrupts: (AVRExternalInterrupt | null)[];
 }
 
-export const INT0: AVRExternalInterrupt = {
-  EICR: 0x69,
-  EIMSK: 0x3d,
-  EIFR: 0x3c,
-  index: 0,
-  iscOffset: 0,
-  interrupt: 2,
-};
-
-export const INT1: AVRExternalInterrupt = {
-  EICR: 0x69,
-  EIMSK: 0x3d,
-  EIFR: 0x3c,
-  index: 1,
-  iscOffset: 2,
-  interrupt: 4,
-};
-
-export const PCINT0 = {
-  PCIE: 0,
-  PCICR: 0x68,
-  PCIFR: 0x3b,
-  PCMSK: 0x6b,
-  pinChangeInterrupt: 6,
-  mask: 0xff,
-  offset: 0,
-};
-
-export const PCINT1 = {
-  PCIE: 1,
-  PCICR: 0x68,
-  PCIFR: 0x3b,
-  PCMSK: 0x6c,
-  pinChangeInterrupt: 8,
-  mask: 0xff,
-  offset: 0,
-};
-
-export const PCINT2 = {
-  PCIE: 2,
-  PCICR: 0x68,
-  PCIFR: 0x3b,
-  PCMSK: 0x6d,
-  pinChangeInterrupt: 10,
-  mask: 0xff,
-  offset: 0,
-};
-
 export type GPIOListener = (value: u8, oldValue: u8) => void;
 export type ExternalClockListener = (pinValue: boolean) => void;
-
-export const portAConfig: AVRPortConfig = {
-  PIN: 0x20,
-  DDR: 0x21,
-  PORT: 0x22,
-  externalInterrupts: [],
-};
-
-export const portBConfig: AVRPortConfig = {
-  PIN: 0x23,
-  DDR: 0x24,
-  PORT: 0x25,
-
-  // Interrupt settings
-  pinChange: PCINT0,
-  externalInterrupts: [],
-};
-
-export const portCConfig: AVRPortConfig = {
-  PIN: 0x26,
-  DDR: 0x27,
-  PORT: 0x28,
-
-  // Interrupt settings
-  pinChange: PCINT1,
-  externalInterrupts: [],
-};
-
-export const portDConfig: AVRPortConfig = {
-  PIN: 0x29,
-  DDR: 0x2a,
-  PORT: 0x2b,
-
-  // Interrupt settings
-  pinChange: PCINT2,
-  externalInterrupts: [null, null, INT0, INT1],
-};
-
-export const portEConfig: AVRPortConfig = {
-  PIN: 0x2c,
-  DDR: 0x2d,
-  PORT: 0x2e,
-  externalInterrupts: [],
-};
-
-export const portFConfig: AVRPortConfig = {
-  PIN: 0x2f,
-  DDR: 0x30,
-  PORT: 0x31,
-  externalInterrupts: [],
-};
-
-export const portGConfig: AVRPortConfig = {
-  PIN: 0x32,
-  DDR: 0x33,
-  PORT: 0x34,
-  externalInterrupts: [],
-};
-
-export const portHConfig: AVRPortConfig = {
-  PIN: 0x100,
-  DDR: 0x101,
-  PORT: 0x102,
-  externalInterrupts: [],
-};
-
-export const portJConfig: AVRPortConfig = {
-  PIN: 0x103,
-  DDR: 0x104,
-  PORT: 0x105,
-  externalInterrupts: [],
-};
-
-export const portKConfig: AVRPortConfig = {
-  PIN: 0x106,
-  DDR: 0x107,
-  PORT: 0x108,
-  externalInterrupts: [],
-};
-
-export const portLConfig: AVRPortConfig = {
-  PIN: 0x109,
-  DDR: 0x10a,
-  PORT: 0x10b,
-  externalInterrupts: [],
-};
 
 export enum PinState {
   Low,
@@ -201,6 +67,9 @@ export enum PinOverrideMode {
   Clear,
   Toggle,
 }
+
+// PCICR·PCIFR·EIMSK·EIFR 훅은 모든 포트를 함께 처리하므로 CPU마다 한 번만 등록한다.
+const sharedInterruptRegisters = new WeakMap<CPU, Set<u16>>();
 
 enum InterruptMode {
   LowLevel,
@@ -230,21 +99,21 @@ export class AVRIOPort {
     cpu.gpioPorts.add(this);
     cpu.gpioByPort[portConfig.PORT] = this;
 
-    cpu.writeHooks[portConfig.DDR] = (value: u8) => {
+    cpu.addWriteHook(portConfig.DDR, 0xff, (value: u8) => {
       const portValue = cpu.data[portConfig.PORT];
       cpu.data[portConfig.DDR] = value;
       this.writeGpio(portValue, value);
       this.updatePinRegister(value);
       return true;
-    };
-    cpu.writeHooks[portConfig.PORT] = (value: u8) => {
+    });
+    cpu.addWriteHook(portConfig.PORT, 0xff, (value: u8) => {
       const ddrMask = cpu.data[portConfig.DDR];
       cpu.data[portConfig.PORT] = value;
       this.writeGpio(value, ddrMask);
       this.updatePinRegister(ddrMask);
       return true;
-    };
-    cpu.writeHooks[portConfig.PIN] = (value: u8, oldValue, addr, mask) => {
+    });
+    cpu.addWriteHook(portConfig.PIN, 0xff, (value: u8, oldValue, addr, mask) => {
       // Writing to 1 PIN toggles PORT bits
       const oldPortValue = cpu.data[portConfig.PORT];
       const ddrMask = cpu.data[portConfig.DDR];
@@ -253,7 +122,7 @@ export class AVRIOPort {
       this.writeGpio(portValue, ddrMask);
       this.updatePinRegister(ddrMask);
       return true;
-    };
+    });
 
     // External interrupts
     const { externalInterrupts } = portConfig;
@@ -270,7 +139,14 @@ export class AVRIOPort {
     );
     const EICR = new Set(externalInterrupts.map((item) => item?.EICR));
     for (const EICRx of EICR) {
-      this.attachInterruptHook(EICRx || 0);
+      // ATtiny85처럼 MCUCR에 ISC 비트가 있는 기종이 있어 ISC 비트만 소유한다.
+      let iscMask = 0;
+      for (const item of externalInterrupts) {
+        if (item && item.EICR === EICRx) {
+          iscMask |= 0x3 << item.iscOffset;
+        }
+      }
+      this.attachInterruptHook(EICRx || 0, 'other', iscMask);
     }
     const EIMSK = externalInterrupts.find((item) => item && item.EIMSK)?.EIMSK ?? 0;
     this.attachInterruptHook(EIMSK, 'mask');
@@ -427,14 +303,26 @@ export class AVRIOPort {
     }
   }
 
-  private attachInterruptHook(register: number, registerType: 'flag' | 'mask' | 'other' = 'other') {
+  private attachInterruptHook(
+    register: u16,
+    registerType: 'flag' | 'mask' | 'other',
+    ownedMask: u8 = 0xff,
+  ) {
     if (!register) {
       return;
     }
 
     const { cpu } = this;
 
-    cpu.writeHooks[register] = (value: u8) => {
+    if (registerType !== 'other') {
+      const attached = sharedInterruptRegisters.get(cpu) ?? new Set<u16>();
+      if (attached.has(register)) {
+        return;
+      }
+      sharedInterruptRegisters.set(cpu, attached.add(register));
+    }
+
+    cpu.addWriteHook(register, ownedMask, (value: u8) => {
       if (registerType !== 'flag') {
         cpu.data[register] = value;
       }
@@ -464,8 +352,10 @@ export class AVRIOPort {
         gpio.checkExternalInterrupts();
       }
 
-      return true;
-    };
+      // EICR 레지스터(ATtiny85 MCUCR)는 다른 모듈의 비트를 함께 담는다. 기본 저장을 막지 않아야
+      // 훅이 여럿이어도 소유자 없는 비트가 저장된다.
+      return registerType !== 'other';
+    });
   }
 
   private checkExternalInterrupts() {

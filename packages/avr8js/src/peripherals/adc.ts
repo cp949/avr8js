@@ -10,7 +10,7 @@
  */
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
-import { u8 } from '../types';
+import { u16, u8 } from '../types';
 
 export enum ADCReference {
   AVCC,
@@ -41,12 +41,12 @@ export type ADCMuxInput =
 export type ADCMuxConfiguration = { [key: number]: ADCMuxInput };
 
 export interface ADCConfig {
-  ADMUX: u8;
-  ADCSRA: u8;
-  ADCSRB: u8;
-  ADCL: u8;
-  ADCH: u8;
-  DIDR0: u8;
+  ADMUX: u16;
+  ADCSRA: u16;
+  ADCSRB: u16;
+  ADCL: u16;
+  ADCH: u16;
+  DIDR0: u16;
   adcInterrupt: u8;
   numChannels: u8;
   muxInputMask: u8;
@@ -54,42 +54,9 @@ export interface ADCConfig {
   adcReferences: ADCReference[];
 }
 
-export const atmega328Channels: ADCMuxConfiguration = {
-  0: { type: ADCMuxInputType.SingleEnded, channel: 0 },
-  1: { type: ADCMuxInputType.SingleEnded, channel: 1 },
-  2: { type: ADCMuxInputType.SingleEnded, channel: 2 },
-  3: { type: ADCMuxInputType.SingleEnded, channel: 3 },
-  4: { type: ADCMuxInputType.SingleEnded, channel: 4 },
-  5: { type: ADCMuxInputType.SingleEnded, channel: 5 },
-  6: { type: ADCMuxInputType.SingleEnded, channel: 6 },
-  7: { type: ADCMuxInputType.SingleEnded, channel: 7 },
-  8: { type: ADCMuxInputType.Temperature },
-  14: { type: ADCMuxInputType.Constant, voltage: 1.1 },
-  15: { type: ADCMuxInputType.Constant, voltage: 0 },
-};
-
 const fallbackMuxInput = {
   type: ADCMuxInputType.Constant,
   voltage: 0,
-};
-
-export const adcConfig: ADCConfig = {
-  ADMUX: 0x7c,
-  ADCSRA: 0x7a,
-  ADCSRB: 0x7b,
-  ADCL: 0x78,
-  ADCH: 0x79,
-  DIDR0: 0x7e,
-  adcInterrupt: 0x2a,
-  numChannels: 8,
-  muxInputMask: 0xf,
-  muxChannels: atmega328Channels,
-  adcReferences: [
-    ADCReference.AREF,
-    ADCReference.AVCC,
-    ADCReference.Reserved,
-    ADCReference.Internal1V1,
-  ],
 };
 
 // Register bits:
@@ -171,7 +138,7 @@ export class AVRADC {
     private cpu: CPU,
     private config: ADCConfig,
   ) {
-    cpu.writeHooks[config.ADCSRA] = (value, oldValue) => {
+    cpu.addWriteHook(config.ADCSRA, 0xff, (value, oldValue) => {
       if (value & ADEN && !(oldValue & ADEN)) {
         this.conversionCycles = 25;
       }
@@ -196,7 +163,7 @@ export class AVRADC {
       }
       // true가 아니면 writeData가 쓴 값을 그대로 다시 저장한다.
       return true;
-    };
+    });
   }
 
   completeADCRead(value: number) {

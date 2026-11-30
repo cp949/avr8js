@@ -10,6 +10,7 @@
 
 ## 결과
 
-- 사용자는 `avr8js` 대신 `@cp949/avr8js`를 설치하고 import한다. 공개 API와 진입점 경로는 원본과 같다.
+- 사용자는 `avr8js` 대신 `@cp949/avr8js`를 설치하고 import한다. 진입점 경로는 원본과 같다.
+- 공개 API의 차이는 ADR-0003과 ADR-0004가 정한다.
 - 버전은 원본 `0.21.1`에서 이어 간다. 첫 게시 버전은 쌓인 changeset을 적용한 버전이다.
 - `publishConfig.access`를 `public`으로 둔다. scope 패키지의 기본 게시 범위는 비공개다.

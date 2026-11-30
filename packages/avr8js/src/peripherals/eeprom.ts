@@ -34,26 +34,16 @@ export class EEPROMMemoryBackend implements EEPROMBackend {
 export interface AVREEPROMConfig {
   eepromReadyInterrupt: u8;
 
-  EECR: u8;
-  EEDR: u8;
-  EEARL: u8;
-  EEARH: u8;
+  EECR: u16;
+  EEDR: u16;
+  EEARL: u16;
+  EEARH: u16;
 
   /** The amount of clock cycles erase takes */
   eraseCycles: u32;
   /** The amount of clock cycles a write takes */
   writeCycles: u32;
 }
-
-export const eepromConfig: AVREEPROMConfig = {
-  eepromReadyInterrupt: 0x2c,
-  EECR: 0x3f,
-  EEDR: 0x40,
-  EEARL: 0x41,
-  EEARH: 0x42,
-  eraseCycles: 28800, // 1.8ms at 16MHz
-  writeCycles: 28800, // 1.8ms at 16MHz
-};
 
 const EERE = 1 << 0;
 const EEPE = 1 << 1;
@@ -92,9 +82,9 @@ export class AVREEPROM {
   constructor(
     private cpu: CPU,
     private backend: EEPROMBackend,
-    private config: AVREEPROMConfig = eepromConfig,
+    private config: AVREEPROMConfig,
   ) {
-    this.cpu.writeHooks[this.config.EECR] = (eecr) => {
+    this.cpu.addWriteHook(this.config.EECR, 0xff, (eecr) => {
       const { EEARH, EEARL, EECR, EEDR } = this.config;
 
       const addr = (this.cpu.data[EEARH] << 8) | this.cpu.data[EEARL];
@@ -168,6 +158,6 @@ export class AVREEPROM {
       }
 
       return true;
-    };
+    });
   }
 }

@@ -9,10 +9,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { AVRClock, clockConfig } from '..';
+import { atmega328p } from '../chips/atmega328p';
+import { AVRClock } from '..';
 import { CPU } from '../cpu/cpu';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
-import { AVRWatchdog, watchdogConfig } from './watchdog';
+import { AVRWatchdog } from './watchdog';
+
+const { clock: clockConfig, watchdog: watchdogConfig } = atmega328p;
 
 const R20 = 20;
 

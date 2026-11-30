@@ -10,32 +10,20 @@
  */
 
 import { AVRClockEventCallback, AVRInterruptConfig, CPU } from '../cpu/cpu';
-import { u8 } from '../types';
+import { u16, u8 } from '../types';
 
 export interface USARTConfig {
   rxCompleteInterrupt: u8;
   dataRegisterEmptyInterrupt: u8;
   txCompleteInterrupt: u8;
 
-  UCSRA: u8;
-  UCSRB: u8;
-  UCSRC: u8;
-  UBRRL: u8;
-  UBRRH: u8;
-  UDR: u8;
+  UCSRA: u16;
+  UCSRB: u16;
+  UCSRC: u16;
+  UBRRL: u16;
+  UBRRH: u16;
+  UDR: u16;
 }
-
-export const usart0Config: USARTConfig = {
-  rxCompleteInterrupt: 0x24,
-  dataRegisterEmptyInterrupt: 0x26,
-  txCompleteInterrupt: 0x28,
-  UCSRA: 0xc0,
-  UCSRB: 0xc1,
-  UCSRC: 0xc2,
-  UBRRL: 0xc4,
-  UBRRH: 0xc5,
-  UDR: 0xc6,
-};
 
 export type USARTTransmitCallback = (value: u8) => void;
 export type USARTLineTransmitCallback = (value: string) => void;
@@ -123,7 +111,7 @@ export class AVRUSART {
     private freqHz: number,
   ) {
     this.reset();
-    this.cpu.writeHooks[config.UCSRA] = (value, oldValue) => {
+    this.cpu.addWriteHook(config.UCSRA, 0xff, (value, oldValue) => {
       // MPCM·U2X만 쓴 값을 저장한다. 나머지는 이전 값을 유지하고, TXC는 1을 쓸 때만 지운다.
       cpu.data[config.UCSRA] = (oldValue & ~UCSRA_RW_MASK) | (value & UCSRA_RW_MASK);
       cpu.clearInterruptByFlag(this.TXC, value);
@@ -131,8 +119,8 @@ export class AVRUSART {
         this.onConfigurationChange?.();
       }
       return true;
-    };
-    this.cpu.writeHooks[config.UCSRB] = (value, oldValue) => {
+    });
+    this.cpu.addWriteHook(config.UCSRB, 0xff, (value, oldValue) => {
       cpu.updateInterruptEnable(this.RXC, value);
       cpu.updateInterruptEnable(this.UDRE, value);
       cpu.updateInterruptEnable(this.TXC, value);
@@ -153,12 +141,12 @@ export class AVRUSART {
         this.onConfigurationChange?.();
       }
       return true;
-    };
-    this.cpu.writeHooks[config.UCSRC] = (value) => {
+    });
+    this.cpu.addWriteHook(config.UCSRC, 0xff, (value) => {
       cpu.data[config.UCSRC] = value;
       this.onConfigurationChange?.();
       return true;
-    };
+    });
     this.cpu.readHooks[config.UDR] = () => {
       const mask = rxMasks[this.bitsPerChar] ?? 0xff;
       const result = this.rxByte & mask;
@@ -166,7 +154,7 @@ export class AVRUSART {
       this.cpu.clearInterrupt(this.RXC);
       return result;
     };
-    this.cpu.writeHooks[config.UDR] = (value) => {
+    this.cpu.addWriteHook(config.UDR, 0xff, (value) => {
       if (this.onByteTransmit) {
         this.onByteTransmit(value);
       }
@@ -185,17 +173,17 @@ export class AVRUSART {
       }, this.cyclesPerChar);
       this.cpu.clearInterrupt(this.TXC);
       this.cpu.clearInterrupt(this.UDRE);
-    };
-    this.cpu.writeHooks[config.UBRRH] = (value) => {
+    });
+    this.cpu.addWriteHook(config.UBRRH, 0xff, (value) => {
       this.cpu.data[config.UBRRH] = value;
       this.onConfigurationChange?.();
       return true;
-    };
-    this.cpu.writeHooks[config.UBRRL] = (value) => {
+    });
+    this.cpu.addWriteHook(config.UBRRL, 0xff, (value) => {
       this.cpu.data[config.UBRRL] = value;
       this.onConfigurationChange?.();
       return true;
-    };
+    });
   }
 
   reset() {

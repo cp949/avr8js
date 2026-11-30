@@ -2,9 +2,12 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { describe, expect, it } from 'vitest';
+import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
 import { AVREEPROM, EEPROMMemoryBackend } from './eeprom';
+
+const { eeprom: eepromConfig } = atmega328p;
 
 // EEPROM Registers
 const EECR = 0x3f;
@@ -27,7 +30,7 @@ describe('EEPROM', () => {
   describe('Reading the EEPROM', () => {
     it('should return 0xff when reading from an empty location', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
-      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024));
+      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024), eepromConfig);
       cpu.writeData(EEARL, 0);
       cpu.writeData(EEARH, 0);
       cpu.writeData(EECR, EERE);
@@ -39,7 +42,7 @@ describe('EEPROM', () => {
     it('should return the value stored at the given EEPROM address', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       const eepromBackend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, eepromBackend);
+      new AVREEPROM(cpu, eepromBackend, eepromConfig);
       eepromBackend.memory[0x250] = 0x42;
       cpu.writeData(EEARL, 0x50);
       cpu.writeData(EEARH, 0x2);
@@ -53,7 +56,7 @@ describe('EEPROM', () => {
     it('should write a byte to the given EEPROM address', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       const eepromBackend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, eepromBackend);
+      new AVREEPROM(cpu, eepromBackend, eepromConfig);
       cpu.writeData(EEDR, 0x55);
       cpu.writeData(EEARL, 15);
       cpu.writeData(EEARH, 0);
@@ -85,7 +88,7 @@ describe('EEPROM', () => {
 
       const cpu = new CPU(program);
       const eepromBackend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, eepromBackend);
+      new AVREEPROM(cpu, eepromBackend, eepromConfig);
       eepromBackend.memory[9] = 0x0f; // high four bits are cleared
 
       const runner = new TestProgramRunner(cpu);
@@ -99,7 +102,7 @@ describe('EEPROM', () => {
     it('should clear the EEPE bit and fire an interrupt when write has been completed', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       const eepromBackend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, eepromBackend);
+      new AVREEPROM(cpu, eepromBackend, eepromConfig);
       cpu.writeData(EEDR, 0x55);
       cpu.writeData(EEARL, 15);
       cpu.writeData(EEARH, 0);
@@ -122,7 +125,7 @@ describe('EEPROM', () => {
     it('should clear the fire an interrupt when there is a pending interrupt and the interrupt flag is enabled (issue #110)', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       const eepromBackend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, eepromBackend);
+      new AVREEPROM(cpu, eepromBackend, eepromConfig);
       cpu.writeData(EEDR, 0x55);
       cpu.writeData(EEARL, 15);
       cpu.writeData(EEARH, 0);
@@ -147,7 +150,7 @@ describe('EEPROM', () => {
     it('should skip the write if EEMPE is clear', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       const eepromBackend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, eepromBackend);
+      new AVREEPROM(cpu, eepromBackend, eepromConfig);
       cpu.writeData(EEDR, 0x55);
       cpu.writeData(EEARL, 15);
       cpu.writeData(EEARH, 0);
@@ -165,7 +168,7 @@ describe('EEPROM', () => {
     it('should skip the write if another write is already in progress', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       const eepromBackend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, eepromBackend);
+      new AVREEPROM(cpu, eepromBackend, eepromConfig);
 
       // Write 0x55 to address 15
       cpu.writeData(EEDR, 0x55);
@@ -193,7 +196,7 @@ describe('EEPROM', () => {
     it('should write two bytes sucessfully', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       const eepromBackend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, eepromBackend);
+      new AVREEPROM(cpu, eepromBackend, eepromConfig);
 
       // Write 0x55 to address 15
       cpu.writeData(EEDR, 0x55);
@@ -231,7 +234,7 @@ describe('EEPROM', () => {
     function createEEPROM() {
       const cpu = new CPU(new Uint16Array(0x1000));
       const backend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, backend);
+      new AVREEPROM(cpu, backend, eepromConfig);
       const elapse = (cycles: number) => {
         cpu.cycles += cycles;
         cpu.tick();
@@ -354,7 +357,7 @@ describe('EEPROM', () => {
   describe('EERE와 ready 인터럽트', () => {
     it('준비 상태에서 읽어도 대기 중인 ready 인터럽트를 취소하지 않는다', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
-      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024));
+      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024), eepromConfig);
       cpu.writeData(EECR, EERIE);
 
       cpu.writeData(EECR, EERIE | EERE);
@@ -367,7 +370,7 @@ describe('EEPROM', () => {
     it('EERE와 EEPE를 함께 쓰면 읽기만 하고 EEPE를 남기지 않는다', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       const backend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, backend);
+      new AVREEPROM(cpu, backend, eepromConfig);
       backend.memory[0] = 0x42;
       cpu.writeData(EECR, EEMPE);
 
@@ -382,7 +385,7 @@ describe('EEPROM', () => {
   describe('EEPE와 ready 인터럽트', () => {
     it('EEMPE 없이 EERIE와 EEPE를 쓰면 쓰기를 시작하지 않고 ready 인터럽트가 발생한다', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
-      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024));
+      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024), eepromConfig);
       cpu.data[SREG] = 0x80;
 
       cpu.writeData(EECR, EERIE | EEPE);
@@ -394,7 +397,7 @@ describe('EEPROM', () => {
 
     it('ready 인터럽트가 대기 중일 때 쓰기를 시작하면 쓰기가 끝날 때까지 발생하지 않는다', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
-      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024));
+      new AVREEPROM(cpu, new EEPROMMemoryBackend(1024), eepromConfig);
       cpu.writeData(EECR, EERIE);
 
       cpu.writeData(EECR, EERIE | EEMPE);
@@ -431,7 +434,7 @@ describe('EEPROM', () => {
 
       const cpu = new CPU(program);
       const eepromBackend = new EEPROMMemoryBackend(1024);
-      new AVREEPROM(cpu, eepromBackend);
+      new AVREEPROM(cpu, eepromBackend, eepromConfig);
       eepromBackend.memory[9] = 0x22;
 
       const runner = new TestProgramRunner(cpu);

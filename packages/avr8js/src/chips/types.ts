@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) Uri Shaked and contributors
+
+/**
+ * 칩 설정 묶음의 타입이다.
+ * 묶음은 한 AVR 기종의 메모리 크기와 주변장치 설정(레지스터 주소, 인터럽트 벡터, 핀)을 모은다.
+ */
+
+import type { ADCConfig } from '../peripherals/adc';
+import type { AVRClockConfig } from '../peripherals/clock';
+import type { AVREEPROMConfig } from '../peripherals/eeprom';
+import type { AVRPortConfig } from '../peripherals/gpio';
+import type { SPIConfig } from '../peripherals/spi';
+import type { AVRTimerConfig } from '../peripherals/timer';
+import type { TWIConfig } from '../peripherals/twi';
+import type { USARTConfig } from '../peripherals/usart';
+import type { WatchdogConfig } from '../peripherals/watchdog';
+
+/** 칩의 메모리 크기. `CPU` 생성자의 옵션으로 그대로 넘길 수 있다. */
+export interface AVRChipMemory {
+  /** 플래시 바이트 수 */
+  flashBytes: number;
+
+  /** 데이터 공간 바이트 수(RAMEND + 1). 레지스터, I/O, 내부 SRAM을 모두 포함한다. */
+  dataBytes: number;
+
+  /** EEPROM 바이트 수 */
+  eepromBytes: number;
+}
+
+/** 한 AVR 기종의 설정 묶음 */
+export interface AVRChipConfig {
+  /** 기종 이름 */
+  name: string;
+
+  /** 메모리 크기 */
+  memory: AVRChipMemory;
+
+  /** `AVRTimer` 설정. 키는 `timer0`처럼 데이터시트의 타이머 번호를 따른다. */
+  timers: Readonly<Record<string, AVRTimerConfig>>;
+
+  /** GPIO 포트 설정. 외부 인터럽트와 PCINT 설정은 포트 설정 안에 있다. */
+  ports: Readonly<Record<string, AVRPortConfig>>;
+
+  /** USART 설정. USART가 없는 칩은 생략한다. */
+  usarts?: Readonly<Record<string, USARTConfig>>;
+
+  /** ADC 설정 */
+  adc: ADCConfig;
+
+  /** SPI 설정. SPI가 없는 칩은 생략한다. */
+  spi?: SPIConfig;
+
+  /** TWI 설정. TWI가 없는 칩은 생략한다. */
+  twi?: TWIConfig;
+
+  /** EEPROM 설정 */
+  eeprom: AVREEPROMConfig;
+
+  /** 워치독 설정 */
+  watchdog: WatchdogConfig;
+
+  /** 시스템 클록 분주 설정 */
+  clock: AVRClockConfig;
+
+  /** 전원 관리 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
+  power?: never;
+
+  /** 기종별 CPU 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
+  cpu?: never;
+
+  /** 자기 프로그래밍(SPM) 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
+  spm?: never;
+
+  /** 아날로그 비교기 설정을 둘 자리. 타입이 정해지기 전에는 값을 넣을 수 없다. */
+  comparator?: never;
+}

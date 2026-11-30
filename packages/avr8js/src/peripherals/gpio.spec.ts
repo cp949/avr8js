@@ -2,16 +2,12 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { describe, expect, it, vi } from 'vitest';
+import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
-import {
-  AVRIOPort,
-  PinOverrideMode,
-  PinState,
-  portBConfig,
-  portCConfig,
-  portDConfig,
-} from './gpio';
+import { AVRIOPort, PinOverrideMode, PinState } from './gpio';
+
+const { portB: portBConfig, portC: portCConfig, portD: portDConfig } = atmega328p.ports;
 
 // CPU registers
 const SREG = 95;
@@ -605,5 +601,55 @@ describe('GPIO', () => {
       acceptInterrupt();
       expect(cpu.pc).toEqual(TINY_PCINT0_VECTOR);
     });
+  });
+});
+
+// 포트가 레지스터를 등록하는 범위를 고정한다(docs/design/02-write-hooks.md).
+describe('GPIO 쓰기 훅 등록', () => {
+  it('PCICR·EIMSK를 공유하는 포트를 한 CPU에 모두 만들 수 있다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    expect(() => {
+      new AVRIOPort(cpu, portBConfig);
+      new AVRIOPort(cpu, portCConfig);
+      new AVRIOPort(cpu, portDConfig);
+    }).not.toThrow();
+  });
+
+  it('같은 포트를 한 CPU에 두 번 만들면 예외를 낸다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    new AVRIOPort(cpu, portBConfig);
+    expect(() => new AVRIOPort(cpu, portBConfig)).toThrow(/0x24/);
+  });
+
+  it('외부 인터럽트 설정 레지스터에서는 ISC 비트만 소유한다', () => {
+    const MCUCR = 0x55;
+    const cpu = new CPU(new Uint16Array(16));
+    const portB = new AVRIOPort(cpu, {
+      PIN: 0x36,
+      DDR: 0x37,
+      PORT: 0x38,
+      externalInterrupts: [
+        null,
+        null,
+        { EICR: MCUCR, EIMSK: 0x5b, EIFR: 0x5a, index: 6, iscOffset: 0, interrupt: 1 },
+      ],
+    });
+    // PUD(0x40)는 소유자가 없다. 다른 훅이 true를 돌려줘도 쓴 값이 남아야 한다.
+    const other: number[] = [];
+    cpu.addWriteHook(MCUCR, 0x38, (value) => {
+      other.push(value);
+      cpu.data[MCUCR] = value;
+      return true;
+    });
+    cpu.writeData(0x5b, 1 << 6);
+    // ISC01=1은 하강 에지다.
+    cpu.writeData(MCUCR, 0x42);
+    expect(cpu.data[MCUCR]).toBe(0x42);
+    expect(other).toEqual([0x42]);
+
+    portB.setPin(2, true);
+    expect(cpu.data[0x5a]).toBe(0);
+    portB.setPin(2, false);
+    expect(cpu.data[0x5a]).toBe(1 << 6);
   });
 });

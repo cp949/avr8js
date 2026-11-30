@@ -25,24 +25,24 @@ import {
   AVRUSART,
   CPU,
   PinState,
+  atmega328p,
   avrInstruction,
-  portBConfig,
-  timer0Config,
-  usart0Config,
 } from '@cp949/avr8js';
 
+const { memory, timers, ports, usarts } = atmega328p;
+
 // 플래시 32KB를 16비트 워드로 둔다. 실제로는 컴파일한 펌웨어를 넣는다.
-const program = new Uint16Array(0x4000);
+const program = new Uint16Array(memory.flashBytes / 2);
 program.set([
   0x9a25, // sbi 0x04, 5 ; DDRB5 = 1
   0x9a2d, // sbi 0x05, 5 ; PORTB5 = 1
   0xcfff, // rjmp .-2
 ]);
 
-const cpu = new CPU(program);
-new AVRTimer(cpu, timer0Config);
-const portB = new AVRIOPort(cpu, portBConfig);
-const usart = new AVRUSART(cpu, usart0Config, 16e6);
+const cpu = new CPU(program, memory);
+new AVRTimer(cpu, timers.timer0);
+const portB = new AVRIOPort(cpu, ports.portB);
+const usart = new AVRUSART(cpu, usarts.usart0, 16e6);
 
 portB.addListener(() => {
   console.log('13번 핀:', portB.pinState(5) === PinState.High ? 'HIGH' : 'LOW');
@@ -60,7 +60,23 @@ while (cpu.cycles < 1_600_000) {
 
 - `progMem`은 16비트 워드 배열이다. 펌웨어 바이트 배열은 `new Uint16Array(bytes.buffer)`로 바꾼다. 리틀 엔디언 플랫폼에서 워드 순서가 맞는다.
 - Intel HEX 파일을 바이트로 바꾸는 기능은 패키지에 없다.
-- Arduino의 `millis()`와 `delay()`는 Timer0 인터럽트를 쓴다. Arduino 펌웨어를 실행하면 `timer0Config`로 `AVRTimer`를 만든다.
+- Arduino의 `millis()`와 `delay()`는 Timer0 인터럽트를 쓴다. Arduino 펌웨어를 실행하면 `atmega328p.timers.timer0`으로 `AVRTimer`를 만든다.
+
+## CPU 옵션
+
+`new CPU(progMem, options)`의 `options`는 생략할 수 있다.
+
+| 필드         | 의미                                                                                            | 생략한 경우   |
+| ------------ | ----------------------------------------------------------------------------------------------- | ------------- |
+| `dataBytes`  | 데이터 공간 바이트 수(RAMEND + 1). 0x60보다 크고 0x10000 이하인 짝수다. 벗어나면 예외를 던진다. | `0x2100`      |
+| `flashBytes` | 칩의 플래시 바이트 수. `progMem`의 바이트 수와 다르면 예외를 던진다.                            | 검사하지 않음 |
+| `fuses`      | `low`, `high`, `extended`, `lock` 바이트. 일부만 줄 수 있다.                                    | 모두 `0xFF`   |
+| `boot`       | 부트 섹션 배치(`AVRBootLayout`)                                                                 | 없음          |
+
+- 칩 설정 묶음의 `memory`는 `options`로 그대로 넘길 수 있다.
+- `options`가 객체가 아니면 `TypeError`를 던진다.
+- `dataBytes`를 생략하면 스택 포인터 초기값이 `0x20FF`다. ATmega328P의 RAMEND(`0x8FF`)와 맞추려면 `atmega328p.memory`를 넘긴다.
+- `fuses`와 `boot`는 `cpu.fuses`, `cpu.boot`에 보관만 한다. 리셋 벡터와 주변장치 동작에 반영하지 않는다.
 
 ## 실행 루프
 
@@ -75,36 +91,56 @@ while (cpu.cycles < 1_600_000) {
 
 ## 주변장치
 
-주변장치는 `CPU`를 받아 생성한다. 설정 객체가 레지스터 주소와 인터럽트 벡터를 정한다.
+주변장치는 `CPU`를 받아 생성한다. 설정 객체가 레지스터 주소와 인터럽트 벡터를 정한다. 설정은 칩 설정 묶음에서 가져온다.
 
-| 주변장치         | 클래스         | 기본 설정                                      |
-| ---------------- | -------------- | ---------------------------------------------- |
-| 8·16비트 타이머  | `AVRTimer`     | `timer0Config`, `timer1Config`, `timer2Config` |
-| ATtiny Timer1    | `ATtinyTimer1` | `attinyTimer1Config`                           |
-| GPIO 포트        | `AVRIOPort`    | `portAConfig` ~ `portLConfig`                  |
-| USART            | `AVRUSART`     | `usart0Config`                                 |
-| SPI              | `AVRSPI`       | `spiConfig`                                    |
-| TWI(I2C)         | `AVRTWI`       | `twiConfig`                                    |
-| USI              | `AVRUSI`       | 없음. 포트와 핀 번호를 받는다                  |
-| ADC              | `AVRADC`       | `adcConfig`                                    |
-| EEPROM           | `AVREEPROM`    | `eepromConfig`                                 |
-| 시스템 클록 분주 | `AVRClock`     | `clockConfig`                                  |
-| 워치독           | `AVRWatchdog`  | `watchdogConfig`                               |
+| 주변장치         | 클래스         | `atmega328p`의 설정               |
+| ---------------- | -------------- | --------------------------------- |
+| 8·16비트 타이머  | `AVRTimer`     | `timers.timer0` ~ `timers.timer2` |
+| ATtiny Timer1    | `ATtinyTimer1` | 묶음 밖의 `attinyTimer1Config`    |
+| GPIO 포트        | `AVRIOPort`    | `ports.portB` ~ `ports.portD`     |
+| USART            | `AVRUSART`     | `usarts.usart0`                   |
+| SPI              | `AVRSPI`       | `spi`                             |
+| TWI(I2C)         | `AVRTWI`       | `twi`                             |
+| USI              | `AVRUSI`       | 없음. 포트와 핀 번호를 받는다     |
+| ADC              | `AVRADC`       | `adc`                             |
+| EEPROM           | `AVREEPROM`    | `eeprom`                          |
+| 시스템 클록 분주 | `AVRClock`     | `clock`                           |
+| 워치독           | `AVRWatchdog`  | `watchdog`                        |
+
+- 설정 인자에는 기본값이 없다. `AVRClock`과 `AVREEPROM`도 설정을 넘겨야 한다.
+- 같은 주변장치를 한 `CPU`에 두 번 만들면 쓰기 훅이 겹쳐 예외를 던진다.
 
 - 외부 장치와는 콜백과 메서드로 연결한다. 예: `AVRIOPort.addListener`, `AVRUSART.onByteTransmit`, `AVRSPI.onByte`, `AVRTWI.eventHandler`.
 - EEPROM 저장소는 `EEPROMBackend`를 구현해 바꾼다. 메모리 구현은 `EEPROMMemoryBackend`다.
 - 공개 API 전체는 [`src/index.ts`](https://github.com/cp949/avr8js/blob/main/packages/avr8js/src/index.ts)에 있다.
 
+## 쓰기 훅
+
+I/O 레지스터 쓰기에 동작을 붙이려면 `cpu.addWriteHook(addr, mask, hook)`을 쓴다. `mask`는 훅이 소유하는 비트다.
+
+```js
+// 라이브러리 주변장치가 쓰지 않는 레지스터 GPIOR0(0x3E)의 하위 4비트만 저장한다.
+cpu.addWriteHook(0x3e, 0xff, (value) => {
+  cpu.data[0x3e] = value & 0x0f;
+  return true; // CPU가 value를 저장하지 않는다.
+});
+```
+
+- 같은 주소에 `mask`가 겹치는 훅을 등록하면 예외를 던진다.
+- 주변장치는 자기 레지스터의 비트를 소유한다. 대부분의 레지스터는 8비트 전체를 소유하므로 같은 주소에 훅을 더할 수 없다.
+- 핀 출력 변화는 훅 대신 `AVRIOPort.addListener`로 받는다.
+- 훅 여럿이 한 레지스터를 나눠 쓸 때의 저장 규칙은 [쓰기 훅 등록과 분배](https://github.com/cp949/avr8js/blob/main/docs/design/02-write-hooks.md)에 있다.
+
 ## 지원 칩
 
-- 기본 설정 객체는 ATmega328P의 레지스터 주소를 쓴다.
-- ATmega2560 등 다른 AVR 칩은 설정 객체의 주소와 벡터를 바꿔 구성한다.
+- 칩 설정 묶음은 ATmega328P용 `atmega328p`를 제공한다. 타입은 `AVRChipConfig`다.
+- ATmega2560 등 다른 AVR 칩은 설정 객체의 주소와 벡터를 바꿔 구성한다. 예: ATmega2560의 USART0은 `{ ...atmega328p.usarts.usart0, rxCompleteInterrupt: 0x32, dataRegisterEmptyInterrupt: 0x34, txCompleteInterrupt: 0x36 }`이다.
 - `progMem`이 128KB보다 크면 22비트 PC로 실행한다. 호출 명령과 인터럽트가 복귀 주소를 3바이트로 저장한다.
 - ATtiny 계열은 `ATtinyTimer1`과 `AVRUSI`를 함께 쓴다.
 
 ## avr8js에서 옮겨 오기
 
-이 패키지는 [`avr8js`](https://www.npmjs.com/package/avr8js)의 포크다. 공개 API와 진입점 이름이 같다. 설치 이름과 import 경로만 바꾼다.
+이 패키지는 [`avr8js`](https://www.npmjs.com/package/avr8js)의 포크다. 설치 이름과 import 경로를 바꾼다.
 
 ```sh
 npm uninstall avr8js
@@ -114,6 +150,21 @@ npm install @cp949/avr8js
 ```js
 import { CPU, avrInstruction } from '@cp949/avr8js';
 ```
+
+공개 API 일부가 `avr8js`와 다르다.
+
+| `avr8js`                                                                | 이 패키지                                              |
+| ----------------------------------------------------------------------- | ------------------------------------------------------ |
+| `timer0Config`, `usart0Config`, `portBConfig`, `adcConfig` 등 개별 설정 | `atmega328p.timers.timer0` 등 칩 설정 묶음의 필드      |
+| `atmega328Channels`                                                     | `atmega328p.adc.muxChannels`                           |
+| `INT0`, `INT1`, `PCINT0` ~ `PCINT2`                                     | `atmega328p.ports`의 `externalInterrupts`, `pinChange` |
+| `portAConfig`, `portEConfig` ~ `portLConfig`                            | 없음. `AVRPortConfig`를 직접 만든다.                   |
+| `new CPU(progMem, sramBytes)`                                           | `new CPU(progMem, { dataBytes: sramBytes + 0x100 })`   |
+| `new AVRClock(cpu, freqHz)`, `new AVREEPROM(cpu, backend)`              | 설정 인자를 함께 넘긴다.                               |
+| `cpu.writeHooks[addr] = hook`                                           | `cpu.addWriteHook(addr, mask, hook)`                   |
+| `CPUMemoryHooks` 타입                                                   | 없음                                                   |
+
+`attinyTimer1Config`는 이름과 값이 같다.
 
 명령어 플래그, 사이클 타이밍, 주변장치 레지스터 동작이 데이터시트 기준으로 바뀌었다. 바뀐 동작은 [CHANGELOG](https://github.com/cp949/avr8js/blob/main/packages/avr8js/CHANGELOG.md)에 있다.
 

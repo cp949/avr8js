@@ -2,7 +2,7 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
-import { u8 } from '../types';
+import { u16, u8 } from '../types';
 
 export interface TWIEventHandler {
   start(repeated: boolean): void;
@@ -19,12 +19,12 @@ export interface TWIEventHandler {
 export interface TWIConfig {
   twiInterrupt: u8;
 
-  TWBR: u8;
-  TWCR: u8;
-  TWSR: u8;
-  TWDR: u8;
-  TWAR: u8;
-  TWAMR: u8;
+  TWBR: u16;
+  TWCR: u16;
+  TWSR: u16;
+  TWDR: u16;
+  TWAR: u16;
+  TWAMR: u16;
 }
 
 /* oxlint-disable eslint/no-unused-vars */
@@ -59,16 +59,6 @@ const STATUS_DATA_RECEIVED_ACK = 0x50;
 const STATUS_DATA_RECEIVED_NACK = 0x58;
 // TODO: add slave states
 /* oxlint-enable eslint/no-unused-vars */
-
-export const twiConfig: TWIConfig = {
-  twiInterrupt: 0x30,
-  TWBR: 0xb8,
-  TWSR: 0xb9,
-  TWAR: 0xba,
-  TWDR: 0xbb,
-  TWCR: 0xbc,
-  TWAMR: 0xbd,
-};
 
 // A simple TWI Event Handler that sends a NACK for all events
 export class NoopTWIEventHandler implements TWIEventHandler {
@@ -116,13 +106,13 @@ export class AVRTWI {
     private freqHz: number,
   ) {
     this.setStatus(STATUS_TWI_IDLE);
-    this.cpu.writeHooks[config.TWSR] = (value) => {
+    this.cpu.addWriteHook(config.TWSR, 0xff, (value) => {
       // TWS7:3은 읽기 전용 상태 비트다. TWPS1:0만 쓸 수 있다.
       const { TWSR } = config;
       this.cpu.data[TWSR] = (this.cpu.data[TWSR] & ~TWSR_TWPS_MASK) | (value & TWSR_TWPS_MASK);
       return true;
-    };
-    this.cpu.writeHooks[config.TWCR] = (value, oldValue) => {
+    });
+    this.cpu.addWriteHook(config.TWCR, 0xff, (value, oldValue) => {
       // TWINT는 이전 값을 유지하고 1을 쓸 때만 지운다.
       this.cpu.data[config.TWCR] = (value & ~TWCR_TWINT) | (oldValue & TWCR_TWINT);
       const clearInt = value & TWCR_TWINT;
@@ -154,7 +144,7 @@ export class AVRTWI {
       }
       // true가 아니면 writeData가 쓴 값을 그대로 저장해 지운 TWINT가 되살아난다.
       return true;
-    };
+    });
   }
 
   get prescaler() {

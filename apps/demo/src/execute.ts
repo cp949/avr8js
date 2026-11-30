@@ -1,20 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) Uri Shaked and contributors
 
-import {
-  avrInstruction,
-  AVRIOPort,
-  AVRTimer,
-  AVRUSART,
-  CPU,
-  portBConfig,
-  portCConfig,
-  portDConfig,
-  timer0Config,
-  timer1Config,
-  timer2Config,
-  usart0Config,
-} from '@cp949/avr8js';
+import { atmega328p, avrInstruction, AVRIOPort, AVRTimer, AVRUSART, CPU } from '@cp949/avr8js';
 import { MicroTaskScheduler } from './task-scheduler';
 
 export class AVRRunner {
@@ -32,13 +19,14 @@ export class AVRRunner {
 
   constructor(readonly program: Uint16Array) {
     this.cpu = new CPU(this.program);
-    this.timer0 = new AVRTimer(this.cpu, timer0Config);
-    this.timer1 = new AVRTimer(this.cpu, timer1Config);
-    this.timer2 = new AVRTimer(this.cpu, timer2Config);
-    this.portB = new AVRIOPort(this.cpu, portBConfig);
-    this.portC = new AVRIOPort(this.cpu, portCConfig);
-    this.portD = new AVRIOPort(this.cpu, portDConfig);
-    this.usart = new AVRUSART(this.cpu, usart0Config, this.speed);
+    const { timers, ports, usarts } = atmega328p;
+    this.timer0 = new AVRTimer(this.cpu, timers.timer0);
+    this.timer1 = new AVRTimer(this.cpu, timers.timer1);
+    this.timer2 = new AVRTimer(this.cpu, timers.timer2);
+    this.portB = new AVRIOPort(this.cpu, ports.portB);
+    this.portC = new AVRIOPort(this.cpu, ports.portC);
+    this.portD = new AVRIOPort(this.cpu, ports.portD);
+    this.usart = new AVRUSART(this.cpu, usarts.usart0, this.speed);
     this.taskScheduler.start();
   }
 

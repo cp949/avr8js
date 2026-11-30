@@ -66,7 +66,7 @@ export class AVRUSI {
       if (cpu.data[USICR] & (USIWM1 | USIWM0)) {
         const oldValue = cpu.data[PORT];
         const newValue = msb ? oldValue | (1 << dataPin) : oldValue & ~(1 << dataPin);
-        cpu.writeHooks[PORT](newValue, oldValue, PORT, 0xff);
+        cpu.writeData(PORT, newValue);
       }
       // USIDC는 USIDR bit7이 데이터 핀의 실제 값과 다르면 1이다.
       if (msb !== !!(cpu.data[PIN] & (1 << dataPin))) {
@@ -87,19 +87,19 @@ export class AVRUSI {
       cpu.data[USIDR] = (cpu.data[USIDR] << 1) | inputValue;
       updateOutput();
     };
-    cpu.writeHooks[USIDR] = (value: number) => {
+    cpu.addWriteHook(USIDR, 0xff, (value: number) => {
       cpu.data[USIDR] = value;
       updateOutput();
       return true;
-    };
-    cpu.writeHooks[USISR] = (value: number) => {
+    });
+    cpu.addWriteHook(USISR, 0xff, (value: number) => {
       const writeClearMask = USISIF | USIOIF | USIPF;
       cpu.data[USISR] = (cpu.data[USISR] & writeClearMask & ~value) | (value & 0xf);
       cpu.clearInterruptByFlag(this.START, value);
       cpu.clearInterruptByFlag(this.OVF, value);
       return true;
-    };
-    cpu.writeHooks[USICR] = (value: number, oldValue: number) => {
+    });
+    cpu.addWriteHook(USICR, 0xff, (value: number, oldValue: number) => {
       cpu.data[USICR] = value & ~(USICLK | USITC);
       cpu.updateInterruptEnable(this.START, value);
       cpu.updateInterruptEnable(this.OVF, value);
@@ -117,7 +117,7 @@ export class AVRUSI {
         count();
       }
       if (value & USITC) {
-        cpu.writeHooks[PIN](1 << clockPin, cpu.data[PIN], PIN, 0xff);
+        cpu.writeData(PIN, 1 << clockPin);
         const newValue = cpu.data[PIN] & (1 << clockPin);
         if (usiClk && (clockSrc === 2 || clockSrc === 3)) {
           if (clockSrc === 2 && newValue) {
@@ -131,6 +131,6 @@ export class AVRUSI {
       }
       // USICLK·USITC는 스트로브 비트라 저장하지 않는다. false를 돌려주면 writeData가 원래 값을 저장한다.
       return true;
-    };
+    });
   }
 }

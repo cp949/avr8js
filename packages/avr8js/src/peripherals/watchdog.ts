@@ -11,12 +11,12 @@
 
 import { AVRClock } from '..';
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
-import { u8 } from '../types';
+import { u16, u8 } from '../types';
 
 export interface WatchdogConfig {
   watchdogInterrupt: u8;
-  MCUSR: u8;
-  WDTCSR: u8;
+  MCUSR: u16;
+  WDTCSR: u16;
 }
 
 // Register bits:
@@ -33,12 +33,6 @@ const WDTCSR_WDP0 = 0x1;
 const WDTCSR_WDP210 = WDTCSR_WDP2 | WDTCSR_WDP1 | WDTCSR_WDP0;
 
 const WDTCSR_PROTECT_MASK = WDTCSR_WDE | WDTCSR_WDP3 | WDTCSR_WDP210;
-
-export const watchdogConfig: WatchdogConfig = {
-  watchdogInterrupt: 0x0c,
-  MCUSR: 0x54,
-  WDTCSR: 0x60,
-};
 
 export class AVRWatchdog {
   readonly clockFrequency = 128000;
@@ -69,7 +63,7 @@ export class AVRWatchdog {
     this.cpu.onWatchdogReset = () => {
       this.resetWatchdog();
     };
-    cpu.writeHooks[WDTCSR] = (value: u8, oldValue: u8) => {
+    cpu.addWriteHook(WDTCSR, 0xff, (value: u8, oldValue: u8) => {
       if (value & WDTCSR_WDCE && value & WDTCSR_WDE) {
         this.changeEnabledCycles = this.cpu.cycles + 4;
         value = value & ~WDTCSR_PROTECT_MASK;
@@ -93,7 +87,7 @@ export class AVRWatchdog {
 
       this.cpu.clearInterruptByFlag(this.Watchdog, value);
       return true;
-    };
+    });
   }
 
   resetWatchdog() {

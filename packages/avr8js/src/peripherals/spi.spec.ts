@@ -2,9 +2,12 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { describe, expect, it, vi } from 'vitest';
+import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
-import { AVRSPI, spiConfig } from './spi';
+import { AVRSPI } from './spi';
+
+const { spi: spiConfig } = atmega328p;
 
 const FREQ_16MHZ = 16e6;
 

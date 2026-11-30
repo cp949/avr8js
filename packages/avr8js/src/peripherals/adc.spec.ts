@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
-import { adcConfig, ADCMuxInputType, AVRADC } from './adc';
+import { ADCMuxInputType, AVRADC } from './adc';
+
+const { adc: adcConfig } = atmega328p;
 
 const R16 = 16;
 const R17 = 17;

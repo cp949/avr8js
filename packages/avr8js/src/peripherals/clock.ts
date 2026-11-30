@@ -10,17 +10,13 @@
  */
 
 import { CPU } from '../cpu/cpu';
-import { u32, u8 } from '../types';
+import { u16, u32 } from '../types';
 
 const CLKPCE = 128;
 
 export interface AVRClockConfig {
-  CLKPR: u8;
+  CLKPR: u16;
 }
-
-export const clockConfig: AVRClockConfig = {
-  CLKPR: 0x61,
-};
 
 const prescalers = [
   1, 2, 4, 8, 16, 32, 64, 128, 256,
@@ -38,9 +34,9 @@ export class AVRClock {
   constructor(
     private cpu: CPU,
     private baseFreqHz: u32,
-    private config: AVRClockConfig = clockConfig,
+    private config: AVRClockConfig,
   ) {
-    this.cpu.writeHooks[this.config.CLKPR] = (clkpr) => {
+    this.cpu.addWriteHook(this.config.CLKPR, 0xff, (clkpr) => {
       if ((!this.clockEnabledCycles || this.clockEnabledCycles < cpu.cycles) && clkpr === CLKPCE) {
         this.clockEnabledCycles = this.cpu.cycles + 4;
       } else if (this.clockEnabledCycles && this.clockEnabledCycles >= cpu.cycles) {
@@ -56,7 +52,7 @@ export class AVRClock {
       }
 
       return true;
-    };
+    });
   }
 
   get frequency() {

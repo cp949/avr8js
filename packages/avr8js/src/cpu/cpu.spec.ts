@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { AVRClockEventCallback, CPU } from './cpu';
+import { describe, expect, it, vi } from 'vitest';
+import { atmega328p } from '../chips/atmega328p';
+import { AVRClockEventCallback, CPU, CPUOptions } from './cpu';
 
 type ITestEvent = [number, number]; // Expected cycles, actual cycles
 
@@ -26,13 +27,13 @@ describe('cpu', () => {
   });
 
   it('should set initial value of SP to the last byte of internal SRAM', () => {
-    const cpu = new CPU(new Uint16Array(1024), 0x1000);
+    const cpu = new CPU(new Uint16Array(1024), { dataBytes: 0x1100 });
     expect(cpu.SP).toEqual(0x10ff);
   });
 
   describe('events', () => {
     it('should execute queued events after the given number of cycles has passed', () => {
-      const cpu = new CPU(new Uint16Array(1024), 0x1000);
+      const cpu = new CPU(new Uint16Array(1024), { dataBytes: 0x1100 });
       const events: ITestEvent[] = [];
       for (const i of [1, 4, 10]) {
         cpu.addClockEvent(() => events.push([i, cpu.cycles]), i);
@@ -49,7 +50,7 @@ describe('cpu', () => {
     });
 
     it('should correctly sort the events when added in reverse order', () => {
-      const cpu = new CPU(new Uint16Array(1024), 0x1000);
+      const cpu = new CPU(new Uint16Array(1024), { dataBytes: 0x1100 });
       const events: ITestEvent[] = [];
       for (const i of [10, 4, 1]) {
         cpu.addClockEvent(() => events.push([i, cpu.cycles]), i);
@@ -67,7 +68,7 @@ describe('cpu', () => {
 
     describe('updateClockEvent', () => {
       it('should update the number of cycles for the given clock event', () => {
-        const cpu = new CPU(new Uint16Array(1024), 0x1000);
+        const cpu = new CPU(new Uint16Array(1024), { dataBytes: 0x1100 });
         const events: ITestEvent[] = [];
         const callbacks: AVRClockEventCallback[] = [];
         for (const i of [1, 4, 10]) {
@@ -88,7 +89,7 @@ describe('cpu', () => {
 
       describe('clearClockEvent', () => {
         it('should remove the given clock event', () => {
-          const cpu = new CPU(new Uint16Array(1024), 0x1000);
+          const cpu = new CPU(new Uint16Array(1024), { dataBytes: 0x1100 });
           const events: ITestEvent[] = [];
           const callbacks: AVRClockEventCallback[] = [];
           for (const i of [1, 4, 10]) {
@@ -106,7 +107,7 @@ describe('cpu', () => {
         });
 
         it('should return false if the provided clock event is not scheduled', () => {
-          const cpu = new CPU(new Uint16Array(1024), 0x1000);
+          const cpu = new CPU(new Uint16Array(1024), { dataBytes: 0x1100 });
           const event4 = cpu.addClockEvent(() => 0, 4);
           const event10 = cpu.addClockEvent(() => 0, 10);
           cpu.addClockEvent(() => 0, 1);
@@ -120,5 +121,179 @@ describe('cpu', () => {
         });
       });
     });
+  });
+});
+
+describe('CPU 생성자 옵션', () => {
+  it('옵션을 생략하면 데이터 공간은 0x2100바이트이고 퓨즈는 모두 0xFF다', () => {
+    const cpu = new CPU(new Uint16Array(16));
+    expect(cpu.data.length).toBe(0x2100);
+    expect(cpu.SP).toBe(0x20ff);
+    expect(cpu.fuses).toEqual({ low: 0xff, high: 0xff, extended: 0xff, lock: 0xff });
+    expect(cpu.boot).toBeUndefined();
+  });
+
+  it('칩 묶음의 memory를 옵션으로 넘기면 SP가 RAMEND다', () => {
+    const { memory } = atmega328p;
+    const cpu = new CPU(new Uint16Array(memory.flashBytes / 2), memory);
+    expect(cpu.data.length).toBe(0x900);
+    expect(cpu.SP).toBe(0x8ff);
+  });
+
+  it('flashBytes가 progMem 바이트 수와 다르면 예외를 낸다', () => {
+    const progMem = new Uint16Array(16);
+    expect(() => new CPU(progMem, { flashBytes: 32 })).not.toThrow();
+    expect(() => new CPU(progMem, { flashBytes: 34 })).toThrow(RangeError);
+    expect(() => new CPU(progMem, { flashBytes: 30 })).toThrow(RangeError);
+  });
+
+  it('옵션 자리에 예전 sramBytes 숫자를 넘기면 기본 크기로 만들지 않고 예외를 낸다', () => {
+    // JavaScript 호출자는 타입 검사 없이 예전 시그니처로 부를 수 있다.
+    const legacy = 0x800 as unknown as CPUOptions;
+    expect(() => new CPU(new Uint16Array(16), legacy)).toThrow(TypeError);
+    expect(() => new CPU(new Uint16Array(16), null as unknown as CPUOptions)).toThrow(TypeError);
+  });
+
+  it('dataBytes는 0x60보다 크고 0x10000 이하인 짝수만 받는다', () => {
+    const create = (dataBytes: number) => () => new CPU(new Uint16Array(16), { dataBytes });
+    // SP(0x5D~0x5E)와 SREG(0x5F) 뒤에 스택이 놓일 공간이 있어야 한다.
+    expect(create(0x60)).toThrow(RangeError);
+    expect(create(0x62)).not.toThrow();
+    // SP는 16비트라 더 큰 공간에서는 초기값이 잘린다.
+    expect(create(0x10000)).not.toThrow();
+    expect(create(0x10002)).toThrow(RangeError);
+    // data16이 데이터 공간을 16비트 단위로 본다.
+    expect(create(0x901)).toThrow(RangeError);
+    expect(create(0x900 + 0.5)).toThrow(RangeError);
+  });
+
+  it('준 퓨즈 바이트만 바꾸고 호출자의 객체와 분리해 보관한다', () => {
+    const fuses = { high: 0xd8 };
+    const cpu = new CPU(new Uint16Array(16), { fuses });
+    expect(cpu.fuses).toEqual({ low: 0xff, high: 0xd8, extended: 0xff, lock: 0xff });
+    cpu.fuses.high = 0;
+    expect(fuses.high).toBe(0xd8);
+  });
+
+  it('boot 배치와 BOOTRST 퓨즈는 보관만 하고 리셋 PC는 0이다', () => {
+    const boot = { bootSizeWords: [8, 4, 2, 1], fuseByte: 'high' } as const;
+    const cpu = new CPU(new Uint16Array(16), { boot, fuses: { high: 0xd8 } });
+    expect(cpu.boot).toBe(boot);
+    expect(cpu.pc).toBe(0);
+    cpu.pc = 5;
+    cpu.reset();
+    expect(cpu.pc).toBe(0);
+  });
+});
+
+// 여러 모듈이 한 레지스터를 비트 단위로 나눠 가지는 계약이다(docs/design/02-write-hooks.md).
+describe('CPU.addWriteHook', () => {
+  const REG = 0x55;
+
+  function createCPU() {
+    return new CPU(new Uint16Array(16));
+  }
+
+  it('훅이 하나면 마스크 밖 비트의 저장도 그 훅이 결정한다', () => {
+    const cpu = createCPU();
+    const hook = vi.fn(() => true);
+    cpu.data[REG] = 0x80;
+    cpu.addWriteHook(REG, 0x01, hook);
+    cpu.writeData(REG, 0x7f, 0x04);
+    expect(cpu.data[REG]).toBe(0x80);
+    expect(hook).toHaveBeenCalledWith(0x7f, 0x80, REG, 0x04);
+  });
+
+  it('훅이 true를 돌려주지 않으면 CPU가 쓴 값을 저장한다', () => {
+    const cpu = createCPU();
+    cpu.addWriteHook(REG, 0x01, () => {});
+    cpu.writeData(REG, 0x7f);
+    expect(cpu.data[REG]).toBe(0x7f);
+  });
+
+  it('마스크가 겹치는 등록은 예외를 내고 기존 훅을 남긴다', () => {
+    const cpu = createCPU();
+    const first = vi.fn();
+    const rejected = vi.fn();
+    cpu.addWriteHook(REG, 0x0f, first);
+    cpu.addWriteHook(REG, 0x30, () => {});
+    expect(() => cpu.addWriteHook(REG, 0x20, rejected)).toThrow(/0x55/);
+    cpu.writeData(REG, 0xff);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(rejected).not.toHaveBeenCalled();
+  });
+
+  it('마스크는 0x01부터 0xFF까지만 받는다', () => {
+    const cpu = createCPU();
+    expect(() => cpu.addWriteHook(REG, 0, () => {})).toThrow(RangeError);
+    expect(() => cpu.addWriteHook(REG, 0x100, () => {})).toThrow(RangeError);
+    expect(() => cpu.addWriteHook(REG, 0xff, () => {})).not.toThrow();
+  });
+
+  it('훅이 여럿이면 등록 순서대로 같은 인자를 받는다', () => {
+    const cpu = createCPU();
+    const calls: [string, number[]][] = [];
+    for (const [name, mask] of [
+      ['a', 0x01],
+      ['b', 0x02],
+      ['c', 0x04],
+    ] as const) {
+      cpu.addWriteHook(REG, mask, (...args) => {
+        calls.push([name, args]);
+      });
+    }
+    cpu.data[REG] = 0x10;
+    cpu.writeData(REG, 0x07, 0x02);
+    expect(calls).toEqual([
+      ['a', [0x07, 0x10, REG, 0x02]],
+      ['b', [0x07, 0x10, REG, 0x02]],
+      ['c', [0x07, 0x10, REG, 0x02]],
+    ]);
+  });
+
+  it('훅이 여럿이면 각 훅의 결과는 소유한 비트에만 적용한다', () => {
+    const cpu = createCPU();
+    // 직접 저장하는 훅이 다른 소유자의 비트까지 덮어써도 버린다.
+    cpu.addWriteHook(REG, 0x0f, () => {
+      cpu.data[REG] = 0xf5;
+      return true;
+    });
+    // true를 돌려주고 저장하지 않으면 이전 값이 남는다.
+    cpu.addWriteHook(REG, 0x30, () => true);
+    // true를 돌려주지 않으면 쓴 값을 저장한다.
+    cpu.addWriteHook(REG, 0x40, () => {});
+    cpu.data[REG] = 0x20;
+    cpu.writeData(REG, 0x5a);
+    expect(cpu.data[REG]).toBe(0x65);
+  });
+
+  it('뒤 훅은 앞 훅이 확정한 비트를 데이터 메모리에서 읽는다', () => {
+    const cpu = createCPU();
+    let seen = -1;
+    cpu.addWriteHook(REG, 0x01, () => {});
+    cpu.addWriteHook(REG, 0x02, () => {
+      seen = cpu.data[REG];
+    });
+    cpu.writeData(REG, 0x83);
+    expect(seen).toBe(0x01);
+    expect(cpu.data[REG]).toBe(0x83);
+  });
+
+  it('소유자 없는 비트는 모든 훅이 true를 돌려줄 때만 이전 값을 유지한다', () => {
+    const cpu = createCPU();
+    const handled = { a: false, b: false };
+    cpu.addWriteHook(REG, 0x01, () => handled.a);
+    cpu.addWriteHook(REG, 0x02, () => handled.b);
+    const write = (a: boolean, b: boolean) => {
+      Object.assign(handled, { a, b });
+      cpu.data[REG] = 0x80;
+      cpu.writeData(REG, 0x40);
+      return cpu.data[REG] & 0xfc;
+    };
+
+    expect(write(false, false)).toBe(0x40);
+    expect(write(true, false)).toBe(0x40);
+    expect(write(false, true)).toBe(0x40);
+    expect(write(true, true)).toBe(0x80);
   });
 });

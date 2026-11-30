@@ -12,12 +12,30 @@ import { AVRIOPort } from '../peripherals/gpio';
 import { i16, u16, u32, u8 } from '../types';
 import { avrInterrupt } from './interrupt';
 
-const registerSpace = 0x100;
+/** `dataBytes`를 생략했을 때의 데이터 공간 크기 */
+const defaultDataBytes = 0x2100;
+/** 레지스터 파일, 64개 I/O 레지스터, SREG까지의 크기. 데이터 공간은 이보다 커야 한다. */
+const minDataBytesExclusive = 0x60;
+/** SP가 16비트라 가리킬 수 있는 데이터 공간의 최대 크기 */
+const maxDataBytes = 0x10000;
+/** 프로그래밍하지 않은 퓨즈·잠금 바이트 값 */
+const unprogrammedFuse = 0xff;
 const MAX_INTERRUPTS = 128; // Enough for ATMega2560
 
+/**
+ * I/O 레지스터 쓰기 훅. `CPU.addWriteHook`으로 등록한다.
+ *
+ * - `value`: 쓴 값
+ * - `oldValue`: 쓰기 전 값
+ * - `mask`: 이번 쓰기가 대상으로 하는 비트. `SBI`·`CBI`는 한 비트이고 그 밖의 쓰기는 0xFF다.
+ * - 반환값이 `true`면 CPU는 `value`를 저장하지 않는다. 남길 값은 훅이 `CPU.data`에 직접 쓴다.
+ */
 export type CPUMemoryHook = (value: u8, oldValue: u8, addr: u16, mask: u8) => boolean | void;
-export interface CPUMemoryHooks {
-  [key: number]: CPUMemoryHook;
+
+/** 한 주소에서 비트 일부를 소유한 쓰기 훅 */
+interface WriteHookOwner {
+  mask: u8;
+  hook: CPUMemoryHook;
 }
 
 export type CPUMemoryReadHook = (addr: u16) => u8;
@@ -37,6 +55,77 @@ export interface AVRInterruptConfig {
 
 export type AVRClockEventCallback = () => void;
 
+/** 퓨즈 바이트와 잠금 비트 바이트. 비트가 0이면 프로그램된 상태다. */
+export interface AVRFuses {
+  /** low 퓨즈 바이트 */
+  low: u8;
+
+  /** high 퓨즈 바이트 */
+  high: u8;
+
+  /** extended 퓨즈 바이트 */
+  extended: u8;
+
+  /** 잠금 비트 바이트 */
+  lock: u8;
+}
+
+/** 부트 섹션 배치 */
+export interface AVRBootLayout {
+  /** BOOTSZ 값 0~3 순서의 부트 섹션 워드 수 */
+  bootSizeWords: readonly [number, number, number, number];
+
+  /** BOOTRST·BOOTSZ 비트가 있는 퓨즈 바이트 */
+  fuseByte: 'high' | 'extended';
+}
+
+/** `CPU` 생성자 옵션. 칩 설정 묶음의 `memory`를 그대로 넘길 수 있다. */
+export interface CPUOptions {
+  /**
+   * 데이터 공간 바이트 수(RAMEND + 1). 레지스터, I/O, 내부 SRAM을 모두 포함한다.
+   * 0x60보다 크고 0x10000 이하인 짝수가 아니면 생성자가 `RangeError`를 던진다.
+   */
+  dataBytes?: number;
+
+  /** 칩의 플래시 바이트 수. 주면 `progMem`의 바이트 수와 같아야 한다. */
+  flashBytes?: number;
+
+  /** 퓨즈 값. 생략한 바이트는 0xFF다. CPU는 값을 보관만 하고 동작에 반영하지 않는다. */
+  fuses?: Partial<AVRFuses>;
+
+  /** 부트 섹션 배치. CPU는 값을 보관만 하고 동작에 반영하지 않는다. */
+  boot?: AVRBootLayout;
+}
+
+/**
+ * 생성자 옵션을 검사하고 데이터 공간 크기를 돌려준다.
+ * 필드 초기화가 생성자 본문보다 먼저 옵션을 읽으므로 첫 필드의 초기화에서 호출한다.
+ */
+function checkOptions(progMem: Uint16Array, options: CPUOptions): number {
+  // JavaScript 호출자가 숫자를 넘기면 필드가 모두 undefined라 기본 크기로 만들어진다. 이를 예외로 막는다.
+  if (typeof options !== 'object' || options === null) {
+    throw new TypeError(
+      `CPU options must be an object such as { dataBytes }, got ${options === null ? 'null' : typeof options}`,
+    );
+  }
+  const { dataBytes = defaultDataBytes, flashBytes } = options;
+  if (
+    !Number.isInteger(dataBytes) ||
+    dataBytes % 2 !== 0 ||
+    dataBytes <= minDataBytesExclusive ||
+    dataBytes > maxDataBytes
+  ) {
+    throw new RangeError(
+      `dataBytes must be an even integer greater than 0x60 and at most 0x10000: ${dataBytes}`,
+    );
+  }
+  // PC 폭은 progMem 길이로 정한다. 칩 크기와 다른 배열은 조용히 받지 않는다.
+  if (flashBytes !== undefined && flashBytes !== progMem.byteLength) {
+    throw new RangeError(`progMem is ${progMem.byteLength} bytes, but flashBytes is ${flashBytes}`);
+  }
+  return dataBytes;
+}
+
 interface AVRClockEventEntry {
   cycles: number;
   callback: AVRClockEventCallback;
@@ -44,7 +133,7 @@ interface AVRClockEventEntry {
 }
 
 export class CPU {
-  readonly data: Uint8Array = new Uint8Array(this.sramBytes + registerSpace);
+  readonly data: Uint8Array = new Uint8Array(checkOptions(this.progMem, this.options));
   readonly data16: Uint16Array = new Uint16Array(this.data.buffer);
   readonly dataView: DataView = new DataView(this.data.buffer);
   readonly progBytes: Uint8Array = new Uint8Array(
@@ -53,7 +142,9 @@ export class CPU {
     this.progMem.byteLength,
   );
   readonly readHooks: CPUMemoryReadHooks = [];
-  readonly writeHooks: CPUMemoryHooks = [];
+  // 주소별로 writeData가 호출하는 함수. 소유자가 하나면 그 훅이고 둘 이상이면 분배 함수다.
+  private readonly writeHooks: (CPUMemoryHook | undefined)[] = [];
+  private readonly writeHookOwners: (WriteHookOwner[] | undefined)[] = [];
   // oxlint-disable-next-line unicorn/no-new-array -- 인터럽트 인덱스용 길이를 확보한다.
   private readonly pendingInterrupts: (AVRInterruptConfig | null)[] = new Array(MAX_INTERRUPTS);
   private nextClockEvent: AVRClockEventEntry | null = null;
@@ -63,6 +154,17 @@ export class CPU {
    * Whether the program counter (PC) can address 22 bits (the default is 16)
    */
   readonly pc22Bits = this.progBytes.length > 0x20000;
+
+  /** 퓨즈·잠금 바이트. 생성자 옵션의 복사본이다. */
+  readonly fuses: AVRFuses = {
+    low: this.options.fuses?.low ?? unprogrammedFuse,
+    high: this.options.fuses?.high ?? unprogrammedFuse,
+    extended: this.options.fuses?.extended ?? unprogrammedFuse,
+    lock: this.options.fuses?.lock ?? unprogrammedFuse,
+  };
+
+  /** 부트 섹션 배치. 옵션에 없으면 `undefined`다. */
+  readonly boot: AVRBootLayout | undefined = this.options.boot;
 
   readonly gpioPorts = new Set<AVRIOPort>();
   readonly gpioByPort: AVRIOPort[] = [];
@@ -96,7 +198,7 @@ export class CPU {
 
   constructor(
     public progMem: Uint16Array,
-    private sramBytes = 8192,
+    private readonly options: CPUOptions = {},
   ) {
     this.reset();
   }
@@ -125,6 +227,63 @@ export class CPU {
       }
     }
     this.data[addr] = value;
+  }
+
+  /**
+   * I/O 레지스터의 `mask` 비트를 소유하는 쓰기 훅을 등록한다.
+   * 훅이 여럿일 때의 저장 규칙은 docs/design/02-write-hooks.md에 있다.
+   *
+   * @param addr 데이터 공간 주소
+   * @param mask 훅이 소유하는 비트(0x01~0xFF)
+   * @throws RangeError `mask`가 범위를 벗어난 경우
+   * @throws Error 같은 주소에 먼저 등록한 훅과 `mask`가 겹치는 경우
+   */
+  addWriteHook(addr: u16, mask: u8, hook: CPUMemoryHook) {
+    if (mask < 1 || mask > 0xff) {
+      throw new RangeError(`Write hook mask must be between 0x01 and 0xff: ${mask}`);
+    }
+    const owners = this.writeHookOwners[addr] ?? [];
+    if (owners.some((owner) => owner.mask & mask)) {
+      throw new Error(
+        `Write hook mask 0x${mask.toString(16)} overlaps another hook at address 0x${addr.toString(16)}`,
+      );
+    }
+    owners.push({ mask, hook });
+    this.writeHookOwners[addr] = owners;
+    if (owners.length === 1) {
+      this.writeHooks[addr] = hook;
+    } else if (owners.length === 2) {
+      // 분배 함수는 owners 배열을 참조한다. 이후 등록은 배열에만 더한다.
+      this.writeHooks[addr] = this.createWriteDispatcher(owners);
+    }
+  }
+
+  // 각 훅의 결과에서 그 훅이 소유한 비트만 모아 저장하는 함수를 만든다.
+  private createWriteDispatcher(owners: readonly WriteHookOwner[]): CPUMemoryHook {
+    return (value, oldValue, addr, writeMask) => {
+      const { data } = this;
+      let result = data[addr];
+      let ownedMask = 0;
+      let allHandled = true;
+      for (const { mask, hook } of owners) {
+        // 앞 훅이 확정한 비트를 보여 주고, 앞 훅이 임시로 쓴 다른 비트는 되돌린다.
+        data[addr] = result;
+        let source = value;
+        if (hook(value, oldValue, addr, writeMask)) {
+          source = data[addr];
+        } else {
+          allHandled = false;
+        }
+        result = (result & ~mask) | (source & mask);
+        ownedMask |= mask;
+      }
+      // 기본 저장을 원하는 훅이 하나라도 있으면 소유자 없는 비트는 일반 메모리처럼 저장한다.
+      if (!allHandled) {
+        result = (result & ownedMask) | (value & ~ownedMask);
+      }
+      data[addr] = result;
+      return true;
+    };
   }
 
   get SP() {

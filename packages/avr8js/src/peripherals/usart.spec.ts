@@ -2,8 +2,11 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { describe, expect, it, vi } from 'vitest';
+import { atmega328p } from '../chips/atmega328p';
 import { CPU } from '../cpu/cpu';
-import { AVRUSART, usart0Config } from './usart';
+import { AVRUSART } from './usart';
+
+const { usart0: usart0Config } = atmega328p.usarts;
 
 const FREQ_16MHZ = 16e6;
 const FREQ_11_0529MHZ = 11059200;

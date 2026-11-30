@@ -7,23 +7,21 @@
  * Reference: http://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-2586-AVR-8-bit-Microcontroller-ATtiny25-ATtiny45-ATtiny85_Datasheet.pdf
  */
 
-import { AVRInterruptConfig, CPU, CPUMemoryHook } from '../cpu/cpu';
+import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { u16, u8 } from '../types';
 import { PinOverrideMode } from './gpio';
 import { TimerClock } from './timer-clock';
 import { registerTimerInterrupts } from './timer-interrupts';
 
-type u8 = number;
-type u16 = number;
-
 export interface ATtinyTimer1Config {
-  TCCR1: u8;
-  GTCCR: u8;
-  TCNT1: u8;
-  OCR1A: u8;
-  OCR1B: u8;
-  OCR1C: u8;
-  TIFR: u8;
-  TIMSK: u8;
+  TCCR1: u16;
+  GTCCR: u16;
+  TCNT1: u16;
+  OCR1A: u16;
+  OCR1B: u16;
+  OCR1C: u16;
+  TIFR: u16;
+  TIMSK: u16;
 
   ovfInterrupt: u8;
   compAInterrupt: u8;
@@ -54,6 +52,8 @@ const PWM1B_BIT = 1 << 6;
 const FOC1B = 1 << 3;
 const FOC1A = 1 << 2;
 const PSR1 = 1 << 1;
+// PWM1B, COM1B1:0, FOC1B, FOC1A, PSR1. TSM과 PSR0은 Timer1의 비트가 아니다.
+const GTCCR_TIMER1_MASK = PWM1B_BIT | (0x3 << 4) | FOC1B | FOC1A | PSR1;
 
 export const attinyTimer1Config: ATtinyTimer1Config = {
   TCCR1: 0x50,
@@ -156,35 +156,34 @@ export class ATtinyTimer1 {
       return (cpu.data[TCNT1] = this.tcnt & 0xff);
     };
 
-    cpu.writeHooks[TCNT1] = (value: number) => {
+    cpu.addWriteHook(TCNT1, 0xff, (value: number) => {
       this.tcntNext = value;
       this.tcntUpdated = true;
       this.clock.expediteCount();
       if (this.clock.currentDivider) {
         this.timerUpdated(this.tcntNext, this.tcntNext);
       }
-    };
+    });
 
-    cpu.writeHooks[OCR1A] = (value: number) => {
+    cpu.addWriteHook(OCR1A, 0xff, (value: number) => {
       this.ocrA = value;
-    };
-    cpu.writeHooks[OCR1B] = (value: number) => {
+    });
+    cpu.addWriteHook(OCR1B, 0xff, (value: number) => {
       this.ocrB = value;
-    };
-    cpu.writeHooks[OCR1C] = (value: number) => {
+    });
+    cpu.addWriteHook(OCR1C, 0xff, (value: number) => {
       this.ocrC = value;
-    };
+    });
 
-    cpu.writeHooks[TCCR1] = (value: number) => {
+    cpu.addWriteHook(TCCR1, 0xff, (value: number) => {
       cpu.data[TCCR1] = value;
       this.clock.requestDividerUpdate();
       this.updateCompConfig();
       return true;
-    };
+    });
 
-    // GTCCR is shared with Timer0 (PSR0) — chain with existing hook
-    const prevGtccrHook = cpu.writeHooks[GTCCR] as CPUMemoryHook | undefined;
-    cpu.writeHooks[GTCCR] = (value: number, oldValue: number, addr: number, mask: number) => {
+    // GTCCR은 Timer0(TSM·PSR0)과 함께 쓰는 레지스터라 Timer1의 비트만 소유한다.
+    cpu.addWriteHook(GTCCR, GTCCR_TIMER1_MASK, (value: number) => {
       if (value & FOC1A) {
         this.forceCompare('A');
       }
@@ -194,21 +193,14 @@ export class ATtinyTimer1 {
       if (value & PSR1) {
         this.clock.resetPrescaler();
       }
-      value &= ~(FOC1A | FOC1B | PSR1);
-
-      if (prevGtccrHook) {
-        prevGtccrHook(value, oldValue, addr, mask);
-      } else {
-        cpu.data[GTCCR] = value;
-      }
+      // 스트로브 비트는 저장하지 않는다.
+      cpu.data[GTCCR] = value & ~(FOC1A | FOC1B | PSR1);
 
       this.updateCompConfig();
       return true;
-    };
-
-    registerTimerInterrupts(cpu, [this.OVF, this.OCFA, this.OCFB], {
-      preserveExistingHooks: true,
     });
+
+    registerTimerInterrupts(cpu, [this.OVF, this.OCFA, this.OCFB]);
   }
 
   private get tccr1() {
