@@ -81,6 +81,8 @@ describe('ATmega2560 설정 묶음', () => {
 
   // 11.10.1의 SMCR(0x53)과 Table 11-2, 13.4.1의 MCUCR(0x55) bit 4 PUD
   it('슬립 설정은 SMCR이고 모든 포트의 PUD는 MCUCR bit 4다', () => {
+    // INT7:0, PCINT0~2, WDT
+    const asynchronous = [2, 4, 6, 8, 10, 12, 14, 16, 0x12, 0x14, 0x16, 0x18];
     expect(atmega2560.sleep).toEqual({
       controlRegister: 0x53,
       seMask: 0x01,
@@ -96,6 +98,20 @@ describe('ATmega2560 설정 묶음', () => {
         SleepMode.Standby,
         SleepMode.ExtendedStandby,
       ],
+      // Table 11-1의 깨움 원인을 Table 14-1의 벡터 주소로 옮겼다.
+      wakeUpVectors: {
+        [SleepMode.ADCNoiseReduction]: [...asynchronous, 0x3a, 0x3c, 0x50],
+        [SleepMode.PowerDown]: asynchronous,
+        [SleepMode.PowerSave]: [...asynchronous, 0x1a, 0x1c, 0x1e],
+        [SleepMode.Standby]: asynchronous,
+        [SleepMode.ExtendedStandby]: [...asynchronous, 0x1a, 0x1c, 0x1e],
+      },
+      startUpCycles: {
+        [SleepMode.PowerDown]: 16384,
+        [SleepMode.PowerSave]: 16384,
+        [SleepMode.Standby]: 6,
+        [SleepMode.ExtendedStandby]: 6,
+      },
     });
     const ports = Object.values(atmega2560.ports);
     expect(ports.map((port) => port.pullUpDisable)).toEqual(

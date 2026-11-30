@@ -57,7 +57,7 @@ export type {
   AVRTinySelfProgrammingConfig,
 } from './peripherals/self-programming';
 export { AVRSleepController, SleepMode } from './peripherals/sleep';
-export type { SleepConfig } from './peripherals/sleep';
+export type { BODSleepConfig, SleepConfig } from './peripherals/sleep';
 export { AVRSPI } from './peripherals/spi';
 export type { SPIByteTransferCallback, SPIConfig, SPITransferCallback } from './peripherals/spi';
 export { AVRTimer } from './peripherals/timer';

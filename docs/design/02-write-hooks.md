@@ -33,6 +33,7 @@ cpu.addWriteHook(addr, mask, hook);
 5. 소유자 없는 비트는 반환값에 따라 정한다.
    - 모든 훅이 `true`를 돌려주면 이전 값을 유지한다. ATtiny85 TIFR의 예약 비트가 이 경우다.
    - 하나라도 그 밖의 값을 돌려주면 `value`를 저장한다.
+   - "일반 메모리와 함께 있는 훅"이 하나라도 있으면 반환값과 상관없이 `value`를 저장한다.
 
 ## 알리는 훅
 
@@ -42,6 +43,10 @@ cpu.addWriteHook(addr, mask, hook);
 - 받는 값은 다른 소유자가 확정한 비트에 나머지 비트의 쓴 값을 합친 것이다. 콜백은 확정한 값을 읽는다.
 - 콜백이 같은 주소에 `writeData`로 다시 쓰면 분배 함수는 바깥 쓰기의 저장을 버린다. 안쪽 쓰기가 확정한 값이 남는다.
 - 알리는 훅은 콜백 뒤에 레지스터를 바꾸지 않는다.
+
+## 일반 메모리와 함께 있는 훅
+
+혼자일 때는 레지스터 전체를 저장하고 `true`를 돌려주면서, 소유 밖의 비트는 일반 메모리인 훅이다. `CPU` 내부 API `addSharedMemoryWriteHook`으로 등록한다. 지금은 MCUCR의 BODS·BODSE 훅이다. 이 훅은 시간 순서에 따라 쓴 값과 다른 값을 저장해 `true`를 돌려줘야 한다. 다른 소유자(`AVRSelfProgramming`의 IVSEL·IVCE 훅)도 `true`를 돌려주므로 이 표시가 없으면 포트를 만들지 않은 `CPU`에서 PUD 같은 비트가 저장되지 않는다.
 
 ## 훅을 작성할 때
 
@@ -64,9 +69,10 @@ cpu.addWriteHook(addr, mask, hook);
 | EICRx(ATtiny85는 MCUCR)   | `AVRIOPort`가 설정에 있는 외부 인터럽트의 ISC 비트를 가진다. 훅은 `true`를 돌려주지 않는다.                                                                    |
 | MCUCR의 PUD               | `AVRIOPort`의 훅 하나가 PUD 비트를 가지고 모든 포트에 알린다. CPU마다 한 번만 등록한다. 알림 중에 리스너가 같은 레지스터를 다시 쓴 경우에만 `true`를 돌려준다. |
 | MCUCR의 IVSEL, IVCE       | `boot` 방식의 `AVRSelfProgramming`이 가진다. 훅은 `true`를 돌려주고 나머지 비트도 저장한다.                                                                    |
+| MCUCR의 BODS, BODSE       | `bodSleep`이 있는 `AVRSleepController`가 가진다. 일반 메모리와 함께 있는 훅이다.                                                                               |
 | PCICR, PCIFR, EIMSK, EIFR | `AVRIOPort`의 훅 하나가 레지스터 전체를 가지고 모든 포트를 처리한다. CPU마다 한 번만 등록한다.                                                                 |
 
-ATtiny85 MCUCR의 SE와 SM에는 훅이 없다. `AVRSleepController`는 SLEEP을 실행할 때 값을 읽는다.
+SE와 SM(ATtiny85는 MCUCR)에는 훅이 없다. `AVRSleepController`는 SLEEP을 실행할 때 값을 읽는다.
 
 그 밖의 레지스터는 한 모듈이 0xFF로 등록한다. 16비트 타이머의 TCCRnB 훅은 bit 5를 0으로 저장한다.
 

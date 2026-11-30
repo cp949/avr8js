@@ -6,7 +6,7 @@
  * 참고: http://ww1.microchip.com/downloads/en/DeviceDoc/ATmega48A-PA-88A-PA-168A-PA-328-P-DS-DS40002061A.pdf
  */
 
-import { ResetCause } from '../cpu/cpu';
+import { ClockDomain, ResetCause } from '../cpu/cpu';
 import { ADCConfig, ADCMuxConfiguration, ADCMuxInputType, ADCReference } from '../peripherals/adc';
 import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator';
 import type { AVRClockConfig } from '../peripherals/clock';
@@ -216,6 +216,7 @@ const timer1: AVRTimerConfig = {
 
 const timer2: AVRTimerConfig = {
   bits: 8,
+  clockDomain: ClockDomain.SyncTimer2,
   captureInterrupt: 0, // not available
   compAInterrupt: 0x0e,
   compBInterrupt: 0x10,
@@ -338,6 +339,12 @@ const twi: TWIConfig = {
 };
 
 // 10.11.1과 Table 10-2
+// Table 10-1의 깨움 원인. TWI 주소 일치는 TWI 슬레이브가 없어 넣지 않는다.
+// 비동기 Timer2가 없어 ADC Noise Reduction에는 Timer2 벡터가 없다.
+const powerDownWakeUp = [0x02, 0x04, 0x06, 0x08, 0x0a, 0x0c]; // INT0·1, PCINT0~2, WDT
+const powerSaveWakeUp = [...powerDownWakeUp, 0x0e, 0x10, 0x12]; // Timer2
+const noiseReductionWakeUp = [...powerDownWakeUp, 0x2a, 0x2c, 0x32]; // ADC, EEPROM, SPM
+
 const sleep: SleepConfig = {
   controlRegister: 0x53, // SMCR
   seMask: 0x01,
@@ -353,6 +360,22 @@ const sleep: SleepConfig = {
     SleepMode.Standby,
     SleepMode.ExtendedStandby,
   ],
+  wakeUpVectors: {
+    [SleepMode.ADCNoiseReduction]: noiseReductionWakeUp,
+    [SleepMode.PowerDown]: powerDownWakeUp,
+    [SleepMode.PowerSave]: powerSaveWakeUp,
+    [SleepMode.Standby]: powerDownWakeUp,
+    [SleepMode.ExtendedStandby]: powerSaveWakeUp,
+  },
+  // 16K CK는 퓨즈 0xFF의 클록 선택이다(Table 9-4의 CKSEL0=1, SUT1:0=11). 6 CK는 10.7과 10.8이다.
+  startUpCycles: {
+    [SleepMode.PowerDown]: 16384,
+    [SleepMode.PowerSave]: 16384,
+    [SleepMode.Standby]: 6,
+    [SleepMode.ExtendedStandby]: 6,
+  },
+  // MCUCR bit 6 BODS, bit 5 BODSE(10.11.2)
+  bodSleep: { register: 0x55, bodsMask: 0x40, bodseMask: 0x20 },
 };
 
 /** SPMCSR(27.9.1), 페이지 크기(Table 28-11), NRWW 시작(Table 27-14), SPM Ready 벡터(Table 12-6) */

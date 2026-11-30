@@ -104,36 +104,32 @@ describe('SLEEP 진입', () => {
     const { cpu, controller } = createSleeper();
     avrInstruction(cpu);
     expect([cpu.pc, cpu.cycles, cpu.sleeping]).toEqual([0, 1, true]);
-    expect([controller.mode, controller.approximated]).toEqual([SleepMode.Idle, false]);
+    expect(controller.mode).toBe(SleepMode.Idle);
   });
 
-  // 328P Table 10-2와 2560 Table 11-2의 SM2:0. Idle이 아닌 모드는 Idle로 근사한다.
+  // 328P Table 10-2와 2560 Table 11-2의 SM2:0
   it.each([
-    { sm: 0, mode: SleepMode.Idle, approximated: false },
-    { sm: 1, mode: SleepMode.ADCNoiseReduction, approximated: true },
-    { sm: 2, mode: SleepMode.PowerDown, approximated: true },
-    { sm: 3, mode: SleepMode.PowerSave, approximated: true },
-    { sm: 6, mode: SleepMode.Standby, approximated: true },
-    { sm: 7, mode: SleepMode.ExtendedStandby, approximated: true },
-  ])('SM 값 $sm 의 모드를 보이고 근사 여부를 알린다', ({ sm, mode, approximated }) => {
+    { sm: 0, mode: SleepMode.Idle },
+    { sm: 1, mode: SleepMode.ADCNoiseReduction },
+    { sm: 2, mode: SleepMode.PowerDown },
+    { sm: 3, mode: SleepMode.PowerSave },
+    { sm: 6, mode: SleepMode.Standby },
+    { sm: 7, mode: SleepMode.ExtendedStandby },
+  ])('SM 값 $sm 의 모드를 보인다', ({ sm, mode }) => {
     for (const chip of [atmega328p, atmega2560]) {
       const cpu = new CPU(new Uint16Array(8));
       const controller = new AVRSleepController(cpu, chip.sleep);
       cpu.progMem[0] = SLEEP_OPCODE;
       cpu.data[SMCR] = SE | (sm << 1);
       avrInstruction(cpu);
-      expect([controller.mode, controller.approximated]).toEqual([mode, approximated]);
+      expect(controller.mode).toBe(mode);
     }
   });
 
-  it.each([4, 5])('에뮬레이터 정책: Reserved인 SM=%i은 Idle로 근사한다', (sm) => {
+  it.each([4, 5])('에뮬레이터 정책: Reserved인 SM=%i은 Idle로 실행한다', (sm) => {
     const { cpu, controller } = createSleeper(SE | (sm << 1));
     avrInstruction(cpu);
-    expect([cpu.sleeping, controller.mode, controller.approximated]).toEqual([
-      true,
-      SleepMode.Idle,
-      true,
-    ]);
+    expect([cpu.sleeping, controller.mode]).toEqual([true, SleepMode.Idle]);
   });
 
   // 2549Q 11.10.1은 SE를 "Bit 1"로 적지만 같은 절의 레지스터 그림은 bit 0이다.
@@ -151,11 +147,11 @@ describe('SLEEP 진입', () => {
 
   // 2586Q 7.5.1, Table 7-2. SE는 bit 5, SM1:0은 bit 4:3이다.
   it.each([
-    { mcucr: 0x20, mode: SleepMode.Idle, approximated: false },
-    { mcucr: 0x28, mode: SleepMode.ADCNoiseReduction, approximated: true },
-    { mcucr: 0x30, mode: SleepMode.PowerDown, approximated: true },
-    { mcucr: 0x38, mode: SleepMode.Idle, approximated: true },
-  ])('ATtiny85는 MCUCR 값 $mcucr 의 SE·SM만 본다', ({ mcucr, mode, approximated }) => {
+    { mcucr: 0x20, mode: SleepMode.Idle },
+    { mcucr: 0x28, mode: SleepMode.ADCNoiseReduction },
+    { mcucr: 0x30, mode: SleepMode.PowerDown },
+    { mcucr: 0x38, mode: SleepMode.Idle },
+  ])('ATtiny85는 MCUCR 값 $mcucr 의 SE·SM만 본다', ({ mcucr, mode }) => {
     // PUD, BODS, BODSE, ISC01:00은 모드에 영향이 없다.
     for (const others of [0, 0xc7]) {
       const cpu = new CPU(new Uint16Array(8));
@@ -163,7 +159,7 @@ describe('SLEEP 진입', () => {
       cpu.progMem[0] = SLEEP_OPCODE;
       cpu.data[MCUCR] = mcucr | others;
       avrInstruction(cpu);
-      expect([controller.mode, controller.approximated]).toEqual([mode, approximated]);
+      expect(controller.mode).toBe(mode);
     }
   });
 
@@ -194,7 +190,7 @@ describe('Idle에서 깨어남', () => {
     const { cpu, controller } = createSleeper();
     const { eventCycle, vectorCycle } = wakeByEvent(cpu, 5000);
     expect([eventCycle, vectorCycle]).toEqual([5000, 5008]);
-    expect([cpu.sleeping, controller.mode, controller.approximated]).toEqual([false, null, false]);
+    expect([cpu.sleeping, controller.mode]).toEqual([false, null]);
   });
 
   // 2549Q 11.1은 4사이클 정지를, 7.8.1은 잠든 동안의 응답이 5사이클 늘어난다고 적는다. 11.1을 따른다.
@@ -328,14 +324,9 @@ describe('Idle에서 깨어남', () => {
   it('호스트의 cpu.reset()은 sleeping과 mode를 함께 초기화한다', () => {
     const { cpu, controller } = createSleeper(SE | (2 << 1));
     step(cpu);
-    expect(controller.approximated).toBe(true);
+    expect(controller.mode).toBe(SleepMode.PowerDown);
     cpu.reset();
-    expect([cpu.pc, cpu.sleeping, controller.mode, controller.approximated]).toEqual([
-      0,
-      false,
-      null,
-      false,
-    ]);
+    expect([cpu.pc, cpu.sleeping, controller.mode]).toEqual([0, false, null]);
     // 리셋 뒤의 인터럽트 진입은 깨움 지연을 더하지 않는다.
     cpu.data[SREG] = I;
     cpu.pc = 5;
@@ -659,7 +650,7 @@ describe('슬립 진입의 ADC 자동 변환 시작', () => {
     { name: 'Reserved', control: 0x09 },
     { name: 'Standby', control: 0x0d },
     { name: 'Extended Standby', control: 0x0f },
-  ])('Idle로 근사한 모드($name)는 변환을 시작하지 않는다', ({ control }) => {
+  ])('다른 모드($name)는 변환을 시작하지 않는다', ({ control }) => {
     const { cpu, ADCSRA } = createADC(atmega328p);
     cpu.writeData(ADCSRA, ADEN);
     cpu.data[SMCR] = control;

@@ -143,6 +143,10 @@ const attinyTimer1: ATtinyTimer1Config = {
   },
 };
 
+// Table 7-1의 깨움 원인. USI 시작 조건의 깨움은 모델에 없다.
+const powerDownWakeUp = [0x01, 0x02, 0x0c]; // INT0, PCINT0, WDT
+const noiseReductionWakeUp = [...powerDownWakeUp, 0x06, 0x08]; // EEPROM Ready, ADC
+
 // 7.5.1과 Table 7-2
 const sleep: SleepConfig = {
   controlRegister: MCUCR,
@@ -150,6 +154,14 @@ const sleep: SleepConfig = {
   smShift: 3,
   smMask: 0x3,
   modes: [SleepMode.Idle, SleepMode.ADCNoiseReduction, SleepMode.PowerDown, null],
+  wakeUpVectors: {
+    [SleepMode.ADCNoiseReduction]: noiseReductionWakeUp,
+    [SleepMode.PowerDown]: powerDownWakeUp,
+  },
+  // 16K CK는 퓨즈 0xFF의 클록 선택이다(Table 6-13의 CKSEL0=1, SUT1:0=11).
+  startUpCycles: { [SleepMode.PowerDown]: 16384 },
+  // MCUCR bit 7 BODS, bit 2 BODSE(7.5.1)
+  bodSleep: { register: MCUCR, bodsMask: 0x80, bodseMask: 0x04 },
 };
 
 /** SPMCSR(19.9.1), 페이지 크기(Table 20-8), SELFPRGEN(Table 20-3) */

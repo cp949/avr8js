@@ -7,7 +7,7 @@
  * 상태와 호출 순서는 docs/design/07-input-capture.md에 있다.
  */
 
-import type { CPU } from '../cpu/cpu';
+import type { ClockDomain, ClockGate, CPU } from '../cpu/cpu';
 
 /**
  * 소스 레벨이 바뀐 사이클부터 TCNTn을 ICRn에 복사하는 사이클까지의 지연이다.
@@ -55,9 +55,16 @@ interface CaptureEdge {
   /** 레벨이 이 사이클 수보다 먼저 되돌아오면 보이지 않는다. */
   minWidth: number;
   level: boolean;
+  /** 에지 검출기의 레벨만 바꾸고 에지를 알리지 않는다. */
+  silent?: boolean;
 }
 
-export class InputCaptureUnit {
+/**
+ * 입력 캡처의 대기열이다. `AVRTimer`가 만든다.
+ *
+ * @internal
+ */
+export class InputCaptureUnit implements ClockGate {
   private pinLevel = false;
   // ACIC가 켜져 소스가 ACO인지 여부
   private analogSelected = false;
@@ -68,11 +75,38 @@ export class InputCaptureUnit {
   // 에지가 생긴 순서이고 레벨이 번갈아 나온다. 앞 항목보다 먼저 처리하는 항목은 없다.
   private readonly pending: CaptureEdge[] = [];
   private draining = false;
+  // 클록이 멈춘 사이클. 동작 중이면 -1이다.
+  private stoppedAt = -1;
 
   constructor(
     private readonly cpu: CPU,
     private readonly timer: InputCaptureTimer,
-  ) {}
+    readonly domain: ClockDomain,
+  ) {
+    cpu.addClockGate(this);
+  }
+
+  stop() {
+    this.stoppedAt = this.cpu.cycles;
+  }
+
+  // 에뮬레이터 정책: 멈춘 동안의 레벨 변화는 에지가 아니다. 에지 검출기의 레벨만 지금 소스에 맞춘다.
+  resume() {
+    const stoppedCycles = this.cpu.cycles - this.stoppedAt;
+    this.stoppedAt = -1;
+    const { pending, sourceLevel } = this;
+    for (const edge of pending) {
+      edge.start += stoppedCycles;
+      edge.cycle += stoppedCycles;
+    }
+    const last = pending[pending.length - 1];
+    if (!last) {
+      this.detectorLevel = sourceLevel;
+    } else if (last.level !== sourceLevel) {
+      const { start, cycle } = last;
+      pending.push({ start, cycle, minWidth: 0, level: sourceLevel, silent: true });
+    }
+  }
 
   /** 대기 항목을 버리고 소스를 핀으로 되돌려 모든 레벨을 `level`로 맞춘다. 에지는 만들지 않는다. */
   reset(level: boolean) {
@@ -81,6 +115,7 @@ export class InputCaptureUnit {
     this.sourceLevel = level;
     this.detectorLevel = level;
     this.pending.length = 0;
+    this.stoppedAt = -1;
     this.schedule();
   }
 
@@ -119,6 +154,9 @@ export class InputCaptureUnit {
       return;
     }
     this.sourceLevel = level;
+    if (this.stoppedAt >= 0) {
+      return;
+    }
     const { pending } = this;
     const now = this.cpu.cycles;
     // 동기화기는 사이클마다 한 번, 노이즈 캔슬러는 네 번 같은 값을 봐야 변화를 넘긴다.
@@ -147,9 +185,10 @@ export class InputCaptureUnit {
       return;
     }
     this.draining = true;
+    const until = this.stoppedAt < 0 ? now : Math.min(now, this.stoppedAt);
     try {
       let edge = this.pending[0];
-      while (edge && edge.cycle <= now) {
+      while (edge && edge.cycle <= until) {
         // 카운터를 진행하는 동안 생긴 변화는 이 항목 뒤에 쌓인다. 그래서 진행한 뒤에 꺼낸다.
         this.timer.advanceTo(edge.cycle);
         // 진행하는 동안 리셋하면 대기 항목이 사라진다.
@@ -158,7 +197,9 @@ export class InputCaptureUnit {
         }
         this.pending.shift();
         this.detectorLevel = edge.level;
-        this.timer.edgeDetected(edge.level);
+        if (!edge.silent) {
+          this.timer.edgeDetected(edge.level);
+        }
         edge = this.pending[0];
       }
     } finally {
@@ -173,7 +214,7 @@ export class InputCaptureUnit {
     cpu.clearClockEvent(drainEvent);
     const next = pending[0];
     if (next) {
-      cpu.addClockEvent(drainEvent, next.cycle - cpu.cycles);
+      cpu.addDomainClockEvent(drainEvent, next.cycle - cpu.cycles, this.domain);
     }
     this.timer.setCapturePending(!!next);
   }

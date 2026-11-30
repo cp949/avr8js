@@ -9,7 +9,7 @@
  * Copyright (C) 2019, 2020, 2021 Uri Shaked
  */
 
-import { AVRClockEventCallback, AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRClockEventCallback, AVRInterruptConfig, CPU, ClockDomain } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { clearRegisters } from './reset';
 
@@ -218,7 +218,7 @@ export class AVRUSART {
     }
     this.txBuffer = null;
     this.txShifting = true;
-    this.cpu.addClockEvent(this.completeFrame, this.cyclesPerChar);
+    this.cpu.addDomainClockEvent(this.completeFrame, this.cyclesPerChar, ClockDomain.IO);
     this.cpu.setInterruptFlag(this.UDRE);
     // 콜백이 USART를 다시 호출해도 되도록 상태를 모두 바꾼 뒤에 알린다.
     this.notifyTransmit(value);
@@ -271,11 +271,12 @@ export class AVRUSART {
       this.onRxComplete?.();
     } else {
       this.rxBusyValue = true;
-      this.rxCompleteEvent = cpu.addClockEvent(() => {
+      const complete = () => {
         this.rxCompleteEvent = null;
         this.rxBusyValue = false;
         this.writeByte(value, true);
-      }, this.cyclesPerChar);
+      };
+      this.rxCompleteEvent = cpu.addDomainClockEvent(complete, this.cyclesPerChar, ClockDomain.IO);
       return true;
     }
   }

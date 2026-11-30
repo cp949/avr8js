@@ -44,6 +44,7 @@ export class AVRClock {
   ) {
     this.resetSelect = isFuseProgrammed(cpu, config.CKDIV8) ? CLKPS_CKDIV8 : 0;
     this.prescalerValue = prescalers[this.resetSelect];
+    cpu.clockPrescaler = this.prescalerValue;
     cpu.data[config.CLKPR] = this.resetSelect;
     this.cpu.addWriteHook(this.config.CLKPR, 0xff, (clkpr) => {
       if ((!this.clockEnabledCycles || this.clockEnabledCycles < cpu.cycles) && clkpr === CLKPCE) {
@@ -71,6 +72,7 @@ export class AVRClock {
   private setPrescaler(value: number) {
     const oldPrescaler = this.prescalerValue;
     this.prescalerValue = value;
+    this.cpu.clockPrescaler = value;
     if (oldPrescaler !== value) {
       const { cycles } = this.cpu;
       this.cyclesDelta = (cycles + this.cyclesDelta) * (oldPrescaler / value) - cycles;

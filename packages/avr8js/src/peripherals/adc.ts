@@ -10,7 +10,7 @@
  * Copyright (C) 2019, 2020, 2021 Uri Shaked
  */
 
-import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRInterruptConfig, CPU, ClockDomain } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { AVRAnalogInputs } from './analog-inputs';
 import { clearRegisters } from './reset';
@@ -196,6 +196,8 @@ export class AVRADC {
   // 진행 중인 변환이 시작하는 사이클과 끝나는 사이클
   private startCycle = 0;
   private completeCycle = 0;
+  // ADC 클록이 멈춘 사이클. 동작 중이면 -1이다.
+  private clockStoppedAt = -1;
   // 변환을 시작할 때 고정한 입력과 기준. 고정하기 전에는 null이다.
   private latchedInput: ADCMuxInput | null = null;
   private latchedReference = ADCReference.AVCC;
@@ -243,7 +245,7 @@ export class AVRADC {
         this.abortConversion();
       }
       if (turningOn) {
-        this.prescalerEpoch = cpu.cycles;
+        this.prescalerEpoch = this.now;
         this.firstConversion = true;
       }
       // ADIF는 이전 값을 유지하고 1을 쓸 때만 지운다.
@@ -305,6 +307,20 @@ export class AVRADC {
     };
     // 목록이 CPU에 있어 슬립 컨트롤러와 어느 쪽을 먼저 만들어도 된다.
     cpu.noiseReductionListeners.push(() => this.startConversionOnSleep());
+    // 멈춘 ADC 클록은 프리스케일러와 진행 중인 변환의 시각을 함께 민다.
+    cpu.addClockGate({
+      domain: ClockDomain.ADC,
+      stop: () => {
+        this.clockStoppedAt = cpu.cycles;
+      },
+      resume: () => {
+        const stoppedCycles = cpu.cycles - this.clockStoppedAt;
+        this.clockStoppedAt = -1;
+        this.prescalerEpoch += stoppedCycles;
+        this.startCycle += stoppedCycles;
+        this.completeCycle += stoppedCycles;
+      },
+    });
     cpu.addResetListener(() => this.reset());
   }
 
@@ -365,6 +381,12 @@ export class AVRADC {
     clearRegisters(this.cpu, ADMUX, ADCSRA, ADCSRB, ADCL, ADCH);
   }
 
+  // ADC 클록으로 본 지금이다. 멈춘 동안은 멈춘 사이클에 머문다. 그동안 예약한 이벤트의 지연은
+  // 클록이 다시 돈 뒤부터 흐르므로, 시각을 이 값으로 계산해야 재개할 때 민 시각과 이벤트가 맞는다.
+  private get now() {
+    return this.clockStoppedAt < 0 ? this.cpu.cycles : this.clockStoppedAt;
+  }
+
   // ADSC 쓰기로 시작하는 변환이다. 다음 ADC 클록 에지에서 시작한다.
   private startRequestedConversion() {
     const { cpu } = this;
@@ -372,13 +394,14 @@ export class AVRADC {
       // 에뮬레이터 정책: ADEN=0이면 결과가 0인 변환을 한 번 한다. 실물에서 0을 읽는 동작만 확인했다.
       this.converting = true;
       this.startCycle = Infinity;
-      cpu.addClockEvent(this.completeEvent, FIRST_CONVERSION.complete * this.prescaler);
+      const delay = FIRST_CONVERSION.complete * this.prescaler;
+      cpu.addDomainClockEvent(this.completeEvent, delay, ClockDomain.ADC);
       return;
     }
     // 에지와 같은 사이클에 쓴 ADSC는 그다음 에지에서 시작한다.
     const divider = this.prescaler;
     const firstEdge = this.prescalerEpoch + divider / 2;
-    const nextEdge = firstEdge + (Math.floor((cpu.cycles - firstEdge) / divider) + 1) * divider;
+    const nextEdge = firstEdge + (Math.floor((this.now - firstEdge) / divider) + 1) * divider;
     this.scheduleConversion(nextEdge, this.takeTiming(NORMAL_CONVERSION));
   }
 
@@ -391,7 +414,7 @@ export class AVRADC {
     if (!(control & ADEN) || !(control & ADATE) || this.converting) {
       return;
     }
-    this.prescalerEpoch = cpu.cycles + AUTO_TRIGGER_SYNC_CYCLES;
+    this.prescalerEpoch = this.now + AUTO_TRIGGER_SYNC_CYCLES;
     cpu.data[ADCSRA] |= ADSC;
     this.scheduleConversion(
       this.prescalerEpoch + this.prescaler / 2,
@@ -461,11 +484,13 @@ export class AVRADC {
     this.latchedInput = null;
     // 밀린 Free Running 변환은 두 시각이 모두 지나 있을 수 있다. 같은 사이클에 예약하면 나중에
     // 넣은 완료가 먼저 실행되므로 완료를 샘플앤홀드보다 뒤에 둔다.
-    const sampleDelay = Math.max(1, startCycle + sample * divider - cpu.cycles);
-    cpu.addClockEvent(this.sampleEvent, sampleDelay);
-    cpu.addClockEvent(
+    const now = this.now;
+    const sampleDelay = Math.max(1, startCycle + sample * divider - now);
+    cpu.addDomainClockEvent(this.sampleEvent, sampleDelay, ClockDomain.ADC);
+    cpu.addDomainClockEvent(
       this.completeEvent,
-      Math.max(sampleDelay + 1, this.completeCycle - cpu.cycles),
+      Math.max(sampleDelay + 1, this.completeCycle - now),
+      ClockDomain.ADC,
     );
   }
 
@@ -478,7 +503,7 @@ export class AVRADC {
   // 채널과 기준은 변환이 시작하는 사이클의 값이다(24.5). 시작 이벤트를 두지 않고,
   // 레지스터를 바꾸기 직전이나 샘플앤홀드에서 고정한다.
   private latchIfStarted() {
-    if (this.converting && !this.latchedInput && this.cpu.cycles >= this.startCycle) {
+    if (this.converting && !this.latchedInput && this.now >= this.startCycle) {
       this.latchSelection();
     }
   }

@@ -9,7 +9,7 @@
  * Copyright (C) 2019, 2020, 2021 Uri Shaked
  */
 
-import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRInterruptConfig, ClockDomain, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { type AVRIOPort, PinOverrideMode } from './gpio';
 import { clearRegisters } from './reset';
@@ -113,6 +113,13 @@ export interface AVRTimerConfig {
 
   /** 아날로그 비교기 출력을 캡처 소스로 고를 수 있는 타이머인지 여부 */
   analogCaptureSource: boolean;
+
+  /**
+   * 타이머를 구동하는 클록 영역. 없으면 `ClockDomain.IO`다.
+   *
+   * @internal
+   */
+  clockDomain?: ClockDomain;
 }
 
 /* All the following types and constants are related to WGM (Waveform Generation Mode) bits: */
@@ -208,6 +215,7 @@ const FOCC = 1 << 5;
 
 export class AVRTimer implements InputCaptureAnalogSink {
   private readonly MAX = this.config.bits === 16 ? 0xffff : 0xff;
+  private readonly clockDomain = this.config.clockDomain ?? ClockDomain.IO;
   private readonly clock: TimerClock<AVRTimer['CS']>;
   private ocrA: u16 = 0;
   private nextOcrA: u16 = 0;
@@ -293,6 +301,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
       () => this.CS,
       () => this.config.dividers,
       (selection, divider) => this.updateExternalClock(selection, divider),
+      this.clockDomain,
     );
     this.updateWGMConfig();
     if (this.hasCapture) {
@@ -508,14 +517,18 @@ export class AVRTimer implements InputCaptureAnalogSink {
 
   private createCaptureUnit() {
     const { cpu, config } = this;
-    this.capture = new InputCaptureUnit(cpu, {
-      advanceTo: (cycle) => this.advanceTo(cycle),
-      edgeDetected: (level) => this.captureEdge(level),
-      noiseCancelerEnabled: () => !!(this.TCCRB & ICNC),
-      setCapturePending: (pending) => {
-        this.capturePending = pending;
+    this.capture = new InputCaptureUnit(
+      cpu,
+      {
+        advanceTo: (cycle) => this.advanceTo(cycle),
+        edgeDetected: (level) => this.captureEdge(level),
+        noiseCancelerEnabled: () => !!(this.TCCRB & ICNC),
+        setCapturePending: (pending) => {
+          this.capturePending = pending;
+        },
       },
-    });
+      this.clockDomain,
+    );
     if (!config.captureInputPort) {
       return;
     }
@@ -737,12 +750,13 @@ export class AVRTimer implements InputCaptureAnalogSink {
   // 카운터를 지난 `cycle`까지만 진행한다. `count()` 본문을 따로 빼면 명령마다 도는 경로가
   // 느려져(V8 인라인) 클럭에 상한을 걸고 `count()`를 부른다.
   private advanceTo(cycle: number) {
+    const { limit } = this.clock;
     this.clock.limit = cycle;
     try {
       this.count(false);
     } finally {
       // 호스트 리스너가 예외를 던져도 상한이 남아 타이머가 멈추지 않게 한다.
-      this.clock.limit = -1;
+      this.clock.limit = limit;
     }
   }
 
@@ -771,7 +785,8 @@ export class AVRTimer implements InputCaptureAnalogSink {
   }
 
   private externalClockCallback = (value: boolean) => {
-    if (value === this.externalClockRisingEdge) {
+    // 에뮬레이터 정책: T0·T1 입력은 I/O 클록으로 동기화한다. 멈춘 동안의 에지는 세지 않는다.
+    if (value === this.externalClockRisingEdge && !this.clock.stopped) {
       this.count(false, true);
     }
   };

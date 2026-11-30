@@ -2,7 +2,7 @@
 '@cp949/avr8js': minor
 ---
 
-SLEEP의 Idle 모드와 MCUCR.PUD를 지원한다.
+SLEEP과 MCUCR.PUD를 지원한다. 모드별 동작은 `sleep-clock-domains` 항목에 있다.
 
 - `AVRSleepController`, `SleepMode`, `SleepConfig`를 더한다. `atmega328p`, `atmega2560`, `attiny85` 설정 묶음에 `sleep`을 넣는다.
 - `CPU`에 `sleeping`과 `maxStallSkipCycles`를 더한다.

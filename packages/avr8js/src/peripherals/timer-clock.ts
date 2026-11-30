@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) Uri Shaked and contributors
 
-import type { AVRClockEventCallback, CPU } from '../cpu/cpu';
+import type { AVRClockEventCallback, ClockDomain, ClockGate, CPU } from '../cpu/cpu';
 
-export class TimerClock<ClockSelect extends number> {
+/**
+ * 타이머의 분주 클록이다. `AVRTimer`와 `ATtinyTimer1`이 만든다.
+ *
+ * @internal
+ */
+export class TimerClock<ClockSelect extends number> implements ClockGate {
   private lastCycle = 0;
   /**
    * 0 이상이면 이 사이클까지만 센다. 지난 시각의 카운터 값이 필요할 때 건다.
    * 그동안 `finishCount`는 분주 변경과 다음 이벤트 예약을 하지 않는다.
    */
   limit = -1;
+  /** 클록 영역이 멈췄으면 true다. 그동안 `limit`은 멈춘 사이클이다. */
+  stopped = false;
   private divider = 0;
   private dividerUpdatePending = false;
 
@@ -23,7 +30,21 @@ export class TimerClock<ClockSelect extends number> {
       divider: number,
       previousDivider: number,
     ) => void,
-  ) {}
+    readonly domain: ClockDomain,
+  ) {
+    cpu.addClockGate(this);
+  }
+
+  stop() {
+    this.stopped = true;
+    this.limit = this.cpu.cycles;
+  }
+
+  resume() {
+    this.lastCycle += this.cpu.cycles - this.limit;
+    this.stopped = false;
+    this.limit = -1;
+  }
 
   get currentDivider() {
     return this.divider;
@@ -32,7 +53,7 @@ export class TimerClock<ClockSelect extends number> {
   requestDividerUpdate() {
     this.dividerUpdatePending = true;
     this.cpu.clearClockEvent(this.readCount());
-    this.cpu.addClockEvent(this.readCount(), 0);
+    this.cpu.addDomainClockEvent(this.readCount(), 0, this.domain);
   }
 
   expediteCount() {
@@ -45,10 +66,13 @@ export class TimerClock<ClockSelect extends number> {
     this.divider = 0;
     this.lastCycle = 0;
     this.dividerUpdatePending = false;
+    this.stopped = false;
+    this.limit = -1;
   }
 
   resetPrescaler() {
-    this.lastCycle = this.cpu.cycles;
+    // 멈춘 동안의 리셋은 멈춘 사이클에 한 것이다. 재개가 그 뒤로 민다.
+    this.lastCycle = this.stopped ? this.limit : this.cpu.cycles;
   }
 
   consumeElapsedTicks(external = false) {
@@ -64,7 +88,9 @@ export class TimerClock<ClockSelect extends number> {
   }
 
   finishCount(reschedule: boolean, previousDivider: number) {
-    if (this.limit >= 0) {
+    // 멈추는 사이클에 기한이 된 카운트 이벤트(`reschedule`)만 다음 이벤트를 예약한다.
+    // 그 이벤트를 실행하는 동안의 cpu.cycles는 멈춘 사이클이다.
+    if (this.limit >= 0 && !(this.stopped && reschedule)) {
       return;
     }
     if (this.dividerUpdatePending) {
@@ -82,7 +108,8 @@ export class TimerClock<ClockSelect extends number> {
 
   private scheduleNext(divider: number) {
     if (divider) {
-      this.cpu.addClockEvent(this.readCount(), this.lastCycle + divider - this.cpu.cycles);
+      const delay = this.lastCycle + divider - this.cpu.cycles;
+      this.cpu.addDomainClockEvent(this.readCount(), delay, this.domain);
     }
   }
 }

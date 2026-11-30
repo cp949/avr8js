@@ -43,6 +43,8 @@ interface WriteHookOwner {
   hook: CPUMemoryHook;
   // 훅 안에서 값을 저장하고 호스트 콜백을 부른다. 분배할 때 마지막에 호출한다.
   notifies: boolean;
+  // true를 돌려줘도 소유자 없는 비트는 일반 메모리처럼 저장하게 둔다.
+  sharesMemory: boolean;
 }
 
 export type CPUMemoryReadHook = (addr: u16) => u8;
@@ -61,6 +63,32 @@ export interface AVRInterruptConfig {
 }
 
 export type AVRClockEventCallback = () => void;
+
+/**
+ * 슬립이 멈출 수 있는 클록 영역의 비트다. `Always`의 이벤트는 모든 슬립 모드에서 실행한다.
+ *
+ * @internal
+ */
+export enum ClockDomain {
+  Always = 0,
+  IO = 1,
+  ADC = 2,
+  /** 동기 Timer2. Power-save와 Extended Standby에서도 동작한다. */
+  SyncTimer2 = 4,
+}
+
+/**
+ * 절대 시각을 가진 주변장치가 자기 영역의 클록이 멈추고 다시 도는 것을 안다.
+ *
+ * @internal
+ */
+export interface ClockGate {
+  readonly domain: ClockDomain;
+  /** 클록이 멈춘다. 지금 사이클을 기록하고, 멈춘 동안 시각은 이 사이클로 계산한다. */
+  stop(): void;
+  /** 클록이 다시 돈다. 보관한 시각을 기록한 사이클부터 지금까지 민다. */
+  resume(): void;
+}
 
 /** 감시 중인 플래그 비트 하나의 등록 */
 interface FlagWatcher {
@@ -196,8 +224,10 @@ function findBootStart(
 }
 
 interface AVRClockEventEntry {
+  // 멈춘 목록에 있는 동안은 남은 사이클이다.
   cycles: number;
   callback: AVRClockEventCallback;
+  domain: ClockDomain;
   next: AVRClockEventEntry | null;
 }
 
@@ -337,6 +367,32 @@ export class CPU {
    */
   readonly noiseReductionListeners: (() => void)[] = [];
 
+  /**
+   * 슬립이 멈춘 클록 영역의 `ClockDomain` 비트다. 모두 동작하면 0이다.
+   *
+   * @internal
+   */
+  stoppedClocks = 0;
+
+  private readonly clockGates: ClockGate[] = [];
+
+  /**
+   * 발진기 클록을 CPU 클록으로 나누는 분주비다. `AVRClock`이 CLKPR에 맞춘다.
+   * 슬립의 기동 시간을 CPU 사이클로 바꿀 때 쓴다.
+   *
+   * @internal
+   */
+  clockPrescaler = 1;
+
+  // 멈춘 영역의 이벤트다. 배열 순서가 실행 순서다.
+  private readonly stoppedEvents: AVRClockEventEntry[] = [];
+
+  // 이번 슬립에서 CPU를 깨우는 벡터다. 없으면 모든 인터럽트가 깨운다.
+  private wakeUpVectors: ReadonlyArray<u8> | undefined;
+  // 이번 슬립의 기동 시간(발진기 클록)과 기동 중인지 여부
+  private startUpClocks = 0;
+  private startingUp = false;
+
   // 잠든 SLEEP의 주소다. 깨어 있으면 -1이다.
   private sleepAddress = -1;
   // 잠든 CPU가 마지막으로 시간을 옮긴 뒤의 cycles다. 일반 명령을 실행하면 cycles가 달라진다.
@@ -404,14 +460,14 @@ export class CPU {
    * 순서는 docs/design/03-reset.md의 "순서" 절에 있다.
    */
   reset(cause: ResetCause = ResetCause.PowerOn) {
+    // 주변장치가 초기화하기 전에 멈춘 클록을 되돌린다.
+    this.endSleep();
     this.onIOReset?.(cause);
     this.data[95] = 0; // SREG
     this.SP = this.data.length - 1;
     this.pc = this.resetVector;
     this.interruptVectorBase = 0;
     this.interruptInhibitUntil = 0;
-    this.sleepAddress = -1;
-    this.stallUntil = 0;
     this.pendingInterrupts.fill(null);
     this.interruptDelay = false;
     this.nextInterrupt = -1;
@@ -461,7 +517,18 @@ export class CPU {
    * @throws Error 같은 주소에 먼저 등록한 훅과 `mask`가 겹치는 경우
    */
   addWriteHook(addr: u16, mask: u8, hook: CPUMemoryHook) {
-    this.registerWriteHook(addr, mask, hook, false);
+    this.registerWriteHook(addr, mask, hook, false, false);
+  }
+
+  /**
+   * 일반 메모리 비트와 함께 있는 레지스터의 비트를 소유하는 훅이다. 훅은 혼자일 때처럼 레지스터
+   * 전체를 `CPU.data`에 저장하고 true를 돌려준다. 다른 소유자가 있으면 이 훅이 있는 것만으로
+   * 소유자 없는 비트를 쓴 값대로 저장한다.
+   *
+   * @internal
+   */
+  addSharedMemoryWriteHook(addr: u16, mask: u8, hook: CPUMemoryHook) {
+    this.registerWriteHook(addr, mask, hook, false, true);
   }
 
   /**
@@ -472,10 +539,16 @@ export class CPU {
    * @internal
    */
   addNotifyingWriteHook(addr: u16, mask: u8, hook: CPUMemoryHook) {
-    this.registerWriteHook(addr, mask, hook, true);
+    this.registerWriteHook(addr, mask, hook, true, false);
   }
 
-  private registerWriteHook(addr: u16, mask: u8, hook: CPUMemoryHook, notifies: boolean) {
+  private registerWriteHook(
+    addr: u16,
+    mask: u8,
+    hook: CPUMemoryHook,
+    notifies: boolean,
+    sharesMemory: boolean,
+  ) {
     if (mask < 1 || mask > 0xff) {
       throw new RangeError(`Write hook mask must be between 0x01 and 0xff: ${mask}`);
     }
@@ -487,7 +560,8 @@ export class CPU {
     }
     // 알리는 훅의 콜백이 같은 주소를 다시 써도 바깥 쓰기를 모든 소유자가 먼저 처리하게 한다.
     const notifier = owners.findIndex((owner) => owner.notifies);
-    owners.splice(notifier < 0 ? owners.length : notifier, 0, { mask, hook, notifies });
+    const owner = { mask, hook, notifies, sharesMemory };
+    owners.splice(notifier < 0 ? owners.length : notifier, 0, owner);
     this.writeHookOwners[addr] = owners;
     if (owners.length === 1) {
       this.writeHooks[addr] = hook;
@@ -507,7 +581,7 @@ export class CPU {
       let result = data[addr];
       let ownedMask = 0;
       let allHandled = true;
-      for (const { mask, hook, notifies } of owners) {
+      for (const { mask, hook, notifies, sharesMemory } of owners) {
         // 앞 훅이 확정한 비트를 보여 주고, 앞 훅이 임시로 쓴 다른 비트는 되돌린다.
         data[addr] = result;
         // 알리는 훅은 받은 값을 저장하고 알린다. 콜백이 확정한 비트를 읽도록 그 값을 넘긴다.
@@ -515,6 +589,7 @@ export class CPU {
         const count = writes;
         if (hook(source, oldValue, addr, writeMask)) {
           source = data[addr];
+          allHandled &&= !sharesMemory;
         } else {
           allHandled = false;
         }
@@ -564,29 +639,53 @@ export class CPU {
   /**
    * 현재 SLEEP 명령에서 잠든다. SLEEP의 1사이클을 더하고 `pc`는 그대로 둔다.
    *
+   * @param stoppedDomains 잠든 동안 멈출 `ClockDomain` 비트
+   * @param wakeUpVectors 깨우는 인터럽트의 벡터 주소. 없으면 모든 인터럽트가 깨운다.
+   * @param startUpClocks 깨움부터 클록이 다시 돌 때까지의 발진기 클록 수
    * @internal
    */
-  fallAsleep() {
+  fallAsleep(stoppedDomains = 0, wakeUpVectors?: ReadonlyArray<u8>, startUpClocks = 0) {
+    // 호스트가 cycles를 바꿔 SLEEP을 다시 실행하면 앞선 슬립의 상태가 남아 있다.
+    this.endSleep();
     this.sleepAddress = this.pc;
     this.stallUntil = Infinity;
     this.cycles++;
     this.sleepCycle = this.cycles;
+    this.wakeUpVectors = wakeUpVectors;
+    this.startUpClocks = startUpClocks;
+    if (stoppedDomains) {
+      this.stopClocks(stoppedDomains);
+    }
   }
 
   /**
    * 잠든 CPU의 `avrInstruction` 한 번이다.
-   * 처리할 인터럽트가 있으면 다음 `tick()`이 지금 사이클에서 깨우도록 시간을 옮기지 않는다.
+   * 지금 깨울 인터럽트가 있으면 다음 `tick()`이 지금 사이클에서 깨우도록 시간을 옮기지 않는다.
    *
    * @internal
    */
   continueSleep() {
-    if (!(this.interruptsEnabled && this.nextInterrupt >= 0)) {
+    if (this.startingUp || !(this.interruptsEnabled && this.hasWakeUpInterrupt())) {
       this.skipStall();
     } else if (this.cycles < this.interruptInhibitUntil) {
       // tick()이 진입을 막는 동안에도 시간이 흘러야 금지가 끝난다.
       this.cycles++;
     }
     this.sleepCycle = this.cycles;
+  }
+
+  // 우선순위가 앞선 대기 인터럽트가 깨우지 못해도 뒤의 것이 깨울 수 있다.
+  private hasWakeUpInterrupt() {
+    const { wakeUpVectors, pendingInterrupts } = this;
+    if (this.nextInterrupt < 0 || !wakeUpVectors) {
+      return this.nextInterrupt >= 0;
+    }
+    for (const address of wakeUpVectors) {
+      if (pendingInterrupts[address]) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -606,16 +705,96 @@ export class CPU {
     }
   }
 
-  // 인터럽트에 진입하기 직전에 잠든 CPU를 깨운다.
+  // 인터럽트에 진입하기 직전이다. 지금 진입해도 되면 true다.
   private wakeUp() {
-    // 호스트가 pc나 cycles를 바꿨으면 지금 pc가 복귀 주소이고 정지 사이클도 없다.
-    if (this.sleeping) {
-      const next = this.pc + 1;
-      this.pc = next === this.progMem.length ? 0 : next;
-      this.cycles += WAKE_HALT_CYCLES;
+    // 호스트가 pc나 cycles를 바꿨으면 지금 pc가 복귀 주소이고 기동과 정지 사이클이 없다.
+    if (!this.sleeping) {
+      this.endSleep();
+      return true;
+    }
+    if (this.startingUp || !this.hasWakeUpInterrupt()) {
+      return false;
+    }
+    const startUp = Math.ceil(this.startUpClocks / this.clockPrescaler);
+    if (!startUp) {
+      this.finishWakeUp();
+      return true;
+    }
+    this.startingUp = true;
+    this.stallUntil = this.cycles + startUp;
+    this.addClockEvent(this.finishWakeUp, startUp);
+    return false;
+  }
+
+  // 클록이 다시 돌고 4사이클 뒤에 SLEEP 다음으로 간다. 인터럽트는 그 뒤의 진입 조건이 정한다.
+  // 기동 중에 원인이 사라졌으면 SLEEP 다음 명령을 실행한다.
+  private readonly finishWakeUp = () => {
+    if (!this.sleeping) {
+      this.endSleep();
+      return;
+    }
+    const next = this.pc + 1;
+    this.pc = next === this.progMem.length ? 0 : next;
+    this.endSleep();
+    this.cycles += WAKE_HALT_CYCLES;
+  };
+
+  // 슬립에 딸린 기동 이벤트, 멈춘 클록, 정지 시각을 지운다. 잠든 적이 없어도 부를 수 있다.
+  private endSleep() {
+    if (this.startingUp) {
+      this.startingUp = false;
+      this.clearClockEvent(this.finishWakeUp);
+    }
+    if (this.stoppedClocks) {
+      this.resumeClocks();
     }
     this.sleepAddress = -1;
     this.stallUntil = 0;
+  }
+
+  // 기한이 된 이벤트는 남겨 이 사이클의 tick()이 실행하게 한다.
+  private stopClocks(domains: number) {
+    this.stoppedClocks = domains;
+    let previous: AVRClockEventEntry | null = null;
+    let entry = this.nextClockEvent;
+    while (entry) {
+      const next: AVRClockEventEntry | null = entry.next;
+      if (entry.domain & domains && entry.cycles > this.cycles) {
+        if (previous) {
+          previous.next = next;
+        } else {
+          this.nextClockEvent = next;
+        }
+        entry.cycles -= this.cycles;
+        this.stoppedEvents.push(entry);
+      } else {
+        previous = entry;
+      }
+      entry = next;
+    }
+    for (const gate of this.clockGates) {
+      if (gate.domain & domains) {
+        gate.stop();
+      }
+    }
+  }
+
+  private resumeClocks() {
+    const domains = this.stoppedClocks;
+    this.stoppedClocks = 0;
+    for (const gate of this.clockGates) {
+      if (gate.domain & domains) {
+        gate.resume();
+      }
+    }
+    // 같은 사이클에서는 나중에 넣은 이벤트가 앞서므로 뒤에서부터 넣어 순서를 지킨다.
+    const { stoppedEvents } = this;
+    for (let i = stoppedEvents.length - 1; i >= 0; i--) {
+      const entry = stoppedEvents[i];
+      entry.cycles += this.cycles;
+      this.insertClockEvent(entry);
+    }
+    stoppedEvents.length = 0;
   }
 
   get SP() {
@@ -742,12 +921,45 @@ export class CPU {
   }
 
   addClockEvent(callback: AVRClockEventCallback, cycles: number) {
-    const { clockEventPool } = this;
-    cycles = this.cycles + Math.max(1, cycles);
-    const maybeEntry = clockEventPool.pop();
-    const entry: AVRClockEventEntry = maybeEntry ?? { cycles, callback, next: null };
+    return this.addDomainClockEvent(callback, cycles, ClockDomain.Always);
+  }
+
+  /**
+   * 클록 영역의 정지와 재개를 알릴 주변장치를 등록한다. 그 영역이 멈춘 동안 등록하면 바로 멈춘다.
+   *
+   * @internal
+   */
+  addClockGate(gate: ClockGate) {
+    this.clockGates.push(gate);
+    if (gate.domain & this.stoppedClocks) {
+      gate.stop();
+    }
+  }
+
+  /**
+   * `domain`의 클록이 멈춘 동안에는 지연이 흐르지 않는 클록 이벤트를 예약한다.
+   *
+   * @internal
+   */
+  addDomainClockEvent(callback: AVRClockEventCallback, cycles: number, domain: ClockDomain) {
+    const delay = Math.max(1, cycles);
+    cycles = this.cycles + delay;
+    const maybeEntry = this.clockEventPool.pop();
+    const entry: AVRClockEventEntry = maybeEntry ?? { cycles, callback, domain, next: null };
     entry.cycles = cycles;
     entry.callback = callback;
+    entry.domain = domain;
+    if (domain & this.stoppedClocks) {
+      entry.cycles = delay;
+      this.stoppedEvents.unshift(entry);
+    } else {
+      this.insertClockEvent(entry);
+    }
+    return callback;
+  }
+
+  private insertClockEvent(entry: AVRClockEventEntry) {
+    const { cycles } = entry;
     let { nextClockEvent: clockEvent } = this;
     let lastItem = null;
     while (clockEvent && clockEvent.cycles < cycles) {
@@ -761,23 +973,24 @@ export class CPU {
       this.nextClockEvent = entry;
       entry.next = clockEvent;
     }
-    return callback;
   }
 
   updateClockEvent(callback: AVRClockEventCallback, cycles: number) {
-    if (this.clearClockEvent(callback)) {
-      this.addClockEvent(callback, cycles);
+    const entry = this.removeClockEvent(callback);
+    if (entry) {
+      this.addDomainClockEvent(callback, cycles, entry.domain);
       return true;
     }
     return false;
   }
 
   clearClockEvent(callback: AVRClockEventCallback) {
+    return !!this.removeClockEvent(callback);
+  }
+
+  // 뺀 항목을 돌려준다. 풀에 넣은 항목이라 다음 예약 전에 값을 읽어야 한다.
+  private removeClockEvent(callback: AVRClockEventCallback) {
     let { nextClockEvent: clockEvent } = this;
-    if (!clockEvent) {
-      return false;
-    }
-    const { clockEventPool } = this;
     let lastItem = null;
     while (clockEvent) {
       if (clockEvent.callback === callback) {
@@ -786,18 +999,40 @@ export class CPU {
         } else {
           this.nextClockEvent = clockEvent.next;
         }
-        if (clockEventPool.length < 10) {
-          clockEventPool.push(clockEvent);
-        }
-        return true;
+        this.releaseClockEvent(clockEvent);
+        return clockEvent;
       }
       lastItem = clockEvent;
       clockEvent = clockEvent.next;
     }
-    return false;
+    return this.stoppedClocks ? this.removeStoppedEvent(callback) : null;
+  }
+
+  private removeStoppedEvent(callback: AVRClockEventCallback) {
+    const { stoppedEvents } = this;
+    for (let i = 0; i < stoppedEvents.length; i++) {
+      const entry = stoppedEvents[i];
+      if (entry.callback === callback) {
+        stoppedEvents.splice(i, 1);
+        this.releaseClockEvent(entry);
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  private releaseClockEvent(entry: AVRClockEventEntry) {
+    if (this.clockEventPool.length < 10) {
+      this.clockEventPool.push(entry);
+    }
   }
 
   tick() {
+    // 호스트가 pc나 cycles를 바꿔 슬립에서 벗어났으면 멈춘 클록을 다시 돌린다.
+    if (this.stoppedClocks && !this.sleeping) {
+      this.endSleep();
+    }
+
     const { nextClockEvent } = this;
     if (nextClockEvent && nextClockEvent.cycles <= this.cycles) {
       this.nextClockEvent = nextClockEvent.next;
@@ -814,8 +1049,8 @@ export class CPU {
       !this.interruptDelay &&
       this.cycles >= this.interruptInhibitUntil
     ) {
-      if (this.sleepAddress >= 0) {
-        this.wakeUp();
+      if (this.sleepAddress >= 0 && !this.wakeUp()) {
+        return;
       }
       const interrupt = this.pendingInterrupts[nextInterrupt]!;
       avrInterrupt(this, interrupt.address);

@@ -7,7 +7,7 @@
  * Reference: http://ww1.microchip.com/downloads/en/DeviceDoc/Atmel-2586-AVR-8-bit-Microcontroller-ATtiny25-ATtiny45-ATtiny85_Datasheet.pdf
  */
 
-import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRInterruptConfig, ClockDomain, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { PinOverrideMode } from './gpio';
 import { clearRegisters } from './reset';
@@ -108,6 +108,7 @@ export class ATtinyTimer1 {
           this.updatePwmBottom();
         }
       },
+      ClockDomain.IO,
     );
     const { TCCR1, GTCCR, TCNT1, OCR1A, OCR1B, OCR1C } = config;
     cpu.data[OCR1C] = OCR1C_INITIAL;

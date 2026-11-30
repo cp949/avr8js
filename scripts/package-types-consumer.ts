@@ -19,6 +19,7 @@ import {
   CPU,
   ResetCause,
   SleepMode,
+  type BODSleepConfig,
 } from '@cp949/avr8js';
 import * as avr8js from '@cp949/avr8js';
 import type {
@@ -232,7 +233,29 @@ export function connectSleep(cpu: CPU) {
   const config: SleepConfig = atmega328p.sleep;
   const controller = new AVRSleepController(cpu, config);
   const mode: SleepMode | null = controller.mode;
-  const approximated: boolean = controller.approximated;
+  // @ts-expect-error 지운 API
+  void controller.approximated;
+  const wakeUp = config.wakeUpVectors?.[SleepMode.PowerDown];
+  const startUp: number | undefined = config.startUpCycles?.[SleepMode.PowerDown];
+  const bodSleep: BODSleepConfig = { register: 0x55, bodsMask: 0x80, bodseMask: 0x04 };
+  const asyncEdge: boolean | undefined = atmega2560.ports.portD.externalInterrupts[0]?.asyncEdge;
+  // 클록 영역은 내부 API다. 공개 addClockEvent의 인자는 그대로 둘이다.
+  // @ts-expect-error 내부 API
+  void avr8js.ClockDomain;
+  // @ts-expect-error 내부 API
+  void cpu.addDomainClockEvent;
+  // @ts-expect-error 영역 인자는 공개 API가 아니다.
+  cpu.addClockEvent(() => {}, 1, 1);
+  // @ts-expect-error 내부 API
+  void cpu.stoppedClocks;
+  // @ts-expect-error 내부 API
+  void cpu.addClockGate;
+  // @ts-expect-error 내부 API
+  void cpu.clockPrescaler;
+  // @ts-expect-error 내부 API
+  cpu.addSharedMemoryWriteHook(0x55, 1, () => true);
+  // @ts-expect-error 내부 필드
+  void atmega328p.timers.timer2.clockDomain;
   const sleeping: boolean = cpu.sleeping;
   cpu.maxStallSkipCycles = 512;
   new AVRADC(cpu, attiny85.adc).startConversionOnSleep();
@@ -256,7 +279,8 @@ export function connectSleep(cpu: CPU) {
   cpu.continueSleep();
   // @ts-expect-error 개별 설정 export는 없다.
   void avr8js.sleepConfig;
-  return { mode, approximated, sleeping, port, custom, mega: atmega2560.sleep };
+  const values = { wakeUp, startUp, bodSleep, asyncEdge };
+  return { mode, sleeping, port, custom, values, mega: atmega2560.sleep };
 }
 
 export function connectSelfProgramming() {

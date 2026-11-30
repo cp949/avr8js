@@ -6,7 +6,7 @@
  * 인터럽트 벡터는 Table 14-1의 Program Address(워드 주소)다.
  */
 
-import { ResetCause } from '../cpu/cpu';
+import { ClockDomain, ResetCause } from '../cpu/cpu';
 import { ADCConfig, ADCMuxConfiguration, ADCMuxInputType, ADCReference } from '../peripherals/adc';
 import type { AVRAnalogComparatorConfig } from '../peripherals/analog-comparator';
 import type { AVRClockConfig } from '../peripherals/clock';
@@ -35,6 +35,8 @@ function externalInterrupt(index: u8): AVRExternalInterrupt {
     index,
     iscOffset: (index % 4) * 2,
     interrupt: 0x02 + index * 2,
+    // INT3:0의 에지는 I/O 클록 없이 검출한다(15장, Table 15-1).
+    ...(index < 4 && { asyncEdge: true }),
   };
 }
 
@@ -164,6 +166,7 @@ const timer0: AVRTimerConfig = {
 
 const timer2: AVRTimerConfig = {
   ...timer8Common,
+  clockDomain: ClockDomain.SyncTimer2,
   dividers: timer2Dividers,
   compAInterrupt: 0x1a,
   compBInterrupt: 0x1c,
@@ -414,6 +417,25 @@ const twi: TWIConfig = {
   TWAMR: 0xbd,
 };
 
+// Table 11-1의 깨움 원인. TWI 주소 일치는 TWI 슬레이브가 없어 넣지 않는다.
+// 비동기 Timer2가 없어 ADC Noise Reduction에는 Timer2 벡터가 없다.
+const powerDownWakeUp = [
+  0x02,
+  0x04,
+  0x06,
+  0x08,
+  0x0a,
+  0x0c,
+  0x0e,
+  0x10, // INT0~7
+  0x12,
+  0x14,
+  0x16, // PCINT0~2
+  0x18, // WDT
+];
+const powerSaveWakeUp = [...powerDownWakeUp, 0x1a, 0x1c, 0x1e]; // Timer2
+const noiseReductionWakeUp = [...powerDownWakeUp, 0x3a, 0x3c, 0x50]; // ADC, EEPROM, SPM
+
 // 11.10.1과 Table 11-2. SE는 레지스터 그림의 bit 0이다
 const sleep: SleepConfig = {
   controlRegister: 0x53, // SMCR
@@ -430,6 +452,20 @@ const sleep: SleepConfig = {
     SleepMode.Standby,
     SleepMode.ExtendedStandby,
   ],
+  wakeUpVectors: {
+    [SleepMode.ADCNoiseReduction]: noiseReductionWakeUp,
+    [SleepMode.PowerDown]: powerDownWakeUp,
+    [SleepMode.PowerSave]: powerSaveWakeUp,
+    [SleepMode.Standby]: powerDownWakeUp,
+    [SleepMode.ExtendedStandby]: powerSaveWakeUp,
+  },
+  // 16K CK는 퓨즈 0xFF의 클록 선택이다(Table 10-4의 CKSEL0=1, SUT1:0=11). 6 CK는 11.6과 11.7이다.
+  startUpCycles: {
+    [SleepMode.PowerDown]: 16384,
+    [SleepMode.PowerSave]: 16384,
+    [SleepMode.Standby]: 6,
+    [SleepMode.ExtendedStandby]: 6,
+  },
 };
 
 /** SPMCSR(29.7.1), 페이지 크기(Table 30-7), NRWW 시작(Table 29-14), SPM Ready 벡터(Table 14-1) */

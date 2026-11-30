@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) Uri Shaked and contributors
 
-import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRInterruptConfig, CPU, ClockDomain } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { clearRegisters } from './reset';
 
@@ -46,7 +46,8 @@ export class AVRSPI {
    */
   public onByte: SPIByteTransferCallback = (value) => {
     const valueIn = this.onTransfer(value);
-    this.cpu.addClockEvent(() => this.completeTransfer(valueIn), this.transferCycles);
+    const complete = () => this.completeTransfer(valueIn);
+    this.cpu.addDomainClockEvent(complete, this.transferCycles, ClockDomain.IO);
   };
 
   private transmissionActive = false;

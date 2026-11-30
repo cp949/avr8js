@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) Uri Shaked and contributors
 
-import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRInterruptConfig, ClockDomain, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { clearRegisters } from './reset';
 
@@ -156,7 +156,7 @@ export class AVRTWI {
       const { state, generation } = this;
       if (clearInt && value & TWCR_TWEN && !this.busy) {
         const twdrValue = this.cpu.data[this.config.TWDR];
-        this.cpu.addClockEvent(() => {
+        const operate = () => {
           if (generation !== this.generation) {
             return;
           }
@@ -178,7 +178,8 @@ export class AVRTWI {
             const ack = !!(value & TWCR_TWEA);
             this.eventHandler.readByte(ack);
           }
-        }, 0);
+        };
+        this.cpu.addDomainClockEvent(operate, 0, ClockDomain.IO);
       }
       // true가 아니면 writeData가 쓴 값을 그대로 저장해 지운 TWINT가 되살아난다.
       return true;

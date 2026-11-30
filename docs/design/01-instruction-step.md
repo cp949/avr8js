@@ -12,7 +12,7 @@ cpu.tick();
 ```
 
 - `avrInstruction`은 `cpu.pc`의 명령 하나를 실행한다. `cpu.pc`와 `cpu.cycles`를 갱신한다.
-- 잠든 CPU의 `avrInstruction`은 `cpu.pc`를 SLEEP에 둔 채 `cpu.cycles`만 옮긴다. `tick()`은 인터럽트에 진입하기 전에 CPU를 깨운다. [슬립과 CPU 정지](10-sleep.md)를 따른다.
+- 잠든 CPU의 `avrInstruction`은 `cpu.pc`를 SLEEP에 둔 채 `cpu.cycles`만 옮긴다. `tick()`은 인터럽트에 진입하기 전에 CPU를 깨우고, 기동 시간이 있으면 그 뒤에 진입한다. 잠든 CPU의 클록 이벤트는 슬립 모드가 멈춘 영역을 빼고 실행한다. [슬립과 CPU 정지](10-sleep.md)를 따른다.
 - `tick()`은 기한이 된 클록 이벤트를 실행한 다음 대기 중인 인터럽트를 처리한다.
 - `tick()`은 호출 한 번에 클록 이벤트를 하나만 실행한다. 기한이 같은 이벤트가 여럿이면 뒤의 이벤트는 다음 호출로 밀린다.
 - `tick()`은 호출 한 번에 인터럽트를 하나만 처리한다. 벡터 주소가 가장 낮은 요청을 고른다.

@@ -108,6 +108,13 @@ describe('ATtiny85 설정 묶음', () => {
       smShift: 3,
       smMask: 0x3,
       modes: [SleepMode.Idle, SleepMode.ADCNoiseReduction, SleepMode.PowerDown, null],
+      // Table 7-1의 깨움 원인을 Table 9-1의 벡터 주소로 옮겼다.
+      wakeUpVectors: {
+        [SleepMode.ADCNoiseReduction]: [0x01, 0x02, 0x0c, 0x06, 0x08],
+        [SleepMode.PowerDown]: [0x01, 0x02, 0x0c],
+      },
+      startUpCycles: { [SleepMode.PowerDown]: 16384 },
+      bodSleep: { register: 0x55, bodsMask: 0x80, bodseMask: 0x04 },
     });
     expect(attiny85.ports.portB.pullUpDisable).toEqual({ register: 0x55, mask: 0x40 });
   });

@@ -7,7 +7,7 @@
  * 절 번호와 표 번호는 ATmega328P 데이터시트(DS40002061A) 기준이다.
  */
 
-import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRInterruptConfig, CPU, ClockDomain } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { AVRADC } from './adc';
 import { AVRAnalogInputs } from './analog-inputs';
@@ -160,7 +160,7 @@ export class AVRAnalogComparator {
     // 대기 중인 동기화는 그때의 결과를 옮긴다. 다시 예약하면 입력이 자주 바뀔 때 ACO가 밀린다.
     if (!this.syncPending) {
       this.syncPending = true;
-      this.cpu.addClockEvent(this.synchronize, this.syncCycles);
+      this.cpu.addDomainClockEvent(this.synchronize, this.syncCycles, ClockDomain.IO);
     }
   }
 

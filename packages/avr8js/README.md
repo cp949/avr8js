@@ -396,15 +396,32 @@ console.log('깨어난 횟수:', wakeups);
 console.log('반복 10000번 미만:', steps < 10000);
 ```
 
-- 잠든 동안 `cpu.sleeping`은 `true`이고 `cpu.pc`는 SLEEP의 주소다. 호스트가 `cpu.pc`나 `cpu.cycles`를 바꾸면 깬 것으로 본다.
+- 잠든 동안(기동 중 포함) `cpu.sleeping`은 `true`이고 `cpu.pc`는 SLEEP의 주소다. 호스트가 `cpu.pc`나 `cpu.cycles`를 바꾸면 깬 것으로 본다.
 - `avrInstruction` 한 번은 다음 클록 이벤트까지 `cpu.cycles`를 옮긴다. 한 번에 옮기는 상한은 `cpu.maxStallSkipCycles`(기본 1024)다. 1 이상의 정수가 아니면 `RangeError`를 던진다.
 - 사이클 목표로 끝나는 루프는 목표를 넘을 수 있다. 잠든 채 끝난 반복은 `maxStallSkipCycles` 미만, 깨어 인터럽트에 진입한 반복은 `maxStallSkipCycles + 7`(22비트 PC는 `+ 8`) 이하만큼 넘는다. 명령 수를 세는 루프는 잠든 반복도 센다.
 - 반복 사이에 `setPin`으로 건 인터럽트는 시간을 더 옮기지 않고 깨운다.
 - 깨어나면 4사이클 멈춘 뒤 인터럽트에 진입하고 SLEEP 다음 명령으로 돌아온다.
-- I=0에서 잠들면 리셋까지 깨어나지 않는다.
-- Idle만 정확하다. 다른 모드와 예약된 SM 값은 Idle로 실행하고 `controller.approximated`가 `true`다. `controller.mode`는 SM이 고른 `SleepMode`이고 예약된 값은 `SleepMode.Idle`이다.
+- I=0에서 잠들면 리셋까지 깨어나지 않는다. 워치독 시스템 리셋은 어느 모드에서나 깨운다.
+- `controller.mode`는 SM이 고른 `SleepMode`다. 예약된 SM 값은 `SleepMode.Idle`로 실행한다.
 - ADC가 켜져 있으면 Idle과 ADC Noise Reduction에 들어갈 때 변환이 시작한다. 그 밖의 모드에서는 시작하지 않는다.
-- 모드별 클록 정지, 기동 시간, PRR, BOD 끄기, Timer2의 비동기 모드는 에뮬레이션하지 않는다.
+
+### 모드별 클록 정지와 깨움
+
+Idle 밖의 모드는 주변장치의 클록을 멈춘다. 깨면 멈춘 곳에서 이어 간다.
+
+| 모드                         | 멈추는 주변장치                                  | 깨우는 원인                            |
+| ---------------------------- | ------------------------------------------------ | -------------------------------------- |
+| Idle                         | 없음                                             | 모든 인터럽트                          |
+| ADC Noise Reduction          | 타이머, 입력 캡처, USART, SPI, TWI, 비교기의 ACO | INTn, 핀 변화, 워치독, ADC, EEPROM·SPM |
+| Power-down, Standby          | 위의 것과 ADC                                    | INTn, 핀 변화, 워치독                  |
+| Power-save, Extended Standby | Power-down과 같고 Timer2는 센다.                 | 위의 것과 Timer2                       |
+
+- Idle 밖에서는 INTn의 에지가 INTFn을 세우지 않는다. low 레벨 요청과 핀 변화 인터럽트는 동작한다. ATmega2560 INT3:0은 에지도 동작한다.
+- 워치독, EEPROM 쓰기, SPM, `cpu.addClockEvent`로 예약한 이벤트는 모든 모드에서 진행한다. 직접 만든 주변장치는 멈추지 않는다. `AVRSPI.onByte`를 바꿔 `addClockEvent`로 완료를 예약한 경우도 같다.
+- 칩 설정의 `sleep.startUpCycles`만큼 지난 뒤에 클록이 다시 돈다. Power-down과 Power-save는 16384, Standby와 Extended Standby는 6이고 CLKPR 분주비로 나눈다. 16384는 퓨즈 low 바이트 0xFF(크리스털)의 값이다. CKSEL·SUT 퓨즈는 읽지 않으므로 다른 클록은 `{ ...sleep, startUpCycles }`로 바꾼다.
+- 기동 중에 low 레벨 요청이 사라지면 인터럽트 없이 SLEEP 다음 명령을 실행한다.
+- ATmega328P와 ATtiny85는 MCUCR의 BODS·BODSE 시간 순서와 자동 지움을 흉내 낸다. BOD 전압 모델은 없다.
+- PRR, Timer2의 비동기 모드, TWI 슬레이브와 USI 시작 조건의 깨움은 에뮬레이션하지 않는다.
 
 상태 전이와 깨움 순서는 [슬립과 CPU 정지](https://github.com/cp949/avr8js/blob/main/docs/design/10-sleep.md)에 있다.
 
@@ -573,7 +590,7 @@ while (cpu.cycles < 100) {
 - 타이머의 출력 비교와 외부 클록은 해당 핀의 포트를 만들어야 동작한다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
   - ADC 차동 변환의 CKADC2 동기화(13·14 ADC 클록). 차동 변환도 단일 입력과 같은 시간이 걸린다.
-  - Idle 밖의 슬립 모드의 클록 정지와 기동 시간, PRR([슬립](#슬립)).
+  - PRR([슬립](#슬립)).
   - Timer2의 비동기 모드.
   - 외부 메모리 인터페이스(XMEM). RAMEND(`0x21FF`) 뒤에 쓴 값은 버린다. 프로그램이 LD·LDS로 읽으면 0이다.
   - JTAG. `ResetCause.JTAG`로 리셋하면 JTRF만 남는다.
@@ -622,7 +639,7 @@ while (cpu.cycles < 100) {
 - 자기 프로그래밍은 SELFPRGEN 퓨즈(`extended` bit 0)를 프로그램해야 동작한다([자기 프로그래밍](#자기-프로그래밍spm)).
 - `eeprom`의 쓰기·지우기 시간은 8MHz 기준의 사이클 수다. 다른 주파수로 실행하면 `eraseCycles`와 `writeCycles`를 바꾼다.
 - 아직 에뮬레이션하지 않는 것은 다음과 같다.
-  - Idle 밖의 슬립 모드의 클록 정지와 기동 시간, PRR([슬립](#슬립)).
+  - PRR([슬립](#슬립)).
   - Timer1의 PLL 클록과 데드타임 발생기, 반전 출력(OC1A·OC1B의 상보 핀).
 
 ## avr8js에서 옮겨 오기

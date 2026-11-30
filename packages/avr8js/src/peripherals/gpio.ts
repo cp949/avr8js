@@ -9,7 +9,7 @@
  * Copyright (C) 2019-2023 Uri Shaked
  */
 
-import { AVRInterruptConfig, CPU } from '../cpu/cpu';
+import { AVRInterruptConfig, ClockDomain, CPU } from '../cpu/cpu';
 import { u16, u8 } from '../types';
 import { clearRegisters } from './reset';
 
@@ -27,6 +27,12 @@ export interface AVRExternalInterrupt {
 
   /** Interrupt vector index */
   interrupt: u8;
+
+  /**
+   * 에지를 I/O 클록 없이 검출하면 true다. 아니면 I/O 클록이 멈춘 슬립에서 에지가 INTFn을 세우지 않는다.
+   * ATmega2560 INT3:0이 해당한다. low 레벨 요청은 이 값과 상관없다.
+   */
+  asyncEdge?: boolean;
 }
 
 export interface AVRPinChangeInterrupt {
@@ -622,8 +628,9 @@ export class AVRIOPort {
           this.syncLevelInterrupt(pin);
         }
       } else if (
-        configuration === InterruptMode.Change ||
-        risingEdge === (configuration === InterruptMode.RisingEdge)
+        (configuration === InterruptMode.Change ||
+          risingEdge === (configuration === InterruptMode.RisingEdge)) &&
+        (externalConfig.asyncEdge || !(cpu.stoppedClocks & ClockDomain.IO))
       ) {
         // 에지의 INTF는 EIMSK와 상관없이 선다(7.7, 13.2.3). 인터럽트 요청은 EIMSK가 켜져 있을 때만 생긴다.
         cpu.setInterruptFlag(external);
