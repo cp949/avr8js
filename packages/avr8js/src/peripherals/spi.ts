@@ -128,7 +128,8 @@ export class AVRSPI {
   get spiMode() {
     const CPHA = this.cpu.data[this.config.SPCR] & SPCR_CPHA;
     const CPOL = this.cpu.data[this.config.SPCR] & SPCR_CPOL;
-    return ((CPHA ? 2 : 0) | (CPOL ? 1 : 0)) as 0 | 1 | 2 | 3;
+    // 데이터시트의 SPI 모드 번호는 (CPOL << 1) | CPHA다.
+    return ((CPOL ? 2 : 0) | (CPHA ? 1 : 0)) as 0 | 1 | 2 | 3;
   }
 
   /**

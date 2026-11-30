@@ -20,8 +20,9 @@ const SPDR = 0x4e;
 // Register bit names
 const SPR0 = 1;
 const SPR1 = 2;
-const CPOL = 4;
-const CPHA = 8;
+// 데이터시트 19.5.1 SPCR: CPOL은 bit3, CPHA는 bit2다. SPI 모드 번호는 (CPOL << 1) | CPHA다.
+const CPOL = 8;
+const CPHA = 4;
 const MSTR = 0x10;
 const DORD = 0x20;
 const SPE = 0x40;
