@@ -1,84 +1,56 @@
 # AVR8js
 
-This is a JavaScript library that implements the AVR 8-bit architecture.
+JavaScript로 구현한 AVR 8비트 마이크로컨트롤러 에뮬레이터다. 브라우저와 Node.js에서 Arduino 펌웨어를 실행한다.
 
-It's the heart- but not the whole body- of the Arduino simulator at [https://wokwi.com](https://wokwi.com).
-
-[![Build Status](https://github.com/cp949/avr8js/actions/workflows/ci.yml/badge.svg)](https://github.com/cp949/avr8js/actions/workflows/ci.yml)
-[![NPM Version](https://img.shields.io/npm/v/@cp949/avr8js)](https://www.npmjs.com/package/@cp949/avr8js)
+[![CI](https://github.com/cp949/avr8js/actions/workflows/ci.yml/badge.svg)](https://github.com/cp949/avr8js/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/@cp949/avr8js)](https://www.npmjs.com/package/@cp949/avr8js)
 ![License: MIT](https://img.shields.io/npm/l/@cp949/avr8js)
 ![Types: TypeScript](https://img.shields.io/npm/types/@cp949/avr8js)
-[![Gitpod ready-to-code](https://img.shields.io/badge/Gitpod-ready--to--code-blue?logo=gitpod)](https://gitpod.io/#https://github.com/cp949/avr8js)
 
-## Example Applications Using `AVR8js`
+## 개요
 
-- [Wokwi Arduino Simulator](https://wokwi.com) - Arduino simulator with a choice of hardware that can be wired up dynamically in your browser!
-- [avr8js-electron playground](https://github.com/arcostasi/avr8js-electron-playground) - a Downloadable Electron Arduino simulator app
-- [AVR8js-Falstad](https://markmegarry.github.io/AVR8js-Falstad/) - combining the Falstad circuit simulator with AVR8js!
-- [The Engineering Physics Department of Dawson College's Arduino Course](https://tawjaw.github.io/Arduino-Robot-Virtual-Lab/) - an introduction to Arduino with a focus on robotics
+- CPU 명령어, 인터럽트, 주변장치를 사이클 단위로 에뮬레이션한다.
+- 주변장치: 타이머, GPIO, USART, SPI, TWI, USI, ADC, EEPROM, 워치독.
+- 기본 설정은 ATmega328P(Arduino Uno)를 기준으로 한다. 설정 객체를 바꾸면 ATmega2560, ATtiny 계열도 구성할 수 있다.
+- 컴파일된 기계어는 호출자가 공급한다. 외부 회로 시뮬레이션과 화면 표시는 호출자가 구현한다.
 
-## How to Use This Library
-
-This library only implements the AVR CPU core.
-You have to supply it pre-compiled machine code to run, and implement functional simulations of any external hardware. You will probably also want to add audio/visual representations of external hardware being simulated.
-
-A rough conceptual diagram:
-
-```
-Pre-Compiled machine code --> AVR8js <--> Glue code <--> external hardware functional simulation <--> simulation state display for the user
+```text
+컴파일된 기계어 → AVR8js ↔ 연결 코드 ↔ 외부 회로 시뮬레이션 ↔ 화면 표시
 ```
 
-You may be interested in exploring the [wokwi-elements](https://github.com/wokwi/wokwi-elements) collection of web-components for visual representations of many common hardware components. (Note: these are visual only elements- you will need to add the appropriate functional simulation and glue code.)
+이 저장소는 `wokwi/avr8js`의 포크다. 명령어 플래그, 사이클 타이밍, 주변장치 레지스터 동작을 데이터시트 기준으로 고쳤다. 바뀐 동작은 [CHANGELOG](packages/avr8js/CHANGELOG.md)에 있다.
 
-### Walkthrough Video Tutorial
+## 설치
 
-A step-by-step video tutorial showing how to build a simple Arduino simulator using AVR8js and React:
+```sh
+npm install @cp949/avr8js
+```
 
-[![AVR8JS Walkthrough Video](https://i.imgur.com/3meSd1m.png)](https://youtu.be/fArqj-USmjA)
+사용 예와 공개 API는 [패키지 README](packages/avr8js/README.md)에 있다.
 
-And a related [blog post](https://blog.wokwi.com/avr8js-simulate-arduino-in-javascript/).
+## 데모
 
-### Unofficial examples
+브라우저에서 Arduino 코드를 편집하고 컴파일해 시뮬레이터로 실행한다. 12번과 13번 핀(PB4, PB5)에 연결한 LED 2개를 표시한다.
 
-These examples show working examples of using `avr8js` in an application. Many of them also demonstrate how to use the `wokwi-elements` and include working examples of functional simulations of the components, and how to hook them up to `avr8js`.
+```sh
+pnpm install --frozen-lockfile
+pnpm dev
+```
 
-- [Minimal Example](https://stackblitz.com/edit/avr8js-minimal?file=main.ts)
-- [6 LEDs](https://stackblitz.com/edit/avr8js-6leds?file=index.ts)
-- [LED PWM](https://stackblitz.com/edit/avr8js-pwm?file=index.ts)
-- [Serial Monitor](https://stackblitz.com/edit/avr8js-serial?file=index.ts)
-- [NeoPixel Matrix](https://stackblitz.com/edit/avr8js-ws2812?file=index.ts)
-- [Arduino MEGA NeoPixel Matrix](https://stackblitz.com/edit/avr8js-mega-ws2812?file=index.ts)
-- [Simon Game](https://stackblitz.com/edit/avr8js-simon-game?file=index.ts) - with pushbuttons and sound
-- [XMAS LEDs](https://stackblitz.com/edit/avr8js-xmas-dafna?file=index.ts)
-- [Assembly Code](https://stackblitz.com/edit/avr8js-asm?file=index.ts)
-- [EEPROM persistence](https://stackblitz.com/edit/avr8js-eeprom-localstorage?file=eeprom-localstorage-backend.ts)
+Vite가 출력한 주소를 연다. 자세한 내용은 [데모 README](apps/demo/README.md)에 있다.
 
-Note: they are all hosted outside of this repo.
+## 저장소 구조
 
-## Running the demo project
+| 경로              | 내용                                               |
+| ----------------- | -------------------------------------------------- |
+| `packages/avr8js` | npm에 게시하는 라이브러리 `@cp949/avr8js`와 테스트 |
+| `apps/demo`       | 라이브러리의 빌드 결과를 쓰는 비공개 Vite 데모     |
+| `docs/adr`        | 되돌리기 비싼 결정과 근거                          |
+| `docs/design`     | 코드에서 파악하기 어려운 호출 순서와 상태 전이     |
 
-The demo project allows you to edit Arduino code, compile it, and run it in the simulator.
-It also simulates 2 LEDs connected to pins 12 and 13 (PB4 and PB5).
+루트의 pnpm lockfile과 Turbo 작업 그래프가 두 워크스페이스를 관리한다.
 
-루트에서 `pnpm install --frozen-lockfile`과 `pnpm dev`를 실행한다. Vite가 출력한 주소에서 데모를 연다.
-
-## Which chips can be simulated?
-
-The library focuses on simulating the _ATmega328p_, which is the MCU used by the Arduino Uno.
-
-However, the code is built in a modular way, and is highly configurable, making it possible
-to simulate many chips from the AVR8 family, such as the ATmega2560 and the ATtiny series:
-
-- [ATtiny85 Simulation](https://avr8js-attiny85.stackblitz.io?file=index.ts)
-
-Check out [issue 67](https://github.com/wokwi/avr8js/issues/67#issuecomment-728121667) and
-[issue 73](https://github.com/wokwi/avr8js/issues/73#issuecomment-743740477) for more information.
-
-## 저장소 구조와 검증
-
-- [packages/avr8js](packages/avr8js/README.md)에서 npm 라이브러리를 빌드한다.
-- [apps/demo](apps/demo/README.md)는 `workspace:*`에서 라이브러리의 빌드 결과를 사용한다.
-- 루트의 pnpm lockfile과 Turbo 작업 그래프가 두 워크스페이스를 관리한다.
+## 개발 명령
 
 ```sh
 pnpm install --frozen-lockfile
@@ -86,8 +58,18 @@ pnpm verify
 pnpm check:package
 ```
 
-`pnpm test`는 라이브러리와 데모 테스트를 실행한다. `pnpm test:watch`는 워치 모드를 시작한다. 브라우저와 배포 검사는 [추가 검증](docs/agents/extra-checks.md)을 따른다. 기여 절차는 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고한다.
+- `pnpm verify`: lint, 포맷 검사, 타입 검사, 테스트, 빌드를 실행한다.
+- `pnpm check:package`: 배포 tarball을 설치해 진입점과 공개 타입을 확인한다.
+- `pnpm test`: 라이브러리와 데모 테스트를 실행한다. `pnpm test:watch`는 워치 모드다.
+- `pnpm benchmark:prepare`와 `pnpm benchmark`: 명령어 실행 벤치마크를 실행한다.
 
-## License
+브라우저 검사는 [추가 검증](docs/agents/extra-checks.md)을, 배포는 [배포 문서](docs/release.md)를 따른다. 기여 절차는 [CONTRIBUTING.md](CONTRIBUTING.md)에 있다.
 
-Copyright (C) 2019-2025 Uri Shaked. The code is released under the terms of the MIT license.
+## 라이선스
+
+MIT. 저작권 표시는 [LICENSE](LICENSE)에 있다.
+
+## 원본 프로젝트
+
+- [wokwi/avr8js](https://github.com/wokwi/avr8js)
+- [Wokwi](https://wokwi.com)
