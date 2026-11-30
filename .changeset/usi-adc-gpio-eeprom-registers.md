@@ -1,5 +1,5 @@
 ---
-'avr8js': patch
+'@cp949/avr8js': patch
 ---
 
 `AVRUSI`, `AVRADC`, `AVRIOPort`, `AVREEPROM`의 레지스터 쓰기를 데이터시트에 맞췄다.

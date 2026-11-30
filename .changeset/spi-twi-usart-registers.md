@@ -1,5 +1,5 @@
 ---
-'avr8js': patch
+'@cp949/avr8js': patch
 ---
 
 `AVRSPI`, `AVRTWI`, `AVRUSART`의 레지스터와 인터럽트 동작을 데이터시트에 맞췄다.

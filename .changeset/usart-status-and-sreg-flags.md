@@ -1,5 +1,5 @@
 ---
-'avr8js': patch
+'@cp949/avr8js': patch
 ---
 
 `AVRUSART`의 레지스터 쓰기와 산술 명령의 SREG 플래그를 데이터시트와 명령어 매뉴얼에 맞췄다.

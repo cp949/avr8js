@@ -1,5 +1,5 @@
 ---
-'avr8js': patch
+'@cp949/avr8js': patch
 ---
 
 테스트에서만 쓰는 `utils/assembler`와 `utils/test-utils`를 배포본에서 제외한다. 두 모듈은 패키지 진입점에서 내보낸 적이 없다.

@@ -1,5 +1,5 @@
 ---
-'avr8js': minor
+'@cp949/avr8js': minor
 ---
 
 주변장치를 연결할 때 쓰는 타입을 패키지 진입점에서 내보낸다. `avr8js/dist/...` 경로를 import하지 않고 쓸 수 있다.

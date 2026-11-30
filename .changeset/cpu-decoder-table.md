@@ -1,5 +1,5 @@
 ---
-'avr8js': patch
+'@cp949/avr8js': patch
 ---
 
 `avrInstruction`이 opcode별 테이블과 `switch`로 명령을 선택해 명령당 실행 시간이 줄어든다. 명령의 동작과 사이클 수는 바뀌지 않는다.

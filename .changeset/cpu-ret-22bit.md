@@ -1,5 +1,5 @@
 ---
-'avr8js': patch
+'@cp949/avr8js': patch
 ---
 
 22비트 PC에서 복귀 주소의 하위 16비트가 0일 때 `RET`와 `RETI`가 잘못된 PC로 돌아가던 문제를 고쳤다.
