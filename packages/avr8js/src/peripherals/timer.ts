@@ -216,6 +216,8 @@ export class AVRTimer {
   // This is the temporary register used to access 16-bit registers (section 16.3 of the datasheet)
   private highByteTemp: u8 = 0;
 
+  private readTempRegister = () => this.highByteTemp;
+
   // Interrupts
   private OVF: AVRInterruptConfig = {
     address: this.config.ovfInterrupt,
@@ -261,10 +263,16 @@ export class AVRTimer {
     this.cpu.readHooks[config.TCNT] = (addr: u16) => {
       this.count(false);
       if (this.config.bits === 16) {
-        this.cpu.data[addr + 1] = this.tcnt >> 8;
+        // 하위 바이트를 읽는 순간의 상위 바이트를 TEMP에 둔다(16.3).
+        // data의 상위 바이트는 호스트가 cpu.data로 16비트 값을 읽을 때 쓴다.
+        this.highByteTemp = this.tcnt >> 8;
+        this.cpu.data[addr + 1] = this.highByteTemp;
       }
       return (this.cpu.data[addr] = this.tcnt & 0xff);
     };
+    if (config.bits === 16) {
+      this.cpu.readHooks[config.TCNT + 1] = this.readTempRegister;
+    }
 
     this.cpu.addWriteHook(config.TCNT, 0xff, (value: u8) => {
       this.tcntNext = (this.highByteTemp << 8) | value;

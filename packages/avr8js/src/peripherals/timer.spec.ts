@@ -1426,6 +1426,33 @@ describe('timer', () => {
       expect(cpu.readData(R20)).toEqual(0x3);
     });
 
+    // 16.3: 16비트 레지스터는 타이머마다 TEMP 하나를 함께 쓴다.
+    it('TCNT1L을 읽으면 TCNT1 상위 바이트가 TEMP에 들어가 다음 OCR1AL 쓰기의 상위 바이트가 된다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const timer = new AVRTimer(cpu, timer1Config);
+      cpu.writeData(TCCR1B, WGM12); // 모드 4, TOP=OCR1A. 클럭은 멈춘다.
+      cpu.writeData(TCNT1H, 0x12);
+      cpu.writeData(TCNT1, 0x34);
+      cpu.cycles = 1;
+      cpu.tick();
+      cpu.writeData(TCNT1H, 0x00); // TEMP를 다른 값으로 바꾼다.
+      expect(cpu.readData(TCNT1)).toEqual(0x34);
+      cpu.writeData(OCR1A, 0x01);
+      expect(timer.TOP).toEqual(0x1201);
+    });
+
+    it('TCNT1H 읽기는 TEMP 값을 돌려준다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      new AVRTimer(cpu, timer1Config);
+      cpu.writeData(TCNT1H, 0x12);
+      cpu.writeData(TCNT1, 0x34);
+      cpu.cycles = 1;
+      cpu.tick();
+      cpu.readData(TCNT1); // TEMP = 0x12
+      cpu.writeData(OCR1AH, 0x05); // 같은 TEMP를 덮어쓴다.
+      expect(cpu.readData(TCNT1H)).toEqual(0x05);
+    });
+
     it('should mask the unused bits of OCR1A when using fixed top values', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       new AVRTimer(cpu, timer1Config);
