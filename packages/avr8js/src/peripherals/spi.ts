@@ -133,6 +133,10 @@ export class AVRSPI {
   completeTransfer(receivedByte: number) {
     const { SPDR } = this.config;
     this.cpu.data[SPDR] = receivedByte;
+    // 읽었던 플래그가 벡터 진입으로 이미 지워졌으면 그 읽기는 새 SPIF에 적용하지 않는다.
+    if (!(this.cpu.data[this.config.SPSR] & (SPSR_SPIF | SPSR_WCOL))) {
+      this.clearFlagsOnAccess = false;
+    }
     this.cpu.setInterruptFlag(this.SPI);
     this.transmissionActive = false;
   }

@@ -365,6 +365,31 @@ describe('SPI', () => {
       expect(cpu.data[SPSR] & SPIF).toEqual(SPIF);
     });
 
+    it('SPSR을 읽은 뒤 벡터 진입이 SPIF를 지우면 다음 SPIF를 SPDR 접근만으로 지우지 않는다', () => {
+      const { cpu, spi, transfer, acceptInterrupt } = createSPI(SPE | MSTR | SPIE);
+      transfer();
+      cpu.readData(SPSR);
+      acceptInterrupt();
+      expect(cpu.data[SPSR] & SPIF).toEqual(0);
+
+      spi.completeTransfer(0x01);
+      cpu.readData(SPDR);
+
+      expect(cpu.data[SPSR] & SPIF).toEqual(SPIF);
+    });
+
+    it('WCOL이 선 SPSR을 읽었으면 전송이 끝난 뒤의 SPDR 접근이 WCOL과 SPIF를 지운다', () => {
+      const { cpu, finishTransfer } = createSPI();
+      cpu.writeData(SPDR, 0x50);
+      cpu.writeData(SPDR, 0x51);
+      expect(cpu.readData(SPSR)).toEqual(WCOL);
+      finishTransfer();
+
+      cpu.readData(SPDR);
+
+      expect(cpu.data[SPSR]).toEqual(0);
+    });
+
     it('reset 전에 읽은 SPSR로는 reset 뒤의 SPIF를 지우지 않는다', () => {
       const { cpu, spi, transfer } = createSPI();
       transfer();
