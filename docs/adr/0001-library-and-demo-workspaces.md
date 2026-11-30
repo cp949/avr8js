@@ -3,7 +3,7 @@
 ## 결정
 
 - `packages/avr8js`에 공개 npm 패키지와 CPU·주변장치 테스트를 둔다.
-- `apps/demo`는 비공개 애플리케이션이다. `workspace:*`로 `avr8js`의 빌드 결과물을 소비한다.
+- `apps/demo`는 비공개 애플리케이션이다. `workspace:*`로 `@cp949/avr8js`의 빌드 결과물을 소비한다.
 - 루트에서 pnpm lockfile과 Turbo 작업 그래프를 관리한다.
 
 ## 근거
@@ -12,6 +12,6 @@
 
 ## 계약
 
-- `avr8js`의 기존 npm 이름, CommonJS·ESM·타입 진입점을 유지한다.
+- CommonJS·ESM·타입 진입점을 유지한다. npm 이름은 [ADR-0002](0002-scoped-package-name.md)를 따른다.
 - Turbo는 데모 작업보다 라이브러리 빌드를 앞에 둔다.
 - 워크스페이스는 두 패키지의 빌드 경계다. AVR 도메인 용어집은 공유한다.

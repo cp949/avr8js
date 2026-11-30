@@ -25,7 +25,7 @@ pnpm check:package
 - CommonJS 진입점을 실행한다.
 - ESM·타입 진입점 파일과 라이선스 포함 여부를 확인한다.
 - 테스트 전용 파일인 `utils/assembler`와 `utils/test-utils`의 산출물이 tarball에 없는지 확인한다.
-- `scripts/package-types-consumer.ts`를 설치 디렉터리에 복사해 타입 검사한다. 이 파일은 `avr8js` 진입점에서만 import한다. 공개 타입을 추가하면 이 파일에 그 타입을 쓰는 코드를 추가한다.
+- `scripts/package-types-consumer.ts`를 설치 디렉터리에 복사해 타입 검사한다. 이 파일은 `@cp949/avr8js` 진입점에서만 import한다. 공개 타입을 추가하면 이 파일에 그 타입을 쓰는 코드를 추가한다.
 
 Vite 데모의 빌드와 타입 검사는 동일한 ESM·타입 진입점을 소비한다. CI는 Node 매트릭스에서 포맷, lint, 타입 검사, 단위 테스트, 빌드와 함께 확인한다.
 
