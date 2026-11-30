@@ -6,7 +6,8 @@
     "moduleResolution": "Bundler",
     "lib": ["ES2018", "DOM"],
     "strictNullChecks": false,
-    "noEmit": true
+    "noEmit": true,
+    "types": ["vite/client"]
   },
   "include": ["src/**/*.ts", "*.spec.ts"]
 }

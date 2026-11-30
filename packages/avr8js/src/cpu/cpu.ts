@@ -45,9 +45,9 @@ interface AVRClockEventEntry {
 
 export class CPU {
   readonly data: Uint8Array = new Uint8Array(this.sramBytes + registerSpace);
-  readonly data16 = new Uint16Array(this.data.buffer);
-  readonly dataView = new DataView(this.data.buffer);
-  readonly progBytes = new Uint8Array(
+  readonly data16: Uint16Array = new Uint16Array(this.data.buffer);
+  readonly dataView: DataView = new DataView(this.data.buffer);
+  readonly progBytes: Uint8Array = new Uint8Array(
     this.progMem.buffer,
     this.progMem.byteOffset,
     this.progMem.byteLength,

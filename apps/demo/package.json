@@ -20,7 +20,7 @@
     "@types/node": "22.19.11",
     "playwright-core": "1.65.1",
     "rimraf": "6.1.4",
-    "typescript": "5.9.3",
+    "typescript": "7.0.2",
     "vite": "8.4.0",
     "vitest": "5.1.2"
   },
