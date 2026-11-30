@@ -21,7 +21,7 @@
     "playwright-core": "1.65.1",
     "rimraf": "6.1.4",
     "typescript": "5.9.3",
-    "vite": "7.3.6",
+    "vite": "8.4.0",
     "vitest": "4.1.11"
   },
   "browserslist": [
