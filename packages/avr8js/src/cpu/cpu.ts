@@ -85,6 +85,12 @@ export class CPU {
    */
   cycles = 0;
 
+  /**
+   * SEI나 RETI를 실행한 직후에 true이고, 다음 명령을 실행하면 false가 된다.
+   * true인 동안 tick()은 대기 중인 인터럽트를 처리하지 않는다.
+   */
+  interruptDelay = false;
+
   nextInterrupt: i16 = -1;
   maxInterrupt: i16 = 0;
 
@@ -99,6 +105,7 @@ export class CPU {
     this.SP = this.data.length - 1;
     this.pc = 0;
     this.pendingInterrupts.fill(null);
+    this.interruptDelay = false;
     this.nextInterrupt = -1;
     this.nextClockEvent = null;
   }
@@ -266,7 +273,7 @@ export class CPU {
     }
 
     const { nextInterrupt } = this;
-    if (this.interruptsEnabled && nextInterrupt >= 0) {
+    if (this.interruptsEnabled && nextInterrupt >= 0 && !this.interruptDelay) {
       const interrupt = this.pendingInterrupts[nextInterrupt]!;
       avrInterrupt(this, interrupt.address);
       if (!interrupt.constant) {

@@ -32,6 +32,8 @@ function isTwoWordInstruction(opcode: u16) {
 
 export function avrInstruction(cpu: CPU) {
   const opcode = cpu.progMem[cpu.pc];
+  // 지연은 직전의 SEI·RETI에만 적용한다. tick() 호출 횟수와 무관하게 다음 명령에서 풀린다.
+  cpu.interruptDelay = false;
 
   if ((opcode & 0xfc00) === 0x1c00) {
     /* ADC, 0001 11rd dddd rrrr */
@@ -128,7 +130,12 @@ export function avrInstruction(cpu: CPU) {
     }
   } else if ((opcode & 0xff8f) === 0x9408) {
     /* BSET, 1001 0100 0sss 1000 */
-    cpu.data[95] |= 1 << ((opcode & 0x70) >> 4);
+    const flag = 1 << ((opcode & 0x70) >> 4);
+    // SEI로 I를 켜면 다음 명령 하나를 대기 인터럽트보다 먼저 실행한다.
+    if (flag === 0x80 && !(cpu.data[95] & 0x80)) {
+      cpu.interruptDelay = true;
+    }
+    cpu.data[95] |= flag;
   } else if ((opcode & 0xfe08) === 0xfa00) {
     /* BST, 1111 101d dddd 0bbb */
     const d = cpu.data[(opcode & 0x1f0) >> 4];
@@ -530,6 +537,8 @@ export function avrInstruction(cpu: CPU) {
     cpu.pc = popReturnAddress(cpu, pc22Bits ? 3 : 2) - 1;
     cpu.cycles += pc22Bits ? 4 : 3;
     cpu.data[95] |= 0x80; // Enable interrupts
+    // 복귀한 곳의 명령 하나를 실행한 다음 대기 인터럽트를 처리한다.
+    cpu.interruptDelay = true;
   } else if ((opcode & 0xf000) === 0xc000) {
     /* RJMP, 1100 kkkk kkkk kkkk */
     cpu.pc = cpu.pc + ((opcode & 0x7ff) - (opcode & 0x800 ? 0x800 : 0));

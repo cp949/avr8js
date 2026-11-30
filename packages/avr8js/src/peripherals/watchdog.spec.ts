@@ -186,6 +186,7 @@ describe('Watchdog', () => {
     
     nop
     sei
+    nop
 
     break
   `);
@@ -204,7 +205,8 @@ describe('Watchdog', () => {
 
     // Now we skip an extra 8ms. Watchdog should fire and jump to the interrupt handler
     cpu.cycles += 16000 * 8;
-    runner.runInstructions(1);
+    // 데이터시트: SEI 뒤의 명령 하나를 실행한 다음 인터럽트를 처리한다. sei와 그 뒤의 nop을 실행한다.
+    runner.runInstructions(2);
 
     expect(cpu.pc).toEqual(INT_WDT);
     // The watchdog timer should also clean the WDIE bit, so next timeout will reset the MCU.
