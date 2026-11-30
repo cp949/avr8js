@@ -1000,7 +1000,8 @@ describe('avrInstruction', () => {
       cpu.SP = 0x80;
 
       avrInstruction(cpu);
-      expect(cpu.dataView.getUint16(0x80, true)).toBe(1);
+      // 복귀 주소는 SP 위치에 하위 바이트, 그 아래에 상위 바이트로 저장된다.
+      expect((cpu.data[0x7f] << 8) | cpu.data[0x80]).toBe(1);
       avrInstruction(cpu);
 
       expect(cpu.pc).toBe(1);
