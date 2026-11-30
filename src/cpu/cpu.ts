@@ -54,6 +54,7 @@ export class CPU {
   );
   readonly readHooks: CPUMemoryReadHooks = [];
   readonly writeHooks: CPUMemoryHooks = [];
+  // oxlint-disable-next-line unicorn/no-new-array -- 인터럽트 인덱스용 길이를 확보한다.
   private readonly pendingInterrupts: (AVRInterruptConfig | null)[] = new Array(MAX_INTERRUPTS);
   private nextClockEvent: AVRClockEventEntry | null = null;
   private readonly clockEventPool: AVRClockEventEntry[] = []; // helps avoid garbage collection

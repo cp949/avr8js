@@ -14,14 +14,14 @@ const EEARH = 0x42;
 const SREG = 95;
 
 // Register bit names
-/* eslint-disable @typescript-eslint/no-unused-vars */
+/* oxlint-disable eslint/no-unused-vars */
 const EERE = 1;
 const EEPE = 2;
 const EEMPE = 4;
 const EERIE = 8;
 const EEPM0 = 16;
 const EEPM1 = 32;
-/* eslint-enable @typescript-eslint/no-unused-vars */
+/* oxlint-enable eslint/no-unused-vars */
 
 describe('EEPROM', () => {
   describe('Reading the EEPROM', () => {

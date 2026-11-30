@@ -112,6 +112,7 @@ export class AVRADC {
    *
    * Changing the values here will change the ADC reading, unless you override onADCRead() with a custom implementation.
    */
+  // oxlint-disable-next-line unicorn/no-new-array -- 채널 값은 할당 전까지 빈 슬롯으로 둔다.
   readonly channelValues = new Array(this.config.numChannels);
 
   /** AVCC Reference voltage */

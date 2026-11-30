@@ -16,8 +16,8 @@ The source code is written in the [TypeScript](https://www.typescriptlang.org/) 
 extension of JavaScript.
 
 In addition, we use the following tools:
-* [prettier](https://prettier.io/) to keep the code pretty
-* [eslint](https://eslint.org/) to keep the code consistent and clean
+* [Oxfmt](https://oxc.rs/docs/guide/usage/formatter.html) (`npm run format`, `npm run format:check`)
+* [Oxlint](https://oxc.rs/docs/guide/usage/linter.html) (`npm run lint`, `npm run lint:fix`)
 * [editorconfig](https://editorconfig.org/) to keep indentation consistent across different editors
 * [jest](https://jestjs.io/) for the unit tests
 

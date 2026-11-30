@@ -12,7 +12,7 @@ import { formatTime } from './format-time';
 import './index.css';
 import { EditorHistoryUtil } from './utils/editor-history.util';
 
-let editor: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+let editor: any; // oxlint-disable-line typescript/no-explicit-any
 const BLINK_CODE = `
 // Green LED connected to LED_BUILTIN,
 // Red LED connected to pin 12. Enjoy!
@@ -31,8 +31,8 @@ void loop() {
 }`.trim();
 
 // Load Editor
-declare const window: any; // eslint-disable-line @typescript-eslint/no-explicit-any
-declare const monaco: any; // eslint-disable-line @typescript-eslint/no-explicit-any
+declare const window: any; // oxlint-disable-line typescript/no-explicit-any
+declare const monaco: any; // oxlint-disable-line typescript/no-explicit-any
 window.require.config({
   paths: { vs: 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.33.0/min/vs' },
 });

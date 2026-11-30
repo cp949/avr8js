@@ -41,7 +41,7 @@ export type USARTTransmitCallback = (value: u8) => void;
 export type USARTLineTransmitCallback = (value: string) => void;
 export type USARTConfigurationChangeCallback = () => void;
 
-/* eslint-disable @typescript-eslint/no-unused-vars */
+/* oxlint-disable eslint/no-unused-vars */
 // Register bits:
 const UCSRA_RXC = 0x80; // USART Receive Complete
 const UCSRA_TXC = 0x40; // USART Transmit Complete
@@ -69,7 +69,7 @@ const UCSRC_USBS = 0x8; // Stop Bit Select
 const UCSRC_UCSZ1 = 0x4; // Character Size 1
 const UCSRC_UCSZ0 = 0x2; // Character Size 0
 const UCSRC_UCPOL = 0x1; // Clock Polarity
-/* eslint-enable @typescript-eslint/no-unused-vars */
+/* oxlint-enable eslint/no-unused-vars */
 
 const rxMasks = {
   5: 0x1f,

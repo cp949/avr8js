@@ -27,7 +27,7 @@ export interface TWIConfig {
   TWAMR: u8;
 }
 
-/* eslint-disable @typescript-eslint/no-unused-vars */
+/* oxlint-disable eslint/no-unused-vars */
 // Register bits:
 const TWCR_TWINT = 0x80; // TWI Interrupt Flag
 const TWCR_TWEA = 0x40; // TWI Enable Acknowledge Bit
@@ -58,7 +58,7 @@ const STATUS_SLAR_NACK = 0x48;
 const STATUS_DATA_RECEIVED_ACK = 0x50;
 const STATUS_DATA_RECEIVED_NACK = 0x58;
 // TODO: add slave states
-/* eslint-enable @typescript-eslint/no-unused-vars */
+/* oxlint-enable eslint/no-unused-vars */
 
 export const twiConfig: TWIConfig = {
   twiInterrupt: 0x30,

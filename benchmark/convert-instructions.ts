@@ -1,6 +1,5 @@
 import * as fs from 'fs';
-import * as prettier from 'prettier';
-import prettierOptions from '../prettier.config';
+import { format } from 'oxfmt';
 
 const input = fs.readFileSync('src/cpu/instruction.ts', { encoding: 'utf-8' });
 let fnName = '';
@@ -23,7 +22,6 @@ function isTwoWordInstruction(opcode: number) {
   );
 }
 
-/* eslint-disable @typescript-eslint/no-unused-vars */
 `;
 const patternToFn: Array<[string, string]> = [];
 for (const line of input.split('\n')) {
@@ -69,12 +67,15 @@ export function executeInstruction(idx: number, cpu: CPU, opcode: number) {
   }
 }`;
 
-const formattedOutput = prettier.format(output, {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  ...(prettierOptions as any),
-  parser: 'babel',
-});
-
-fs.writeFileSync('benchmark/instruction-fn.ts', formattedOutput, {
-  encoding: 'utf-8',
-});
+const outputPath = 'benchmark/instruction-fn.ts';
+format(outputPath, output, { singleQuote: true })
+  .then(({ code, errors }) => {
+    if (errors.length) {
+      throw new Error(errors.map(({ message }) => message).join('\n'));
+    }
+    fs.writeFileSync(outputPath, code, 'utf8');
+  })
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
