@@ -4,7 +4,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CPU } from '../cpu/cpu';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
-import { AVRIOPort, PinOverrideMode, PinState, portBConfig, portDConfig } from './gpio';
+import {
+  AVRIOPort,
+  PinOverrideMode,
+  PinState,
+  portBConfig,
+  portCConfig,
+  portDConfig,
+} from './gpio';
 
 // CPU registers
 const SREG = 95;
@@ -360,6 +367,208 @@ describe('GPIO', () => {
 
       cpu.writeData(PCIFR, 1 << PCIE0);
       expect(cpu.data[PCIFR]).toEqual(0);
+    });
+  });
+
+  // ATmega328P 데이터시트 13.2절: PCIFn과 PCIEn이 함께 1이면 인터럽트를 요청한다. PCMSKn은 핀 선택만 한다.
+  describe('PCICR·PCMSK 쓰기와 대기 PCINT', () => {
+    const PCMSK1 = 0x6c;
+    const PCIE1 = 1;
+    const PC_INT_PCINT1 = 8;
+
+    function createPorts() {
+      const cpu = new CPU(new Uint16Array(1024));
+      const portB = new AVRIOPort(cpu, portBConfig);
+      const portC = new AVRIOPort(cpu, portCConfig);
+      const portD = new AVRIOPort(cpu, portDConfig);
+      const acceptInterrupt = () => {
+        cpu.data[SREG] = 0x80;
+        cpu.tick();
+      };
+      return { cpu, portB, portC, portD, acceptInterrupt };
+    }
+
+    it('PCMSK0 쓰기는 다른 포트의 대기 PCINT를 취소하지 않는다', () => {
+      const { cpu, portC, acceptInterrupt } = createPorts();
+      cpu.writeData(PCICR, 1 << PCIE1);
+      cpu.writeData(PCMSK1, 1 << 0);
+      portC.setPin(0, true);
+
+      cpu.writeData(PCMSK0, 1 << 0);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(PC_INT_PCINT1);
+    });
+
+    it('PCMSK0 쓰기는 PCICR에서 꺼진 인터럽트를 요청하지 않는다', () => {
+      const { cpu, portB, acceptInterrupt } = createPorts();
+      cpu.writeData(PCMSK0, 1 << PCINT3);
+      portB.setPin(PB3, true);
+
+      cpu.writeData(PCMSK0, 0xff);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(0);
+    });
+
+    it('PCIF가 선 뒤 PCICR에서 PCIE를 켜면 인터럽트가 발생한다', () => {
+      const { cpu, portB, acceptInterrupt } = createPorts();
+      cpu.writeData(PCMSK0, 1 << PCINT3);
+      portB.setPin(PB3, true);
+      expect(cpu.data[PCIFR]).toEqual(1 << PCIE0);
+
+      cpu.writeData(PCICR, 1 << PCIE0);
+      expect(cpu.data[PCICR]).toEqual(1 << PCIE0);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(PC_INT_PCINT0);
+      expect(cpu.data[PCIFR]).toEqual(0);
+    });
+
+    it('PCIE를 끄면 대기 인터럽트를 취소하고 PCIF는 유지한다', () => {
+      const { cpu, portB, acceptInterrupt } = createPorts();
+      cpu.writeData(PCICR, 1 << PCIE0);
+      cpu.writeData(PCMSK0, 1 << PCINT3);
+      portB.setPin(PB3, true);
+
+      cpu.writeData(PCICR, 0);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(0);
+      expect(cpu.data[PCIFR]).toEqual(1 << PCIE0);
+    });
+
+    it('PCICR 쓰기 하나로 모든 포트의 PCINT를 갱신한다', () => {
+      const { cpu, portB, portC, acceptInterrupt } = createPorts();
+      cpu.writeData(PCMSK0, 1 << 0);
+      cpu.writeData(PCMSK1, 1 << 0);
+      portB.setPin(0, true);
+      portC.setPin(0, true);
+
+      cpu.writeData(PCICR, (1 << PCIE0) | (1 << PCIE1));
+
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(PC_INT_PCINT0);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(PC_INT_PCINT1);
+    });
+
+    it('PCICR 쓰기는 대기 중인 INT0에 영향을 주지 않는다', () => {
+      const { cpu, portD, acceptInterrupt } = createPorts();
+      cpu.writeData(EICRA, (1 << ISC00) | (1 << ISC01));
+      cpu.writeData(EIMSK, 1 << INT0);
+      portD.setPin(PD2, true);
+
+      cpu.writeData(PCICR, 0);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(PC_INT_INT0);
+    });
+
+    it('EIMSK 쓰기는 대기 중인 PCINT에 영향을 주지 않는다', () => {
+      const { cpu, portB, acceptInterrupt } = createPorts();
+      cpu.writeData(PCICR, 1 << PCIE0);
+      cpu.writeData(PCMSK0, 1 << PCINT3);
+      portB.setPin(PB3, true);
+
+      cpu.writeData(EIMSK, 0);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(PC_INT_PCINT0);
+    });
+  });
+
+  // ATtiny85는 GIMSK 하나에 INT0(bit6)과 PCIE(bit5)가 함께 있어 PCICR과 EIMSK의 주소가 같다.
+  describe('PCICR과 EIMSK가 같은 레지스터인 장치 (ATtiny85 GIMSK)', () => {
+    const MCUCR = 0x55;
+    const GIFR = 0x5a;
+    const GIMSK = 0x5b;
+    const TINY_PCMSK = 0x35;
+    const GIMSK_INT0 = 1 << 6;
+    const GIMSK_PCIE = 1 << 5;
+    const TINY_INT0_VECTOR = 1;
+    const TINY_PCINT0_VECTOR = 2;
+
+    function createTinyPort() {
+      const cpu = new CPU(new Uint16Array(1024));
+      const port = new AVRIOPort(cpu, {
+        PIN: 0x36,
+        DDR: 0x37,
+        PORT: 0x38,
+        pinChange: {
+          PCIE: 5,
+          PCICR: GIMSK,
+          PCIFR: GIFR,
+          PCMSK: TINY_PCMSK,
+          pinChangeInterrupt: TINY_PCINT0_VECTOR,
+          mask: 0x3f,
+          offset: 0,
+        },
+        externalInterrupts: [
+          null,
+          null,
+          {
+            EICR: MCUCR,
+            EIMSK: GIMSK,
+            EIFR: GIFR,
+            index: 6,
+            iscOffset: 0,
+            interrupt: TINY_INT0_VECTOR,
+          },
+        ],
+      });
+      const acceptInterrupt = () => {
+        cpu.data[SREG] = 0x80;
+        cpu.tick();
+      };
+      return { cpu, port, acceptInterrupt };
+    }
+
+    it('PCIF가 선 뒤 GIMSK의 PCIE를 켜면 PCINT가 발생한다', () => {
+      const { cpu, port, acceptInterrupt } = createTinyPort();
+      cpu.writeData(TINY_PCMSK, 1 << 3);
+      port.setPin(3, true);
+
+      cpu.writeData(GIMSK, GIMSK_PCIE);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(TINY_PCINT0_VECTOR);
+    });
+
+    it('GIMSK의 INT0을 켜면 low 레벨 INT0이 발생한다', () => {
+      const { cpu, acceptInterrupt } = createTinyPort();
+
+      cpu.writeData(GIMSK, GIMSK_INT0);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(TINY_INT0_VECTOR);
+    });
+
+    it('GIMSK의 INT0을 끄면 대기 중인 INT0을 취소한다', () => {
+      const { cpu, port, acceptInterrupt } = createTinyPort();
+      cpu.writeData(MCUCR, 0x3); // 상승 에지
+      cpu.writeData(GIMSK, GIMSK_INT0);
+      port.setPin(2, true);
+
+      cpu.writeData(GIMSK, 0);
+      acceptInterrupt();
+
+      expect(cpu.pc).toEqual(0);
+    });
+
+    it('INT0이 대기 중일 때 PCIE를 함께 켜면 두 인터럽트가 차례로 발생한다', () => {
+      const { cpu, port, acceptInterrupt } = createTinyPort();
+      cpu.writeData(MCUCR, 0x3); // 상승 에지
+      cpu.writeData(GIMSK, GIMSK_INT0);
+      cpu.writeData(TINY_PCMSK, 1 << 2);
+      port.setPin(2, true);
+
+      cpu.writeData(GIMSK, GIMSK_INT0 | GIMSK_PCIE);
+
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(TINY_INT0_VECTOR);
+      acceptInterrupt();
+      expect(cpu.pc).toEqual(TINY_PCINT0_VECTOR);
     });
   });
 });

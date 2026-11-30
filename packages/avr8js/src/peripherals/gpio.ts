@@ -289,22 +289,13 @@ export class AVRIOPort {
         }
       : null;
     if (pinChange) {
-      const { PCIFR, PCMSK } = pinChange;
+      const { PCIFR, PCICR } = pinChange;
+      this.attachInterruptHook(PCICR, 'mask');
       cpu.writeHooks[PCIFR] = (value) => {
         for (const gpio of this.cpu.gpioPorts) {
           const { PCINT } = gpio;
           if (PCINT) {
             cpu.clearInterruptByFlag(PCINT, value);
-          }
-        }
-        return true;
-      };
-      cpu.writeHooks[PCMSK] = (value) => {
-        cpu.data[PCMSK] = value;
-        for (const gpio of this.cpu.gpioPorts) {
-          const { PCINT } = gpio;
-          if (PCINT) {
-            cpu.updateInterruptEnable(PCINT, value);
           }
         }
         return true;
@@ -456,8 +447,13 @@ export class AVRIOPort {
         cpu.data[register] = value;
       }
       for (const gpio of cpu.gpioPorts) {
+        // PCICR과 EIMSK가 한 레지스터인 장치(ATtiny85 GIMSK)가 있어 한 훅이 둘 다 처리한다.
+        // 쓴 값은 이 레지스터에 활성화 비트를 둔 인터럽트에만 적용한다.
+        if (registerType === 'mask' && gpio.PCINT?.enableRegister === register) {
+          cpu.updateInterruptEnable(gpio.PCINT, value);
+        }
         for (const external of gpio.externalInts) {
-          if (external && registerType === 'mask') {
+          if (external && registerType === 'mask' && external.enableRegister === register) {
             cpu.updateInterruptEnable(external, value);
           }
           if (external && !external.constant && registerType === 'flag') {
