@@ -7,6 +7,7 @@ import { avrInstruction } from '../cpu/instruction';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
 import { AVRIOPort, PinOverrideMode, portBConfig, portDConfig } from './gpio';
 import { AVRTimer, timer0Config, timer1Config, timer2Config } from './timer';
+import { ATtinyTimer1, attinyTimer1Config } from './timer-attiny';
 
 // CPU registers
 const R1 = 1;
@@ -81,6 +82,62 @@ const T0 = 4; // PD4 on ATmega328p
 const nopOpCode = '0000';
 
 describe('timer', () => {
+  it.each([
+    {
+      name: 'AVR Timer0',
+      create: (cpu: CPU) => new AVRTimer(cpu, timer0Config),
+      control: TCCR0B,
+      counter: TCNT0,
+      compare: OCR0A,
+      flags: TIFR0,
+      compareFlag: OCF0A,
+      slowClock: CS01,
+    },
+    {
+      name: 'ATtiny Timer1',
+      create: (cpu: CPU) => new ATtinyTimer1(cpu, attinyTimer1Config),
+      control: attinyTimer1Config.TCCR1,
+      counter: attinyTimer1Config.TCNT1,
+      compare: attinyTimer1Config.OCR1A,
+      flags: attinyTimer1Config.TIFR,
+      compareFlag: attinyTimer1Config.OCF1A,
+      slowClock: 4,
+    },
+  ])(
+    '$name의 잔여 사이클, 분주기 전환, TCNT 쓰기 순서를 유지한다',
+    ({ create, control, counter, compare, flags, compareFlag, slowClock }) => {
+      const cpu = new CPU(new Uint16Array(8));
+      create(cpu);
+      const tickAt = (cycles: number) => {
+        cpu.cycles = cycles;
+        cpu.tick();
+      };
+
+      cpu.writeData(compare, 2);
+      cpu.writeData(control, slowClock);
+      tickAt(1);
+      tickAt(12);
+      tickAt(16);
+      expect(cpu.readData(flags) & compareFlag).toBe(0);
+      tickAt(17);
+      expect(cpu.readData(flags) & compareFlag).toBe(compareFlag);
+
+      tickAt(22);
+      cpu.writeData(control, 1);
+      tickAt(25);
+      expect(cpu.readData(counter)).toBe(3);
+
+      cpu.writeData(flags, compareFlag);
+      cpu.writeData(compare, 0x21);
+      cpu.writeData(counter, 0x20);
+      tickAt(26);
+      expect(cpu.readData(counter)).toBe(0x20);
+      expect(cpu.readData(flags) & compareFlag).toBe(0);
+      tickAt(27);
+      expect(cpu.readData(flags) & compareFlag).toBe(compareFlag);
+    },
+  );
+
   it.each([false, true])('TIFR0에서 A만 지우면 B 플래그와 인터럽트가 남는다 (SBI: %s)', (sbi) => {
     const cpu = new CPU(new Uint16Array(8));
     new AVRTimer(cpu, timer0Config);
@@ -1054,6 +1111,34 @@ describe('timer', () => {
       expect(cpu.cycles).toEqual(2);
     });
 
+    it('채널 C는 TIMSK 쓰기로 재평가하지 않고 TIFR 쓰기로 지운다', () => {
+      const cpu = new CPU(new Uint16Array(8));
+      const channelC = {
+        address: 0x24,
+        flagRegister: TIFR1,
+        flagMask: 1 << 3,
+        enableRegister: TIMSK1,
+        enableMask: 1 << 3,
+      };
+      new AVRTimer(cpu, {
+        ...timer1Config,
+        OCRC: 0x8c,
+        compCInterrupt: channelC.address,
+        OCFC: channelC.flagMask,
+        OCIEC: channelC.enableMask,
+      });
+
+      cpu.setInterruptFlag(channelC);
+      cpu.writeData(TIMSK1, channelC.enableMask);
+      expect(cpu.nextInterrupt).toBe(-1);
+
+      cpu.setInterruptFlag(channelC);
+      expect(cpu.nextInterrupt).toBe(channelC.address);
+      cpu.writeData(TIFR1, channelC.flagMask);
+      expect(cpu.readData(TIFR1)).toBe(0);
+      expect(cpu.nextInterrupt).toBe(-1);
+    });
+
     it('should generate an overflow interrupt if timer overflows and interrupts enabled', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       new AVRTimer(cpu, timer1Config);
@@ -1341,6 +1426,29 @@ describe('timer', () => {
   });
 
   describe('External clock', () => {
+    it('외부 클록에서 내부 클록으로 전환하면 이후 에지는 세지 않는다', () => {
+      const cpu = new CPU(new Uint16Array(8));
+      const port = new AVRIOPort(cpu, portDConfig);
+      new AVRTimer(cpu, timer0Config);
+
+      cpu.writeData(TCCR0B, CS02 | CS01 | CS00);
+      cpu.cycles = 1;
+      cpu.tick();
+      port.setPin(T0, true);
+      port.setPin(T0, false);
+      expect(cpu.readData(TCNT0)).toBe(1);
+
+      cpu.writeData(TCCR0B, CS00);
+      cpu.cycles = 2;
+      cpu.tick();
+      port.setPin(T0, true);
+      expect(cpu.readData(TCNT0)).toBe(1);
+
+      cpu.cycles = 3;
+      cpu.tick();
+      expect(cpu.readData(TCNT0)).toBe(2);
+    });
+
     it('should count on the falling edge of T0 when CS=110', () => {
       const cpu = new CPU(new Uint16Array(0x1000));
       const port = new AVRIOPort(cpu, portDConfig);

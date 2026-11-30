@@ -80,9 +80,10 @@ describe('ATtiny Timer1', () => {
     expect(steps).toEqual([[PinState.High, PinState.Low, 0], ...period.slice(1), ...period]);
   });
 
-  it.each([false, true])(
-    'TIFR에서 Timer1 A만 지우고 다른 플래그와 인터럽트를 보존한다 (Timer0: %s)',
-    (shared) => {
+  it.each(['Timer1 단독', 'Timer0 먼저', 'Timer1 먼저'])(
+    '%s 구성에서 공유 인터럽트 플래그와 대기 상태를 각각 갱신한다',
+    (order) => {
+      const shared = order !== 'Timer1 단독';
       const cpu = new CPU(new Uint16Array(8));
       const timer0 = {
         ...timer0Config,
@@ -95,10 +96,15 @@ describe('ATtiny Timer1', () => {
         OCIEA: 0x10,
         OCIEB: 0x08,
       };
-      if (shared) {
+      if (order === 'Timer1 먼저') {
+        new ATtinyTimer1(cpu, attinyTimer1Config);
         new AVRTimer(cpu, timer0);
+      } else {
+        if (shared) {
+          new AVRTimer(cpu, timer0);
+        }
+        new ATtinyTimer1(cpu, attinyTimer1Config);
       }
-      new ATtinyTimer1(cpu, attinyTimer1Config);
       const compareA = {
         address: attinyTimer1Config.compAInterrupt,
         flagRegister: TIFR,
@@ -112,11 +118,20 @@ describe('ATtiny Timer1', () => {
         flagMask: shared ? timer0.OCFA : OCF1B,
         enableMask: shared ? timer0.OCIEA : attinyTimer1Config.OCIE1B,
       };
-      cpu.writeData(TIMSK, compareA.enableMask | otherCompare.enableMask);
       cpu.setInterruptFlag(compareA);
       cpu.setInterruptFlag(otherCompare);
-      cpu.writeData(TIFR, OCF1A);
+      expect(cpu.nextInterrupt).toBe(-1);
 
+      cpu.writeData(TIMSK, compareA.enableMask);
+      expect(cpu.readData(TIMSK)).toBe(compareA.enableMask);
+      expect(cpu.nextInterrupt).toBe(compareA.address);
+
+      cpu.writeData(TIMSK, otherCompare.enableMask);
+      expect(cpu.nextInterrupt).toBe(otherCompare.address);
+      expect(cpu.readData(TIFR)).toBe(compareA.flagMask | otherCompare.flagMask);
+
+      cpu.writeData(TIMSK, compareA.enableMask | otherCompare.enableMask);
+      cpu.writeData(TIFR, OCF1A);
       expect(cpu.readData(TIFR)).toBe(otherCompare.flagMask);
       expect(cpu.nextInterrupt).toBe(otherCompare.address);
     },

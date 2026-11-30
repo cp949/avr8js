@@ -9,6 +9,8 @@
 
 import { AVRInterruptConfig, CPU, CPUMemoryHook } from '../cpu/cpu';
 import { PinOverrideMode } from './gpio';
+import { TimerClock } from './timer-clock';
+import { registerTimerInterrupts } from './timer-interrupts';
 
 type u8 = number;
 type u16 = number;
@@ -100,15 +102,13 @@ export const attinyTimer1Config: ATtinyTimer1Config = {
 };
 
 export class ATtinyTimer1 {
-  private lastCycle = 0;
+  private readonly clock: TimerClock<number>;
   private tcnt = 0;
   private tcntNext = 0;
   private tcntUpdated = false;
   private ocrA = 0;
   private ocrB = 0;
   private ocrC = 0;
-  private divider = 0;
-  private updateDivider = false;
 
   private readonly OVF: AVRInterruptConfig = {
     address: this.config.ovfInterrupt,
@@ -138,7 +138,18 @@ export class ATtinyTimer1 {
     private cpu: CPU,
     private config: ATtinyTimer1Config,
   ) {
-    const { TCCR1, GTCCR, TCNT1, OCR1A, OCR1B, OCR1C, TIFR, TIMSK } = config;
+    this.clock = new TimerClock(
+      cpu,
+      () => this.count,
+      () => this.CS,
+      () => this.config.dividers,
+      (_selection, divider, previousDivider) => {
+        if (divider && !previousDivider && this.tcnt === 0) {
+          this.updatePwmBottom();
+        }
+      },
+    );
+    const { TCCR1, GTCCR, TCNT1, OCR1A, OCR1B, OCR1C } = config;
 
     cpu.readHooks[TCNT1] = () => {
       this.count(false);
@@ -148,8 +159,8 @@ export class ATtinyTimer1 {
     cpu.writeHooks[TCNT1] = (value: number) => {
       this.tcntNext = value;
       this.tcntUpdated = true;
-      cpu.updateClockEvent(this.count, 0);
-      if (this.divider) {
+      this.clock.expediteCount();
+      if (this.clock.currentDivider) {
         this.timerUpdated(this.tcntNext, this.tcntNext);
       }
     };
@@ -166,9 +177,7 @@ export class ATtinyTimer1 {
 
     cpu.writeHooks[TCCR1] = (value: number) => {
       cpu.data[TCCR1] = value;
-      this.updateDivider = true;
-      cpu.clearClockEvent(this.count);
-      cpu.addClockEvent(this.count, 0);
+      this.clock.requestDividerUpdate();
       this.updateCompConfig();
       return true;
     };
@@ -183,7 +192,7 @@ export class ATtinyTimer1 {
         this.forceCompare('B');
       }
       if (value & PSR1) {
-        this.lastCycle = this.cpu.cycles;
+        this.clock.resetPrescaler();
       }
       value &= ~(FOC1A | FOC1B | PSR1);
 
@@ -197,26 +206,9 @@ export class ATtinyTimer1 {
       return true;
     };
 
-    // TIFR/TIMSK are shared with Timer0 — chain with existing hooks
-    const prevTifrHook = cpu.writeHooks[TIFR] as CPUMemoryHook | undefined;
-    cpu.writeHooks[TIFR] = (value: number, oldValue: number, addr: number, mask: number) => {
-      prevTifrHook?.(value, oldValue, addr, mask);
-      const flags = value & mask;
-      cpu.clearInterruptByFlag(this.OVF, flags);
-      cpu.clearInterruptByFlag(this.OCFA, flags);
-      cpu.clearInterruptByFlag(this.OCFB, flags);
-      return true;
-    };
-
-    const prevTimskHook = cpu.writeHooks[TIMSK] as CPUMemoryHook | undefined;
-    cpu.writeHooks[TIMSK] = (value: number, oldValue: number, addr: number, mask: number) => {
-      if (prevTimskHook) {
-        prevTimskHook(value, oldValue, addr, mask);
-      }
-      cpu.updateInterruptEnable(this.OVF, value);
-      cpu.updateInterruptEnable(this.OCFA, value);
-      cpu.updateInterruptEnable(this.OCFB, value);
-    };
+    registerTimerInterrupts(cpu, [this.OVF, this.OCFA, this.OCFB], {
+      preserveExistingHooks: true,
+    });
   }
 
   private get tccr1() {
@@ -260,13 +252,10 @@ export class ATtinyTimer1 {
   }
 
   count = (reschedule = true) => {
-    const { divider, lastCycle, cpu } = this;
-    const { cycles } = cpu;
-    const delta = cycles - lastCycle;
-
-    if (divider && delta >= divider) {
-      const counterDelta = Math.floor(delta / divider);
-      this.lastCycle += counterDelta * divider;
+    const { clock, cpu } = this;
+    const divider = clock.currentDivider;
+    const counterDelta = clock.consumeElapsedTicks();
+    if (counterDelta) {
       const val = this.tcnt;
       const top = this.TOP;
       if (this.pwmA || this.pwmB) {
@@ -291,24 +280,7 @@ export class ATtinyTimer1 {
       this.tcntUpdated = false;
     }
 
-    if (this.updateDivider) {
-      const cs = this.CS;
-      const newDivider = this.config.dividers[cs] ?? 0;
-      this.lastCycle = newDivider ? this.cpu.cycles : 0;
-      this.updateDivider = false;
-      this.divider = newDivider;
-      if (newDivider) {
-        if (!divider && this.tcnt === 0) {
-          this.updatePwmBottom();
-        }
-        cpu.addClockEvent(this.count, this.lastCycle + newDivider - cpu.cycles);
-      }
-      return;
-    }
-
-    if (reschedule && divider) {
-      cpu.addClockEvent(this.count, this.lastCycle + divider - cpu.cycles);
-    }
+    clock.finishCount(reschedule, divider);
   };
 
   private countPwm(value: number, delta: number, top: number) {

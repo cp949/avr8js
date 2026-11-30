@@ -11,6 +11,8 @@
 
 import { AVRInterruptConfig, CPU } from '../cpu/cpu';
 import { AVRIOPort, PinOverrideMode, portBConfig, portDConfig } from './gpio';
+import { TimerClock } from './timer-clock';
+import { registerTimerInterrupts } from './timer-interrupts';
 
 const timer01Dividers = {
   0: 0,
@@ -287,7 +289,7 @@ const FOCC = 1 << 5;
 
 export class AVRTimer {
   private readonly MAX = this.config.bits === 16 ? 0xffff : 0xff;
-  private lastCycle = 0;
+  private readonly clock: TimerClock<AVRTimer['CS']>;
   private ocrA: u16 = 0;
   private nextOcrA: u16 = 0;
   private ocrB: u16 = 0;
@@ -306,9 +308,7 @@ export class AVRTimer {
   private compB: CompBitsValue;
   private compC: CompBitsValue;
   private tcntUpdated = false;
-  private updateDivider = false;
   private countingUp = true;
-  private divider = 0;
   private externalClockPort?: AVRIOPort;
   private externalClockRisingEdge = false;
 
@@ -349,6 +349,13 @@ export class AVRTimer {
     private cpu: CPU,
     private config: AVRTimerConfig,
   ) {
+    this.clock = new TimerClock(
+      cpu,
+      () => this.count,
+      () => this.CS,
+      () => this.config.dividers,
+      (selection, divider) => this.updateExternalClock(selection, divider),
+    );
     this.updateWGMConfig();
     this.cpu.readHooks[config.TCNT] = (addr: u8) => {
       this.count(false);
@@ -362,8 +369,8 @@ export class AVRTimer {
       this.tcntNext = (this.highByteTemp << 8) | value;
       this.countingUp = true;
       this.tcntUpdated = true;
-      this.cpu.updateClockEvent(this.count, 0);
-      if (this.divider) {
+      this.clock.expediteCount();
+      if (this.clock.currentDivider) {
         this.timerUpdated(this.tcntNext, this.tcntNext);
       }
     };
@@ -418,9 +425,7 @@ export class AVRTimer {
         value &= ~(FOCA | FOCB);
       }
       this.cpu.data[config.TCCRB] = value;
-      this.updateDivider = true;
-      this.cpu.clearClockEvent(this.count);
-      this.cpu.addClockEvent(this.count, 0);
+      this.clock.requestDividerUpdate();
       this.updateWGMConfig();
       return true;
     };
@@ -429,24 +434,13 @@ export class AVRTimer {
         this.checkForceCompare(value);
       };
     }
-    cpu.writeHooks[config.TIFR] = (value, _oldValue, _addr, mask) => {
-      const flags = value & mask;
-      this.cpu.clearInterruptByFlag(this.OVF, flags);
-      this.cpu.clearInterruptByFlag(this.OCFA, flags);
-      this.cpu.clearInterruptByFlag(this.OCFB, flags);
-      this.cpu.clearInterruptByFlag(this.OCFC, flags);
-      return true;
-    };
-    cpu.writeHooks[config.TIMSK] = (value) => {
-      this.cpu.updateInterruptEnable(this.OVF, value);
-      this.cpu.updateInterruptEnable(this.OCFA, value);
-      this.cpu.updateInterruptEnable(this.OCFB, value);
-    };
+    registerTimerInterrupts(cpu, [this.OVF, this.OCFA, this.OCFB], {
+      clearOnly: [this.OCFC],
+    });
   }
 
   reset() {
-    this.divider = 0;
-    this.lastCycle = 0;
+    this.clock.reset();
     this.ocrA = 0;
     this.nextOcrA = 0;
     this.ocrB = 0;
@@ -458,7 +452,6 @@ export class AVRTimer {
     this.tcntNext = 0;
     this.tcntUpdated = false;
     this.countingUp = false;
-    this.updateDivider = true;
   }
 
   get TCCRA() {
@@ -554,12 +547,10 @@ export class AVRTimer {
   }
 
   count = (reschedule = true, external = false) => {
-    const { divider, lastCycle, cpu } = this;
-    const { cycles } = cpu;
-    const delta = cycles - lastCycle;
-    if ((divider && delta >= divider) || external) {
-      const counterDelta = external ? 1 : Math.floor(delta / divider);
-      this.lastCycle += counterDelta * divider;
+    const { clock, cpu } = this;
+    const divider = clock.currentDivider;
+    const counterDelta = clock.consumeElapsedTicks(external);
+    if (counterDelta) {
       const val = this.tcnt;
       const { timerMode, TOP } = this;
       const phasePwm = timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect;
@@ -612,35 +603,26 @@ export class AVRTimer {
         this.ocrC = this.nextOcrC;
       }
     }
-    if (this.updateDivider) {
-      const { CS } = this;
-      const { externalClockPin } = this.config;
-      const newDivider = this.config.dividers[CS];
-      this.lastCycle = newDivider ? this.cpu.cycles : 0;
-      this.updateDivider = false;
-      this.divider = newDivider;
-      if (this.config.externalClockPort && !this.externalClockPort) {
-        this.externalClockPort = this.cpu.gpioByPort[this.config.externalClockPort];
-      }
-      if (this.externalClockPort) {
-        this.externalClockPort.externalClockListeners[externalClockPin] = null;
-      }
-      if (newDivider) {
-        cpu.addClockEvent(this.count, this.lastCycle + newDivider - cpu.cycles);
-      } else if (
-        this.externalClockPort &&
-        (CS === ExternalClockMode.FallingEdge || CS === ExternalClockMode.RisingEdge)
+    clock.finishCount(reschedule, divider);
+  };
+
+  private updateExternalClock(selection: number, divider: number) {
+    const { externalClockPort, externalClockPin } = this.config;
+    if (externalClockPort && !this.externalClockPort) {
+      this.externalClockPort = this.cpu.gpioByPort[externalClockPort];
+    }
+    if (this.externalClockPort) {
+      this.externalClockPort.externalClockListeners[externalClockPin] = null;
+      if (
+        !divider &&
+        (selection === ExternalClockMode.FallingEdge || selection === ExternalClockMode.RisingEdge)
       ) {
         this.externalClockPort.externalClockListeners[externalClockPin] =
           this.externalClockCallback;
-        this.externalClockRisingEdge = CS === ExternalClockMode.RisingEdge;
+        this.externalClockRisingEdge = selection === ExternalClockMode.RisingEdge;
       }
-      return;
     }
-    if (reschedule && divider) {
-      cpu.addClockEvent(this.count, this.lastCycle + divider - cpu.cycles);
-    }
-  };
+  }
 
   private externalClockCallback = (value: boolean) => {
     if (value === this.externalClockRisingEdge) {
