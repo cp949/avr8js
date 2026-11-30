@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -68,7 +68,39 @@ try {
   const cpu = new CPU(new Uint16Array([0]));
   avrInstruction(cpu);
   assert.equal(cpu.cycles, 1);
-  console.log('avr8js tarball 설치, 진입점, 라이선스와 CJS 실행 확인');
+
+  // 게시되는 선언 파일을 검사하려고 설치한 패키지를 기준으로 컴파일한다.
+  copyFileSync(
+    new URL('./package-types-consumer.ts', import.meta.url),
+    join(temporaryDir, 'consumer.ts'),
+  );
+  writeFileSync(
+    join(temporaryDir, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        target: 'es2022',
+        module: 'esnext',
+        moduleResolution: 'bundler',
+        lib: ['es2022'],
+        types: [],
+      },
+      files: ['consumer.ts'],
+    }),
+  );
+  const workspaceRequire = createRequire(join(packageDir, 'package.json'));
+  const typescriptManifest = workspaceRequire.resolve('typescript/package.json');
+  const tsc = join(dirname(typescriptManifest), workspaceRequire(typescriptManifest).bin.tsc);
+  try {
+    execFileSync(process.execPath, [tsc, '-p', 'tsconfig.json'], {
+      cwd: temporaryDir,
+      stdio: 'pipe',
+    });
+  } catch (error) {
+    assert.fail(`공개 진입점 타입 검사 실패:\n${error.stdout}${error.stderr}`);
+  }
+  console.log('avr8js tarball 설치, 진입점, 라이선스, CJS 실행과 공개 타입 확인');
 } finally {
   rmSync(temporaryDir, { recursive: true, force: true });
 }

@@ -2,7 +2,14 @@
 // Copyright (c) Uri Shaked and contributors
 
 export { CPU } from './cpu/cpu';
-export type { CPUMemoryHook, CPUMemoryHooks } from './cpu/cpu';
+export type {
+  AVRClockEventCallback,
+  AVRInterruptConfig,
+  CPUMemoryHook,
+  CPUMemoryHooks,
+  CPUMemoryReadHook,
+  CPUMemoryReadHooks,
+} from './cpu/cpu';
 export { avrInstruction } from './cpu/instruction';
 export { avrInterrupt } from './cpu/interrupt';
 export {
@@ -41,16 +48,23 @@ export type {
   AVRExternalInterrupt,
   AVRPinChangeInterrupt,
   AVRPortConfig,
+  ExternalClockListener,
   GPIOListener,
 } from './peripherals/gpio';
 export { AVRSPI, spiConfig } from './peripherals/spi';
-export type { SPIConfig, SPITransferCallback } from './peripherals/spi';
+export type { SPIByteTransferCallback, SPIConfig, SPITransferCallback } from './peripherals/spi';
 export { AVRTimer, timer0Config, timer1Config, timer2Config } from './peripherals/timer';
 export type { AVRTimerConfig } from './peripherals/timer';
 export { ATtinyTimer1, attinyTimer1Config } from './peripherals/timer-attiny';
 export type { ATtinyTimer1Config } from './peripherals/timer-attiny';
 export * from './peripherals/twi';
 export { AVRUSART, usart0Config } from './peripherals/usart';
+export type {
+  USARTConfig,
+  USARTConfigurationChangeCallback,
+  USARTLineTransmitCallback,
+  USARTTransmitCallback,
+} from './peripherals/usart';
 export { AVRUSI } from './peripherals/usi';
 export { AVRWatchdog, watchdogConfig } from './peripherals/watchdog';
 export type { WatchdogConfig } from './peripherals/watchdog';
