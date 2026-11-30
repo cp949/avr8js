@@ -95,6 +95,7 @@ describe('avrInstruction', () => {
     expect(cpu.pc).toEqual(1);
     expect(cpu.cycles).toEqual(1);
     expect(cpu.data[r0]).toEqual(0);
+    // 명령어 매뉴얼 ADC H = Rd3·Rr3 + Rr3·R3' + R3'·Rd3. 0x0a+0xf5+1=0x00: Rd3=1, R3=0
     expect(cpu.data[SREG]).toEqual(SREG_H | SREG_Z | SREG_C);
   });
 
@@ -106,6 +107,7 @@ describe('avrInstruction', () => {
     expect(cpu.pc).toEqual(1);
     expect(cpu.cycles).toEqual(1);
     expect(cpu.data[r0]).toEqual(0);
+    // 명령어 매뉴얼 ADD H = Rd3·Rr3 + Rr3·R3' + R3'·Rd3. 0x0b+0xf5=0x00: Rd3=1, R3=0
     expect(cpu.data[SREG]).toEqual(SREG_H | SREG_Z | SREG_C);
   });
 
@@ -130,6 +132,7 @@ describe('avrInstruction', () => {
     expect(cpu.pc).toEqual(1);
     expect(cpu.cycles).toEqual(1);
     expect(cpu.data[r0]).toEqual(0);
+    // 명령어 매뉴얼 ADD H = Rd3·Rr3 + Rr3·R3' + R3'·Rd3. 0x0b+0xf5=0x00: Rd3=1, R3=0
     expect(cpu.data[SREG]).toEqual(SREG_H | SREG_Z | SREG_C);
   });
 
@@ -257,6 +260,7 @@ describe('avrInstruction', () => {
     avrInstruction(cpu);
     expect(cpu.pc).toEqual(1);
     expect(cpu.cycles).toEqual(1);
+    // 명령어 매뉴얼 CPC H = Rd3'·Rr3 + Rr3·R3 + R3·Rd3'. 0x00-0x00-1=0xff: Rd3=0, R3=1
     expect(cpu.data[SREG]).toEqual(SREG_I | SREG_H | SREG_S | SREG_N | SREG_C);
   });
 
@@ -266,6 +270,7 @@ describe('avrInstruction', () => {
     avrInstruction(cpu);
     expect(cpu.pc).toEqual(1);
     expect(cpu.cycles).toEqual(1);
+    // 명령어 매뉴얼 CPI H = Rd3'·K3 + K3·R3 + R3·Rd3'. 0x08-0x09=0xff: Rd3=1, K3=1, R3=1
     expect(cpu.data[SREG]).toEqual(SREG_H | SREG_S | SREG_N | SREG_C);
   });
 
@@ -768,7 +773,8 @@ describe('avrInstruction', () => {
     expect(cpu.pc).toEqual(1);
     expect(cpu.cycles).toEqual(1);
     expect(cpu.data[20]).toEqual(0xaa);
-    expect(cpu.data[SREG]).toEqual(SREG_S | SREG_N | SREG_C);
+    // 명령어 매뉴얼 NEG H = R3 + Rd3. 0x00-0x56=0xaa: R3=1
+    expect(cpu.data[SREG]).toEqual(SREG_H | SREG_S | SREG_N | SREG_C);
   });
 
   it('should execute `NOP` instruction', () => {
@@ -950,6 +956,7 @@ describe('avrInstruction', () => {
     expect(cpu.pc).toEqual(1);
     expect(cpu.cycles).toEqual(1);
     expect(cpu.data[r0]).toEqual(245);
+    // 명령어 매뉴얼 SBC H = Rd3'·Rr3 + Rr3·R3 + R3·Rd3'. 0x00-0x0a-1=0xf5: Rd3=0, Rr3=1
     expect(cpu.data[SREG]).toEqual(SREG_H | SREG_S | SREG_N | SREG_C);
   });
 
@@ -960,6 +967,7 @@ describe('avrInstruction', () => {
     avrInstruction(cpu);
     expect(cpu.pc).toEqual(1);
     expect(cpu.cycles).toEqual(1);
+    // 명령어 매뉴얼 SBCI H = Rd3'·K3 + K3·R3 + R3·Rd3'. 0x03-0x03-1=0xff: Rd3=0, R3=1
     expect(cpu.data[SREG]).toEqual(SREG_I | SREG_H | SREG_S | SREG_N | SREG_C);
   });
 
@@ -1004,6 +1012,19 @@ describe('avrInstruction', () => {
    * SBIW, SBR, SBRC, SBRS, SEC, SEH, SEI, SEN, SER, SES, SET, SEV, SEZ,
    * SLEEP, SPM, SPM #2
    */
+
+  // 명령어 매뉴얼 SBIW의 SREG 표: H는 영향받지 않는다(–).
+  it.each([
+    ['설정된', 0x0001, SREG_H, SREG_H | SREG_Z],
+    ['해제된', 0x0000, 0, SREG_S | SREG_N | SREG_C],
+  ])('SBIW는 %s H 플래그를 그대로 둔다', (_state, value, initialSreg, expectedSreg) => {
+    loadProgram('SBIW r24, 1');
+    cpu.dataView.setUint16(r24, value, true);
+    cpu.data[SREG] = initialSreg;
+    avrInstruction(cpu);
+    expect(cpu.dataView.getUint16(r24, true)).toEqual((value - 1) & 0xffff);
+    expect(cpu.data[SREG]).toEqual(expectedSreg);
+  });
 
   it('should execute `ST X, r1` instruction', () => {
     loadProgram('ST X, r1');
@@ -1147,7 +1168,8 @@ describe('avrInstruction', () => {
     expect(cpu.pc).toEqual(1);
     expect(cpu.cycles).toEqual(1);
     expect(cpu.data[r0]).toEqual(246);
-    expect(cpu.data[SREG]).toEqual(SREG_S | SREG_N | SREG_C);
+    // 명령어 매뉴얼 SUB H = Rd3'·Rr3 + Rr3·R3 + R3·Rd3'. 0x00-0x0a=0xf6: Rd3=0, Rr3=1
+    expect(cpu.data[SREG]).toEqual(SREG_H | SREG_S | SREG_N | SREG_C);
   });
 
   /**
