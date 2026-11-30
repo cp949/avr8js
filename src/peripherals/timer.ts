@@ -429,11 +429,12 @@ export class AVRTimer {
         this.checkForceCompare(value);
       };
     }
-    cpu.writeHooks[config.TIFR] = (value) => {
-      this.cpu.data[config.TIFR] = value;
-      this.cpu.clearInterruptByFlag(this.OVF, value);
-      this.cpu.clearInterruptByFlag(this.OCFA, value);
-      this.cpu.clearInterruptByFlag(this.OCFB, value);
+    cpu.writeHooks[config.TIFR] = (value, _oldValue, _addr, mask) => {
+      const flags = value & mask;
+      this.cpu.clearInterruptByFlag(this.OVF, flags);
+      this.cpu.clearInterruptByFlag(this.OCFA, flags);
+      this.cpu.clearInterruptByFlag(this.OCFB, flags);
+      this.cpu.clearInterruptByFlag(this.OCFC, flags);
       return true;
     };
     cpu.writeHooks[config.TIMSK] = (value) => {

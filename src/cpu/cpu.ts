@@ -47,7 +47,11 @@ export class CPU {
   readonly data: Uint8Array = new Uint8Array(this.sramBytes + registerSpace);
   readonly data16 = new Uint16Array(this.data.buffer);
   readonly dataView = new DataView(this.data.buffer);
-  readonly progBytes = new Uint8Array(this.progMem.buffer);
+  readonly progBytes = new Uint8Array(
+    this.progMem.buffer,
+    this.progMem.byteOffset,
+    this.progMem.byteLength,
+  );
   readonly readHooks: CPUMemoryReadHooks = [];
   readonly writeHooks: CPUMemoryHooks = [];
   private readonly pendingInterrupts: (AVRInterruptConfig | null)[] = new Array(MAX_INTERRUPTS);
@@ -253,8 +257,8 @@ export class CPU {
   tick() {
     const { nextClockEvent } = this;
     if (nextClockEvent && nextClockEvent.cycles <= this.cycles) {
-      nextClockEvent.callback();
       this.nextClockEvent = nextClockEvent.next;
+      nextClockEvent.callback();
       if (this.clockEventPool.length < 10) {
         this.clockEventPool.push(nextClockEvent);
       }

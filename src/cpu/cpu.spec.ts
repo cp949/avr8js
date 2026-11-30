@@ -4,6 +4,27 @@ import { AVRClockEventCallback, CPU } from './cpu';
 type ITestEvent = [number, number]; // Expected cycles, actual cycles
 
 describe('cpu', () => {
+  it('프로그램 메모리 뷰가 64K 워드를 넘을 때만 22비트 PC를 사용한다', () => {
+    const backing = new Uint16Array(0x10002);
+    expect(new CPU(backing.subarray(1, -1)).pc22Bits).toBe(false);
+    expect(new CPU(backing.subarray(1)).pc22Bits).toBe(true);
+  });
+
+  it('콜백에서 리셋한 뒤 새로 예약한 이벤트만 실행한다', () => {
+    const cpu = new CPU(new Uint16Array(1));
+    const calls: string[] = [];
+    cpu.addClockEvent(() => {
+      cpu.reset();
+      cpu.addClockEvent(() => calls.push('new'), 1);
+    }, 1);
+    cpu.addClockEvent(() => calls.push('pending'), 3);
+
+    for (cpu.cycles = 1; cpu.cycles <= 3; cpu.cycles++) {
+      cpu.tick();
+    }
+    expect(calls).toEqual(['new']);
+  });
+
   it('should set initial value of SP to the last byte of internal SRAM', () => {
     const cpu = new CPU(new Uint16Array(1024), 0x1000);
     expect(cpu.SP).toEqual(0x10ff);

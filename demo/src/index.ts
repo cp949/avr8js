@@ -96,14 +96,14 @@ async function compileAndRun() {
     compilerOutputText.textContent = result.stderr || result.stdout;
     if (result.hex) {
       compilerOutputText.textContent += '\nProgram running...';
-      stopButton.removeAttribute('disabled');
       executeProgram(result.hex);
+      stopButton.removeAttribute('disabled');
     } else {
       runButton.removeAttribute('disabled');
+      revertButton.removeAttribute('disabled');
     }
   } catch (err) {
-    runButton.removeAttribute('disabled');
-    revertButton.removeAttribute('disabled');
+    stopCode();
     alert('Failed: ' + err);
   } finally {
     statusLabel.textContent = '';

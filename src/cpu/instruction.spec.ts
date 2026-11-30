@@ -46,6 +46,20 @@ const SREG_H = 0b00100000;
 const SREG_I = 0b10000000;
 
 describe('avrInstruction', () => {
+  it.each([
+    ['LPM', 0x95c8],
+    ['ELPM', 0x95d8],
+  ])('%s은 프로그램 메모리 뷰의 시작을 기준으로 읽는다', (_name, opcode) => {
+    const program = new Uint16Array([0x1234, opcode, 0xabcd, 0x5678]);
+    const viewCPU = new CPU(program.subarray(1, 3));
+    viewCPU.dataView.setUint16(Z, 2, true);
+
+    avrInstruction(viewCPU);
+
+    expect(viewCPU.data[r0]).toBe(0xcd);
+    expect(viewCPU.progBytes.byteLength).toBe(4);
+  });
+
   let cpu: CPU;
 
   beforeEach(() => {

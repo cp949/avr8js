@@ -31,6 +31,26 @@ const WDIE = 1 << 6;
 const INT_WDT = 0xc;
 
 describe('Watchdog', () => {
+  it('워치독 리셋 전에 예약한 이벤트는 리셋 이후 실행하지 않는다', () => {
+    const cpu = new CPU(new Uint16Array(8));
+    const clock = new AVRClock(cpu, 16e6, clockConfig);
+    new AVRWatchdog(cpu, watchdogConfig, clock);
+    cpu.pc = 7;
+    cpu.writeData(WDTCSR, WDCE | WDE);
+    cpu.writeData(WDTCSR, WDE);
+
+    let calls = 0;
+    cpu.addClockEvent(() => calls++, 256001);
+    cpu.cycles = 256000;
+    cpu.tick();
+    expect(cpu.pc).toBe(0);
+    expect(cpu.readData(MCUSR) & WDRF).toBe(WDRF);
+
+    cpu.cycles++;
+    cpu.tick();
+    expect(calls).toBe(0);
+  });
+
   it('should correctly calculate the prescaler from WDTCSR', () => {
     const cpu = new CPU(new Uint16Array(1024));
     const clock = new AVRClock(cpu, 16e6, clockConfig);

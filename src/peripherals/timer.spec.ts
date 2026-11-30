@@ -3,6 +3,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { CPU } from '../cpu/cpu';
+import { avrInstruction } from '../cpu/instruction';
 import { asmProgram, TestProgramRunner } from '../utils/test-utils';
 import { AVRIOPort, PinOverrideMode, portBConfig, portDConfig } from './gpio';
 import { AVRTimer, timer0Config, timer1Config, timer2Config } from './timer';
@@ -80,6 +81,31 @@ const T0 = 4; // PD4 on ATmega328p
 const nopOpCode = '0000';
 
 describe('timer', () => {
+  it.each([false, true])('TIFR0에서 A만 지우면 B 플래그와 인터럽트가 남는다 (SBI: %s)', (sbi) => {
+    const cpu = new CPU(new Uint16Array(8));
+    new AVRTimer(cpu, timer0Config);
+    cpu.writeData(TIMSK0, timer0Config.OCIEA | timer0Config.OCIEB);
+    cpu.writeData(OCR0A, 2);
+    cpu.writeData(OCR0B, 3);
+    cpu.writeData(TCCR0B, CS00);
+    for (cpu.cycles = 1; cpu.cycles <= 4; cpu.cycles++) {
+      cpu.tick();
+    }
+    expect(cpu.readData(TIFR0)).toBe(0x06);
+    expect(cpu.nextInterrupt).toBe(timer0Config.compAInterrupt);
+
+    if (sbi) {
+      const { program } = asmProgram('SBI 0x15, 1');
+      cpu.progMem[0] = program[0];
+      avrInstruction(cpu);
+    } else {
+      cpu.writeData(TIFR0, 0x02);
+    }
+
+    expect(cpu.readData(TIFR0)).toBe(0x04);
+    expect(cpu.nextInterrupt).toBe(timer0Config.compBInterrupt);
+  });
+
   it('should update timer every tick when prescaler is 1', () => {
     const cpu = new CPU(new Uint16Array(0x1000));
     new AVRTimer(cpu, timer0Config);

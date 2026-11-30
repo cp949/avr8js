@@ -3,7 +3,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { CPU } from '../cpu/cpu';
-import { AVRIOPort } from './gpio';
+import { AVRIOPort, PinState } from './gpio';
+import { AVRTimer, timer0Config } from './timer';
 import { ATtinyTimer1, attinyTimer1Config } from './timer-attiny';
 
 const attinyPortB = {
@@ -40,6 +41,87 @@ function createTimer() {
 }
 
 describe('ATtiny Timer1', () => {
+  it('PWM은 OCR1C까지 증가한 뒤 0부터 반복한다', () => {
+    const { cpu } = createTimer();
+    cpu.writeData(OCR1C, 3);
+    cpu.writeData(TCCR1, 0x41);
+
+    const counts = [];
+    for (cpu.cycles = 1; cpu.cycles <= 8; cpu.cycles++) {
+      cpu.tick();
+      counts.push(cpu.readData(TCNT1));
+    }
+    expect(counts).toEqual([0, 1, 2, 3, 0, 1, 2, 3]);
+  });
+
+  it('PWM의 A/B 핀과 비교 플래그가 매 주기 같은 시점에 갱신된다', () => {
+    const { cpu } = createTimer();
+    const { GTCCR, compPinA, compPinB, compPortB } = attinyTimer1Config;
+    const port = cpu.gpioByPort[compPortB];
+    cpu.writeData(attinyPortB.DDR, (1 << compPinA) | (1 << compPinB));
+    cpu.writeData(OCR1A, 1);
+    cpu.writeData(OCR1B, 2);
+    cpu.writeData(OCR1C, 3);
+    cpu.writeData(GTCCR, 0x70);
+    cpu.writeData(TCCR1, 0x61);
+
+    const steps = [];
+    for (cpu.cycles = 1; cpu.cycles <= 8; cpu.cycles++) {
+      cpu.tick();
+      steps.push([port.pinState(compPinA), port.pinState(compPinB), cpu.readData(TIFR)]);
+      cpu.writeData(TIFR, TOV1 | OCF1A | OCF1B);
+    }
+    const period = [
+      [PinState.High, PinState.Low, TOV1],
+      [PinState.Low, PinState.Low, OCF1A],
+      [PinState.Low, PinState.High, OCF1B],
+      [PinState.Low, PinState.High, 0],
+    ];
+    expect(steps).toEqual([[PinState.High, PinState.Low, 0], ...period.slice(1), ...period]);
+  });
+
+  it.each([false, true])(
+    'TIFR에서 Timer1 A만 지우고 다른 플래그와 인터럽트를 보존한다 (Timer0: %s)',
+    (shared) => {
+      const cpu = new CPU(new Uint16Array(8));
+      const timer0 = {
+        ...timer0Config,
+        TIFR,
+        TIMSK,
+        TOV: 0x02,
+        OCFA: 0x10,
+        OCFB: 0x08,
+        TOIE: 0x02,
+        OCIEA: 0x10,
+        OCIEB: 0x08,
+      };
+      if (shared) {
+        new AVRTimer(cpu, timer0);
+      }
+      new ATtinyTimer1(cpu, attinyTimer1Config);
+      const compareA = {
+        address: attinyTimer1Config.compAInterrupt,
+        flagRegister: TIFR,
+        flagMask: OCF1A,
+        enableRegister: TIMSK,
+        enableMask: OCIE1A,
+      };
+      const otherCompare = {
+        ...compareA,
+        address: shared ? timer0.compAInterrupt : attinyTimer1Config.compBInterrupt,
+        flagMask: shared ? timer0.OCFA : OCF1B,
+        enableMask: shared ? timer0.OCIEA : attinyTimer1Config.OCIE1B,
+      };
+      cpu.writeData(TIMSK, compareA.enableMask | otherCompare.enableMask);
+      cpu.setInterruptFlag(compareA);
+      cpu.setInterruptFlag(otherCompare);
+      cpu.writeData(TIFR, OCF1A);
+
+      expect(cpu.readData(TIFR)).toBe(otherCompare.flagMask);
+      expect(cpu.nextInterrupt).toBe(otherCompare.address);
+    },
+  );
+
   it('should update timer every tick when prescaler is 1 (CS=1)', () => {
     const { cpu } = createTimer();
     cpu.writeData(TCCR1, CS10);
