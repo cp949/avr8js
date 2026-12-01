@@ -12,3 +12,4 @@
 - 위상 정정 PWM에서 TOP보다 큰 TCNTn이 MAX를 넘으면 한 번에 센 클록 안에서도 0으로 감겨 TOP에 닿는다.
 - CTC와 고속 PWM에서 TOP보다 큰 OCRnx는 일치하지 않는다. 카운터가 감길 때마다 OCFnx를 세우고 OCnx를 바꾸던 결함이다(16.9.2).
 - 고속 PWM에서 OCnC를 BOTTOM에서 set·clear한다. ATmega2560의 OC1C·OC3C·OC4C·OC5C가 BOTTOM에서 바뀌지 않던 결함이다.
+- ATtiny85 Timer1의 Normal과 CTC1에서 한 번에 센 클록 안의 비교 일치를 한 클록씩 셀 때와 같은 횟수와 순서로 낸다. CTC1에서 OCR1C보다 큰 OCR1A·OCR1B는 일치하지 않는다(ATtiny85 12.3.1).

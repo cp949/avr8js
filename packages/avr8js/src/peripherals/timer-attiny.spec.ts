@@ -248,6 +248,135 @@ describe('ATtiny Timer1', () => {
 
       expect(cpu.data[TIFR] & TOV1).not.toEqual(0);
     });
+
+    // 12.3.1: CTC1이면 TCNT1은 OCR1C 일치 뒤 0으로 돌아간다. 그보다 큰 OCR1A에는 닿지 않는다.
+    it.each([1, 7])('%i사이클씩 세면 TOP(OCR1C=10)보다 큰 OCR1A=20은 일치하지 않는다', (step) => {
+      const { cpu } = createTimer();
+      cpu.writeData(OCR1A, 20);
+      cpu.writeData(OCR1C, 10);
+      cpu.writeData(TCCR1, CTC1 | CS10);
+      for (cpu.cycles = 1; cpu.cycles <= 50; cpu.cycles += step) {
+        cpu.tick();
+      }
+      expect(cpu.data[TIFR] & OCF1A).toBe(0);
+    });
+  });
+
+  /**
+   * 카운터는 지연 계산이라 `count()` 한 번이 여러 타이머 클록을 센다.
+   * Normal과 CTC1의 비교 일치는 한 클록씩 센 것과 같은 횟수와 순서로 OCF1x와 OC1x를 바꾼다.
+   * 테스트는 cpu.cycles를 직접 옮겨 한 번에 셀 클록 수를 정한다.
+   */
+  describe('여러 타이머 클록을 한 번에 셀 때', () => {
+    const COM1A0 = 1 << 4;
+    const COM1B0 = 1 << 4;
+
+    interface TinyCase {
+      name: string;
+      tccr1: number;
+      gtccr: number;
+      ocra: number;
+      ocrb: number;
+      ocrc: number;
+      tcnt?: number;
+      cycles: number;
+    }
+
+    const cases: TinyCase[] = [
+      {
+        name: 'CTC1, TOP=0',
+        tccr1: CTC1 | COM1A0,
+        gtccr: COM1B0,
+        ocra: 0,
+        ocrb: 0,
+        ocrc: 0,
+        cycles: 40,
+      },
+      {
+        name: 'CTC1, TOP=1',
+        tccr1: CTC1 | COM1A0,
+        gtccr: COM1B0,
+        ocra: 0,
+        ocrb: 1,
+        ocrc: 1,
+        cycles: 40,
+      },
+      {
+        name: 'CTC1, OCR1B>TOP',
+        tccr1: CTC1 | COM1A0,
+        gtccr: COM1B0,
+        ocra: 3,
+        ocrb: 7,
+        ocrc: 5,
+        cycles: 100,
+      },
+      {
+        name: 'CTC1, TCNT1>TOP에서 시작',
+        tccr1: CTC1 | COM1A0,
+        gtccr: COM1B0,
+        ocra: 2,
+        ocrb: 9,
+        ocrc: 9,
+        tcnt: 200,
+        cycles: 100,
+      },
+      {
+        name: 'Normal',
+        tccr1: COM1A0,
+        gtccr: COM1B0,
+        ocra: 0,
+        ocrb: 0x80,
+        ocrc: 0x10,
+        cycles: 700,
+      },
+    ];
+
+    // 경계(`boundary` 사이클의 배수)마다 TCNT1, 플래그, OC1A·OC1B 핀, 포트 리스너가 받은 값을 기록한다.
+    // 경계 사이는 `step` 사이클씩 tick한다.
+    function trace(c: TinyCase, boundary: number, step: number) {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const port = new AVRIOPort(cpu, attinyPortB);
+      new ATtinyTimer1(cpu, attinyTimer1Config);
+      const { GTCCR, compPinA, compPinB } = attinyTimer1Config;
+      cpu.writeData(attinyPortB.DDR, 0xff);
+      const received: number[] = [];
+      port.addListener((value) => received.push(value));
+      cpu.writeData(OCR1A, c.ocra);
+      cpu.writeData(OCR1B, c.ocrb);
+      cpu.writeData(OCR1C, c.ocrc);
+      cpu.writeData(GTCCR, c.gtccr);
+      if (c.tcnt !== undefined) {
+        cpu.writeData(TCNT1, c.tcnt);
+      }
+      cpu.writeData(TCCR1, c.tccr1 | CS10);
+      cpu.cycles = 1;
+      cpu.tick();
+      const origin = cpu.cycles;
+      const snapshots = [];
+      for (let done = 0; done < c.cycles;) {
+        done = Math.min(done + boundary, c.cycles);
+        while (cpu.cycles < origin + done) {
+          cpu.cycles = Math.min(cpu.cycles + step, origin + done);
+          cpu.tick();
+        }
+        const flags = cpu.data[TIFR];
+        snapshots.push({
+          done,
+          tcnt: cpu.readData(TCNT1),
+          flags,
+          pins: [port.pinState(compPinA), port.pinState(compPinB)],
+          received: received.splice(0),
+        });
+        cpu.writeData(TIFR, flags);
+      }
+      return snapshots;
+    }
+
+    describe.each(cases)('$name', (c) => {
+      it.each([2, 3, 7, 64])('%i사이클씩 세어도 경계마다 한 사이클씩 센 상태와 같다', (k) => {
+        expect(trace(c, k, k)).toEqual(trace(c, k, 1));
+      });
+    });
   });
 
   describe('clearing interrupt flags', () => {

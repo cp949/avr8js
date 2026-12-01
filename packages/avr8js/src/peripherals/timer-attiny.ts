@@ -135,9 +135,6 @@ export class ATtinyTimer1 {
       this.tcntNext = value;
       this.tcntUpdated = true;
       this.clock.expediteCount();
-      if (this.clock.currentDivider) {
-        this.timerUpdated(this.tcntNext, this.tcntNext);
-      }
     });
 
     cpu.addWriteHook(OCR1A, 0xff, (value: number) => {
@@ -268,15 +265,10 @@ export class ATtinyTimer1 {
         if (!this.tcntUpdated) {
           this.tcnt = newVal;
         }
-      } else {
-        const newVal = (val + counterDelta) % (top + 1);
-        if (!this.tcntUpdated) {
-          this.tcnt = newVal;
-          this.timerUpdated(newVal, val);
-        }
-        if (val + counterDelta > top) {
-          cpu.setInterruptFlag(this.OVF);
-        }
+      } else if (!this.tcntUpdated) {
+        this.countNonPwm(val, counterDelta);
+      } else if (val + counterDelta > top) {
+        cpu.setInterruptFlag(this.OVF);
       }
     }
 
@@ -332,20 +324,58 @@ export class ATtinyTimer1 {
     }
   }
 
-  private timerUpdated(value: number, prevValue: number) {
-    const { ocrA, ocrB } = this;
-    const overflow = prevValue > value;
-    if (((prevValue < ocrA || overflow) && value >= ocrA) || (prevValue < ocrA && overflow)) {
-      this.cpu.setInterruptFlag(this.OCFA);
-      if (this.comA && !this.pwmA) {
-        this.updateCompPinNonPwm('A');
+  // Normal과 CTC1에서 일치와 감김 사건마다 멈추며 타이머 클록 `delta`개를 센다.
+  // 사건은 한 클록씩 셀 때와 같은 횟수와 순서로 낸다. TCNT1은 사건마다 그 클록의 값으로 먼저 쓴다.
+  // 일치는 TCNT1이 OCR1x 값에 닿을 때만 난다. CTC1의 TCNT1은 OCR1C 뒤 0으로 돌아가므로
+  // OCR1C보다 큰 OCR1x는 일치하지 않는다(12.3.1).
+  // 리스너가 TCNT1을 쓰면 남은 클록을 버린다. `count()`가 쓴 값을 반영한다.
+  private countNonPwm(value: number, delta: number) {
+    while (delta > 0 && !this.tcntUpdated) {
+      const top = this.TOP;
+      if (value > top) {
+        // 에뮬레이터 정책: TOP보다 큰 TCNT1은 첫 클록에 (TCNT1+1) mod (TOP+1)로 감긴다.
+        // 0부터 그 값까지를 지난 것으로 본다.
+        value = this.tcnt = (value + 1) % (top + 1);
+        this.matchRange(-1, value);
+        this.cpu.setInterruptFlag(this.OVF);
+        delta--;
+        continue;
+      }
+      // 다음 사건까지의 클록 수. TOP에서 0으로 감기는 클록도 사건이다.
+      const { ocrA, ocrB } = this;
+      let step = top - value + 1;
+      if (ocrA > value && ocrA - value < step) {
+        step = ocrA - value;
+      }
+      if (ocrB > value && ocrB - value < step) {
+        step = ocrB - value;
+      }
+      if (step > delta) {
+        this.tcnt = value + delta;
+        return;
+      }
+      delta -= step;
+      if (value + step > top) {
+        value = this.tcnt = 0;
+        this.matchRange(-1, 0);
+        this.cpu.setInterruptFlag(this.OVF);
+      } else {
+        value = this.tcnt = value + step;
+        this.matchRange(value - 1, value);
       }
     }
-    if (((prevValue < ocrB || overflow) && value >= ocrB) || (prevValue < ocrB && overflow)) {
+  }
+
+  // TCNT1이 `after`보다 크고 `upTo` 이하인 값을 지났을 때의 비교 일치다.
+  private matchRange(after: number, upTo: number) {
+    const { ocrA, ocrB } = this;
+    if (ocrA > after && ocrA <= upTo) {
+      this.cpu.setInterruptFlag(this.OCFA);
+      this.updateCompPinNonPwm('A');
+    }
+    if (ocrB > after && ocrB <= upTo) {
       this.cpu.setInterruptFlag(this.OCFB);
-      if (this.comB && !this.pwmB) {
-        this.updateCompPinNonPwm('B');
-      }
+      this.updateCompPinNonPwm('B');
     }
   }
 
