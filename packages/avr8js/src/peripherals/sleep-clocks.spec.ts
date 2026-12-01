@@ -607,10 +607,10 @@ describe('모드별 클록 정지', () => {
         cpu.writeData(UDR0, 0x55);
         return 0;
       });
-      watch('io', 'SPIF', SPSR, 0x80, () => {
-        cpu.writeData(SPDR, 0x5a);
-        return 0;
-      });
+      // SPIF는 첫 전송의 완료 하나만 본다. 연쇄는 아래 SPI만 둔 테스트가 본다.
+      // 이 구성에서 SPI 연쇄를 돌리면 깨움 처리 중에 늦게 처리된 완료가 다음 프레임으로 이월된다.
+      // 이월된 완료가 타이머 이벤트와 겹치는 자리가 바뀌어 다른 사건도 한 사이클씩 밀린다.
+      watch('io', 'SPIF', SPSR, 0x80);
       watch('adc', 'ADIF', ADCSRA, 0x10);
       watch('timer2', 'TOV2', TIFR2, 0x01);
       cpu.writeData(0x24, 1 << 1); // DDRB1
@@ -656,6 +656,28 @@ describe('모드별 클록 정지', () => {
     };
     const modes = [ADCNoiseReduction, PowerDown, PowerSave, Standby, ExtendedStandby];
 
+    // 0x100에서 시작한 `sleepAt`번째 명령에서 잠들고 `duration`사이클 뒤에 깬다.
+    // 깬 뒤에는 잠들지 않은 타임라인의 `end`사이클에 해당하는 곳까지 실행한다.
+    function sleepAndRun(
+      cpu: CPU,
+      mode: SleepMode,
+      sleepAt: number,
+      duration: number,
+      end: number,
+    ) {
+      cpu.progMem[0x100 + sleepAt] = SLEEP_OPCODE;
+      new AVRSleepController(cpu, { ...atmega328p.sleep, startUpCycles: undefined });
+      cpu.data[SMCR] = control(mode);
+      runUntil(cpu, () => cpu.sleeping);
+      const frozenAt = cpu.cycles;
+      expect(frozenAt).toBe(sleepAt + 1);
+      const wake = scheduleWake(cpu, duration);
+      runUntil(cpu, () => !cpu.sleeping);
+      const offset = wake.cycle - frozenAt;
+      runCycles(cpu, end + offset - cpu.cycles);
+      return { frozenAt, offset };
+    }
+
     it.each(modes.map((mode) => ({ mode, title: SleepMode[mode] })))(
       '$title: 깬 뒤의 TOV·OCF·ICF·TXC·SPIF·ADIF와 PWM 핀은 정지한 만큼만 밀린다',
       ({ mode }) => {
@@ -669,16 +691,7 @@ describe('모드별 클록 정지', () => {
           runCycles(reference.cpu, end);
 
           const sleeper = build();
-          sleeper.cpu.progMem[0x100 + sleepAt] = SLEEP_OPCODE;
-          new AVRSleepController(sleeper.cpu, { ...atmega328p.sleep, startUpCycles: undefined });
-          sleeper.cpu.data[SMCR] = control(mode);
-          runUntil(sleeper.cpu, () => sleeper.cpu.sleeping);
-          const frozenAt = sleeper.cpu.cycles;
-          expect(frozenAt).toBe(sleepAt + 1);
-          const wake = scheduleWake(sleeper.cpu, duration);
-          runUntil(sleeper.cpu, () => !sleeper.cpu.sleeping);
-          const offset = wake.cycle - frozenAt;
-          runCycles(sleeper.cpu, end + offset - sleeper.cpu.cycles);
+          const { frozenAt, offset } = sleepAndRun(sleeper.cpu, mode, sleepAt, duration, end);
 
           for (const kind of ['io', 'adc', 'timer2'] as const) {
             const shift = stopped[mode].includes(kind) ? offset : 0;
@@ -696,12 +709,12 @@ describe('모드별 클록 정지', () => {
             // tick()은 호출당 이벤트 하나를 실행한다. 일부 영역만 멈추면 계속 도는 이벤트와 같은
             // 사이클에 겹치는 자리가 달라져 한 사이클씩 어긋난다. 모두 멈추면 정확히 같다.
             const jitter = stopped[mode].length === 3 ? 0 : 1;
-            // 앞 프레임의 완료에서 다음 프레임을 시작하는 TXC와 SPIF는 어긋남이 쌓인다.
+            // 앞 프레임의 완료에서 다음 프레임을 시작하는 TXC는 어긋남이 쌓인다.
             const links: Record<string, number> = {};
             for (let i = 0; i < expected.length; i++) {
               const { name } = expected[i];
               links[name] = (links[name] ?? 0) + 1;
-              const allowed = name === 'TXC' || name === 'SPIF' ? jitter * links[name] : jitter;
+              const allowed = name === 'TXC' ? jitter * links[name] : jitter;
               const late = actual[i].cycle - expected[i].cycle;
               const valueError = Math.abs(actual[i].value - expected[i].value);
               // 깨움과 ISR의 4사이클 명령 안에서 기한이 된 사건은 명령이 끝난 뒤에 처리한다.
@@ -712,6 +725,63 @@ describe('모드별 클록 정지', () => {
               expect({ round, kind, i, late, valueError, ok }).toMatchObject({ ok: true });
             }
           }
+        }
+      },
+    );
+
+    /** SPI만 둔 328P. SPIF 감시자가 SPDR을 써서 다음 전송을 시작한다. 한 바이트는 1024사이클이다. */
+    function buildSpiChain() {
+      const cpu = new CPU(new Uint16Array(atmega328p.memory.flashBytes / 2), atmega328p.memory);
+      cpu.progMem[WAKE_IRQ.address] = RETI_OPCODE;
+      const portB = new AVRIOPort(cpu, atmega328p.ports.portB);
+      new AVRSPI(cpu, atmega328p.spi, 16e6);
+      const spif: number[] = [];
+      cpu.watchInterruptFlag(SPSR, 0x80, () => {
+        spif.push(cpu.cycles);
+        cpu.data[SPSR] &= ~0x80;
+        cpu.writeData(SPDR, 0x5a);
+      });
+      portB.setPin(2, true); // SS를 high로 둬 마스터를 유지한다(19.3.2).
+      cpu.writeData(SPCR, 0x53); // SPE, MSTR, /128
+      cpu.writeData(SPDR, 0x12);
+      cpu.data[WAKE_IRQ.enableRegister] = WAKE_IRQ.enableMask;
+      cpu.data[SREG] = I;
+      cpu.pc = 0x100;
+      return { cpu, spif };
+    }
+
+    // 감시자는 완료 이벤트를 처리한 사이클에 다음 전송을 시작한다.
+    // 깨움 처리(정지 4사이클, 진입, RETI) 중에 기한이 된 완료는 명령이 끝난 뒤에 처리된다.
+    // 그 지연은 다음 프레임으로 이월된다. 그래서 기준도 같은 자리에서 1사이클만 잠들어 같은 깨움 처리를 겪는다.
+    // 두 타임라인은 정지한 사이클을 빼면 정확히 같아야 한다.
+    // 정지 길이와 상관없는 재개 시각 오차는 이 비교에서 지워진다. 그 오차는 위의 잠들지 않은 기준 테스트가 본다.
+    it.each(modes.map((mode) => ({ mode, title: SleepMode[mode] })))(
+      '$title: SPIF 감시자가 이어 가는 SPI 전송은 정지한 만큼만 밀린다',
+      ({ mode }) => {
+        const random = mulberry32(0x5f + mode);
+        // 앞 4회는 세 번째 완료(3072사이클)를 잠드는 사이클, 깨운 뒤의 정지, 진입, RETI 구간에 둔다.
+        const remaining = [0, 2, 6, 11];
+        for (let round = 0; round < 8; round++) {
+          const sleepAt =
+            round < remaining.length
+              ? 3 * 1024 - 1 - remaining[round]
+              : 500 + Math.floor(random() * 6000);
+          const duration = 100 + Math.floor(random() * 40000);
+          const end = 30000;
+
+          const reference = buildSpiChain();
+          const short = sleepAndRun(reference.cpu, mode, sleepAt, 1, end);
+          const sleeper = buildSpiChain();
+          const long = sleepAndRun(sleeper.cpu, mode, sleepAt, duration, end);
+
+          const toAwake = (spif: number[], { frozenAt, offset }: typeof short) =>
+            spif
+              .map((cycle) => (cycle > frozenAt ? cycle - offset : cycle))
+              .filter((cycle) => cycle < end - 100);
+          const expected = toAwake(reference.spif, short);
+          // 깬 뒤에도 연쇄가 이어진다. 6500사이클 전에 잠들어 20번 넘게 남는다.
+          expect(expected.filter((cycle) => cycle > short.frozenAt).length).toBeGreaterThan(20);
+          expect({ round, spif: toAwake(sleeper.spif, long) }).toEqual({ round, spif: expected });
         }
       },
     );

@@ -258,8 +258,10 @@ export class AVRSPI {
    * @param receivedByte Byte read from the SPI MISO line.
    */
   completeTransfer(receivedByte: number) {
-    this.receive(receivedByte);
+    // SPIF가 설 때 전송은 끝났다. SPIF 감시자의 SPDR 쓰기는 WCOL 없이 새 전송을 시작한다(19.5.2).
+    // receive() 뒤에는 전송 상태를 바꾸지 않는다. 감시자가 새 전송을 시작했을 수 있다.
     this.transmissionActive = false;
+    this.receive(receivedByte);
   }
 
   /**

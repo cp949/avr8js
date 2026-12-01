@@ -418,6 +418,35 @@ describe('SPI', () => {
       expect(cpu.data[SPSR]).toEqual(0);
     });
 
+    // 19.5.2 Bit 6: WCOL은 전송 중의 SPDR 쓰기에서 선다. SPIF가 선 때는 전송이 끝났다.
+    it('마스터 완료가 세운 SPIF의 감시자가 SPDR을 쓰면 WCOL 없이 새 전송을 시작한다', () => {
+      const { cpu, spi } = createSPI();
+      spi.onTransfer = (value) => value | 0x80;
+      const done: { cycle: number; received: number; spsr: number }[] = [];
+      cpu.watchInterruptFlag(SPSR, SPIF, () => {
+        // 펌웨어 절차로 SPIF를 지운다. 그래야 다음 완료의 SPIF가 감시자를 다시 부른다.
+        cpu.readData(SPSR);
+        const received = cpu.readData(SPDR);
+        if (done.length < 2) {
+          cpu.writeData(SPDR, 0x11 + done.length);
+        }
+        done.push({ cycle: cpu.cycles, received, spsr: cpu.data[SPSR] });
+      });
+
+      cpu.writeData(SPDR, 0x10);
+      for (let cycle = 1; cycle <= 200; cycle++) {
+        cpu.cycles = cycle;
+        cpu.tick();
+      }
+
+      // 4분주에서 한 바이트는 32사이클이다.
+      expect(done).toEqual([
+        { cycle: 32, received: 0x90, spsr: 0 },
+        { cycle: 64, received: 0x91, spsr: 0 },
+        { cycle: 96, received: 0x92, spsr: 0 },
+      ]);
+    });
+
     it('SPSR을 읽지 않으면 새 전송을 시작해도 WCOL을 유지한다', () => {
       const { cpu, finishTransfer } = createSPI();
       cpu.writeData(SPDR, 0x50);
