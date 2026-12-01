@@ -132,6 +132,17 @@ IN·OUT은 I/O 주소 `0x00`~`0x3F`(데이터 주소 `0x20`~`0x5F`)만 접근한
 - EEPROM 저장소는 `EEPROMBackend`를 구현해 바꾼다. 메모리 구현은 `EEPROMMemoryBackend`다.
 - 공개 API 전체는 [`src/index.ts`](https://github.com/cp949/avr8js/blob/main/packages/avr8js/src/index.ts)에 있다.
 
+SPI의 마스터 응답을 나중에 보내려면 `onMasterTransfer`에서 받은 완료 함수를 사용한다. `cpu`는 `spi`를 만들 때 넘긴 `CPU`다.
+
+```js
+spi.onMasterTransfer = (mosi, complete) => {
+  cpu.addClockEvent(() => complete(mosi ^ 0xff), spi.transferCycles);
+};
+```
+
+- 호스트가 완료 시점을 정한다. 리셋이나 SS 모드 오류로 끝난 전송의 응답과 중복 완료는 무시한다.
+- `onMasterTransfer`를 설정하면 마스터 전송에서 이 콜백을 사용한다. 설정하지 않으면 `onByte`와 `completeTransfer(receivedByte)`를 사용할 수 있다.
+
 ## 리셋
 
 `cpu.reset(cause)`은 칩을 리셋한다. `cause`를 생략하면 `ResetCause.PowerOn`이다. 워치독 시스템 리셋은 `ResetCause.Watchdog`으로 같은 함수를 부른다. 리셋 뒤 PC는 `cpu.resetVector`다.
@@ -508,7 +519,7 @@ Idle 밖의 모드는 주변장치의 클록을 멈춘다. 깨면 멈춘 곳에�
 | Power-save, Extended Standby | Power-down과 같고 Timer2는 센다.                 | 위의 것과 Timer2                                      |
 
 - Idle 밖에서는 INTn의 에지가 INTFn을 세우지 않는다. low 레벨 요청과 핀 변화 인터럽트는 동작한다. ATmega2560 INT3:0은 에지도 동작한다.
-- 워치독, EEPROM 쓰기, SPM, `cpu.addClockEvent`로 예약한 이벤트는 모든 모드에서 진행한다. 직접 만든 주변장치는 멈추지 않는다. `AVRSPI.onByte`를 바꿔 `addClockEvent`로 완료를 예약한 경우도 같다.
+- 워치독, EEPROM 쓰기, SPM, `cpu.addClockEvent`로 예약한 이벤트는 모든 모드에서 진행한다. 직접 만든 주변장치는 멈추지 않는다. SPI 호스트가 `addClockEvent`로 예약한 완료도 같다.
 - 칩 설정의 `sleep.startUpCycles`만큼 지난 뒤에 클록이 다시 돈다. Power-down과 Power-save는 16384, Standby와 Extended Standby는 6이고 CLKPR 분주비로 나눈다. 16384는 퓨즈 low 바이트 0xFF(크리스털)의 값이다. CKSEL·SUT 퓨즈는 읽지 않으므로 다른 클록은 `{ ...sleep, startUpCycles }`로 바꾼다.
 - 기동 중에 low 레벨 요청이 사라지면 인터럽트 없이 SLEEP 다음 명령을 실행한다.
 - ATmega328P와 ATtiny85는 MCUCR의 BODS·BODSE 시간 순서와 자동 지움을 흉내 낸다. BOD 전압 모델은 없다.

@@ -53,7 +53,6 @@ export class AVRSPI {
    * It should call `completeTransfer()` within `transferCycles` CPU cycles.
    */
   public onByte: SPIByteTransferCallback = (value) => {
-    // 모드 오류나 리셋이 전송을 끝내면 세대가 바뀌어 이 완료는 아무것도 하지 않는다.
     const generation = this.generation;
     const valueIn = this.onTransfer(value);
     const complete = () => {
@@ -63,6 +62,15 @@ export class AVRSPI {
     };
     this.cpu.addDomainClockEvent(complete, this.transferCycles, ClockDomain.IO | this.powerDomain);
   };
+
+  /**
+   * 마스터 전송을 시작할 때 송신 바이트와 전송 전용 완료 함수를 전달한다.
+   *
+   * - 설정하면 마스터 전송에서 `onByte` 대신 호출한다.
+   * - 완료 함수는 호스트가 호출하는 시점에 수신값을 반영한다.
+   * - 리셋·SS 모드 오류로 취소된 전송이나 이미 끝난 전송의 완료 호출은 무시한다.
+   */
+  public onMasterTransfer?: (value: u8, complete: (receivedByte: u8) => void) => void;
 
   private readonly powerDomain = this.cpu.powerReductionDomain(this.config.powerReduction);
 
@@ -123,8 +131,16 @@ export class AVRSPI {
       // 슬레이브는 외부 마스터의 클록을 기다린다(19.2).
       if ((cpu.data[SPCR] & (SPCR_SPE | SPCR_MSTR)) === (SPCR_SPE | SPCR_MSTR)) {
         this.transmissionActive = true;
-        this.generation++;
-        this.onByte(value);
+        const generation = ++this.generation;
+        if (this.onMasterTransfer) {
+          this.onMasterTransfer(value, (receivedByte) => {
+            if (this.transmissionActive && generation === this.generation) {
+              this.finishMasterTransfer(receivedByte);
+            }
+          });
+        } else {
+          this.onByte(value);
+        }
       }
       return true;
     });
@@ -253,11 +269,16 @@ export class AVRSPI {
   }
 
   /**
-   * Completes an SPI transaction. Call this method only from the `onByte` callback.
+   * `onByte` 경로의 마스터 전송 완료를 반영한다.
+   * 이전 전송의 응답이 뒤늦게 도착할 수 있으면 `onMasterTransfer`의 완료 함수를 사용한다.
    *
-   * @param receivedByte Byte read from the SPI MISO line.
+   * @param receivedByte SPI MISO에서 받은 바이트
    */
   completeTransfer(receivedByte: number) {
+    this.finishMasterTransfer(receivedByte);
+  }
+
+  private finishMasterTransfer(receivedByte: number) {
     // SPIF가 설 때 전송은 끝났다. SPIF 감시자의 SPDR 쓰기는 WCOL 없이 새 전송을 시작한다(19.5.2).
     // receive() 뒤에는 전송 상태를 바꾸지 않는다. 감시자가 새 전송을 시작했을 수 있다.
     this.transmissionActive = false;

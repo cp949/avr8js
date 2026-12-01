@@ -128,6 +128,18 @@ describe('SPI', () => {
     expect(spi.onByte).not.toHaveBeenCalled();
   });
 
+  it('기본 onByte는 유휴 상태에서 직접 호출해도 transferCycles 뒤에 수신값을 반영한다', () => {
+    const cpu = new CPU(new Uint16Array(1024));
+    const spi = new AVRSPI(cpu, spiConfig, FREQ_16MHZ);
+    spi.onTransfer = (value) => value | 0x80;
+
+    spi.onByte(0x11);
+    cpu.cycles = spi.transferCycles;
+    cpu.tick();
+
+    expect([cpu.data[SPSR], cpu.data[SPDR]]).toEqual([SPIF, 0x91]);
+  });
+
   it('should transmit a byte successfully (integration)', () => {
     // Based on code example from section 19.2 of the datasheet, page 172
     const { program } = asmProgram(`
@@ -484,6 +496,65 @@ describe('SPI', () => {
       slave.cpu.writeData(SPCR, spcr);
       return slave;
     }
+
+    it.each(['리셋', 'SS 모드 오류'])(
+      '%s 뒤에 이전 마스터 전송의 응답이 와도 새 전송을 끝내지 않는다',
+      (cause) => {
+        const { cpu, portB, spi } = createMaster();
+        const replies: (() => void)[] = [];
+        spi.onMasterTransfer = (value, complete) => replies.push(() => complete(value | 0x80));
+
+        cpu.writeData(SPDR, 0x11);
+        if (cause === '리셋') {
+          cpu.reset();
+        } else {
+          portB.setPin(SS, false);
+          cpu.readData(SPSR);
+          cpu.readData(SPDR);
+          portB.setPin(SS, true);
+        }
+        cpu.writeData(SPCR, SPE | MSTR);
+        cpu.writeData(SPDR, 0x22);
+        expect(replies).toHaveLength(2);
+
+        replies[0]();
+        expect([cpu.data[SPSR], cpu.data[SPDR]]).toEqual([0, 0]);
+        cpu.writeData(SPDR, 0x33);
+        expect(cpu.data[SPSR]).toBe(WCOL);
+
+        replies[1]();
+        expect([cpu.data[SPSR], cpu.data[SPDR]]).toEqual([SPIF | WCOL, 0xa2]);
+      },
+    );
+
+    it('마스터 전송 전용 완료는 한 번만 반영하고 SPIF 감시자가 다음 전송을 시작할 수 있다', () => {
+      const { cpu, spi } = createMaster();
+      const onByte = vi.fn();
+      spi.onByte = onByte;
+      const replies: ((received: number) => void)[] = [];
+      spi.onMasterTransfer = (_value, complete) => replies.push(complete);
+
+      const received: number[] = [];
+      cpu.watchInterruptFlag(SPSR, SPIF, () => {
+        cpu.readData(SPSR);
+        received.push(cpu.readData(SPDR));
+        if (received.length === 1) {
+          cpu.writeData(SPDR, 0x22);
+          replies[0](0xff);
+        }
+      });
+
+      cpu.writeData(SPDR, 0x11);
+      expect(replies).toHaveLength(1);
+      replies[0](0x91);
+      expect(replies).toHaveLength(2);
+      expect([cpu.data[SPSR], cpu.data[SPDR]]).toEqual([0, 0x91]);
+      replies[1](0xa2);
+      replies[1](0xff);
+      expect(received).toEqual([0x91, 0xa2]);
+      expect(cpu.data[SPDR]).toBe(0xa2);
+      expect(onByte).not.toHaveBeenCalled();
+    });
 
     it('MSTR=0이면 SPDR 쓰기가 onByte를 부르지 않는다', () => {
       const { cpu, spi } = createSlave();

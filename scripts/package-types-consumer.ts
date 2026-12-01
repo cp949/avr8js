@@ -115,6 +115,9 @@ export function connectPeripherals(cpu: CPU, spi: AVRSPI, port: AVRIOPort) {
 
   const onByte: SPIByteTransferCallback = (value) => spi.completeTransfer(value);
   spi.onByte = onByte;
+  spi.onMasterTransfer = (value, complete) => {
+    cpu.addClockEvent(() => complete(value ^ 0xff), spi.transferCycles);
+  };
 
   const edgeListener: PinEdgeListener = (pinValue) => !pinValue;
   const unsubscribe: () => void = port.addPinEdgeListener(0, edgeListener);
