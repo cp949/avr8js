@@ -65,6 +65,7 @@ const OCF0B = 4;
 const OCF1A = 1 << 1;
 const OCF1B = 1 << 2;
 const OCF1C = 1 << 3;
+const ICF1 = 1 << 5;
 const WGM00 = 1;
 const WGM10 = 1;
 const WGM01 = 2;
@@ -78,6 +79,7 @@ const CS10 = 1;
 const CS21 = 2;
 const CS22 = 4;
 const COM0B1 = 1 << 5;
+const COM1A0 = 1 << 6;
 const COM1C0 = 1 << 2;
 const FOC0B = 1 << 6;
 const FOC1C = 1 << 5;
@@ -1631,5 +1633,100 @@ describe('timer', () => {
     cpu.writeData(0x2b, 1 << 6); // PORTD
 
     expect(portD.pinState(6)).toBe(PinState.High);
+  });
+
+  /**
+   * TOP이 0이면 카운터는 0에 머문다.
+   * - CTC: 타이머 클록마다 TCNTn이 TOP(0)과 같으므로 클록마다 비교 일치가 난다.
+   *   f_OCnA = f_clk/(2·N·(1+OCRnA))이므로 OCRnA=0이면 OCnA는 클록마다 토글한다(16.9.2).
+   * - 위상·주파수 정정 PWM: OCRnx 버퍼는 BOTTOM에서 반영된다. TOP=BOTTOM=0이면 클록마다 반영 시점이다.
+   * 테스트는 cpu.cycles를 직접 옮겨 타이머 클록 수를 정한다.
+   */
+  describe('TOP이 0인 모드', () => {
+    // 한 사이클씩 tick하며 플래그가 선 클록 수를 센다. 셀 때마다 W1C로 지운다.
+    const countFlags = (cpu: CPU, tifr: number, flag: number, cycles: number) => {
+      let count = 0;
+      for (let i = 0; i < cycles; i++) {
+        cpu.cycles++;
+        cpu.tick();
+        if (cpu.data[tifr] & flag) {
+          count++;
+          cpu.writeData(tifr, flag);
+        }
+      }
+      return count;
+    };
+
+    it('모드 4에서 OCR1A=0이면 타이머 클록마다 OCF1A를 세우고 OC1A를 토글한다 (upstream #122)', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      new AVRTimer(cpu, timer1Config);
+      const portB = new AVRIOPort(cpu, portBConfig);
+      const overridePin = vi.spyOn(portB, 'overridePin');
+      cpu.writeData(OCR1A, 0);
+      cpu.writeData(OCR1B, 1); // TOP보다 큰 OCR1B는 일치하지 않는다.
+      cpu.writeData(TCCR1A, COM1A0);
+      cpu.writeData(TCCR1B, WGM12 | CS10); // 모드 4(CTC, TOP=OCR1A), 분주 1
+      cpu.cycles = 1;
+      cpu.tick();
+
+      expect(countFlags(cpu, TIFR1, OCF1A, 10)).toBe(10);
+      const toggles = overridePin.mock.calls.filter(
+        ([, pin, mode]) => pin === 1 && mode === PinOverrideMode.Toggle,
+      );
+      expect(toggles).toHaveLength(10);
+      expect(cpu.readData(TCNT1)).toBe(0);
+      expect(cpu.readData(TIFR1) & OCF1B).toBe(0);
+    });
+
+    it('Timer0 CTC에서 OCR0A=0이면 타이머 클록마다 OCF0A를 세운다 (upstream #122)', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      new AVRTimer(cpu, timer0Config);
+      cpu.writeData(OCR0A, 0);
+      cpu.writeData(TCCR0A, WGM01); // CTC, TOP=OCR0A
+      cpu.writeData(TCCR0B, CS00);
+      cpu.cycles = 1;
+      cpu.tick();
+
+      expect(countFlags(cpu, TIFR0, OCF0A, 10)).toBe(10);
+      expect(cpu.readData(TIFR0) & TOV0).toBe(0);
+    });
+
+    it('모드 12에서 ICR1=0, OCR1A=0이면 타이머 클록마다 ICF1과 OCF1A를 세운다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      new AVRTimer(cpu, timer1Config);
+      cpu.writeData(OCR1A, 0);
+      cpu.writeData(TCCR1B, WGM13 | WGM12 | CS10); // 모드 12(CTC, TOP=ICR1), ICR1=0
+      cpu.cycles = 1;
+      cpu.tick();
+
+      expect(countFlags(cpu, TIFR1, OCF1A, 10)).toBe(10);
+      // ICF1은 TOP을 지나는 클록마다 선다. 지운 뒤 한 클록에 두 플래그가 함께 서는지 본다.
+      cpu.writeData(TIFR1, ICF1);
+      cpu.cycles++;
+      cpu.tick();
+      expect(cpu.readData(TIFR1) & (OCF1A | ICF1)).toBe(OCF1A | ICF1);
+    });
+
+    it('모드 9를 OCR1A=0으로 켠 뒤 OCR1A를 쓰면 다음 타이머 클록에 TOP으로 반영하고 센다 (upstream #111)', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      new AVRTimer(cpu, timer1Config);
+      cpu.writeData(TCCR1A, WGM10);
+      cpu.writeData(TCCR1B, WGM13 | CS10); // 모드 9(위상·주파수 정정, TOP=OCR1A), OCR1A=0
+      cpu.cycles = 1;
+      cpu.tick();
+      cpu.cycles = 5;
+      cpu.tick();
+      expect(cpu.readData(TCNT1)).toBe(0);
+
+      cpu.writeData(OCR1AH, 4000 >> 8);
+      cpu.writeData(OCR1A, 4000 & 0xff);
+      // 반영 클록 하나는 0에 머물고, 나머지 9클록을 위로 센다.
+      cpu.cycles = 15;
+      cpu.tick();
+      expect(cpu.readData(TCNT1)).toBe(9);
+      cpu.cycles = 16;
+      cpu.tick();
+      expect(cpu.readData(TCNT1)).toBe(10);
+    });
   });
 });

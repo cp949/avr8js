@@ -743,7 +743,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
       if (!this.tcntUpdated) {
         this.tcnt = newVal;
         if (!phasePwm) {
-          this.timerUpdated(newVal, val);
+          this.timerUpdated(newVal, val, overflow);
         }
       }
 
@@ -840,14 +840,16 @@ export class AVRTimer implements InputCaptureAnalogSink {
   };
 
   private phasePwmCount(value: u16, delta: u8) {
-    const { ocrA, ocrB, ocrC, hasOCRC, TOP, MAX, tcntUpdated } = this;
+    let { ocrA, ocrB, ocrC, TOP } = this;
+    const { hasOCRC, MAX, tcntUpdated } = this;
     if (!value && !TOP) {
-      delta = 0;
-      if (this.ocrUpdateMode === OCRUpdateMode.Top) {
-        this.ocrA = this.nextOcrA;
-        this.ocrB = this.nextOcrB;
-        this.ocrC = this.nextOcrC;
-      }
+      // TOP=BOTTOM=0이면 이 클록이 TOP 갱신 시점이자 BOTTOM 갱신 시점이다.
+      // 버퍼를 반영하는 클록은 0에 머문다. 새 TOP이 0보다 크면 남은 클록을 그 TOP으로 센다.
+      this.ocrA = this.nextOcrA;
+      this.ocrB = this.nextOcrB;
+      this.ocrC = this.nextOcrC;
+      ({ ocrA, ocrB, ocrC, TOP } = this);
+      delta = TOP ? delta - 1 : 0;
     }
     const icrTop = this.topValue === TopICR;
     while (delta > 0) {
@@ -902,16 +904,20 @@ export class AVRTimer implements InputCaptureAnalogSink {
     return value & MAX;
   }
 
-  private timerUpdated(value: number, prevValue: number) {
+  // `wrapped`는 카운터가 TOP을 지나 0으로 감겼는지다. 감겼으면 0부터 `value`까지를 모두 지났다.
+  // TOP이 0이면 감겨도 값이 그대로라 값 비교만으로는 감김을 알 수 없다.
+  // 그래서 OCRnA=0인 CTC의 클록마다 일어나는 비교 일치(16.9.2)를 놓치지 않게 따로 받는다.
+  private timerUpdated(value: number, prevValue: number, wrapped = false) {
     const { ocrA, ocrB, ocrC, hasOCRC } = this;
     const overflow = prevValue > value;
-    if (((prevValue < ocrA || overflow) && value >= ocrA) || (prevValue < ocrA && overflow)) {
+    const fromBottom = overflow || wrapped;
+    if (((prevValue < ocrA || fromBottom) && value >= ocrA) || (prevValue < ocrA && overflow)) {
       this.cpu.setInterruptFlag(this.OCFA);
       if (this.compA) {
         this.updateCompPin(this.compA, 'A');
       }
     }
-    if (((prevValue < ocrB || overflow) && value >= ocrB) || (prevValue < ocrB && overflow)) {
+    if (((prevValue < ocrB || fromBottom) && value >= ocrB) || (prevValue < ocrB && overflow)) {
       this.cpu.setInterruptFlag(this.OCFB);
       if (this.compB) {
         this.updateCompPin(this.compB, 'B');
@@ -919,7 +925,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
     }
     if (
       hasOCRC &&
-      (((prevValue < ocrC || overflow) && value >= ocrC) || (prevValue < ocrC && overflow))
+      (((prevValue < ocrC || fromBottom) && value >= ocrC) || (prevValue < ocrC && overflow))
     ) {
       this.cpu.setInterruptFlag(this.OCFC);
       if (this.compC) {
