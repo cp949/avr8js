@@ -302,6 +302,21 @@ export class AVRIOPort {
     this.updatePinRegister(0);
   }
 
+  /**
+   * 호스트가 `setPin`으로 구동한 적이 있는 핀. 리셋해도 유지한다.
+   *
+   * @internal
+   */
+  hostDrivenPins: u8 = 0;
+
+  /**
+   * `setPin`이 핀을 처음 구동한 뒤 그 핀 번호로 부른다. 처음 구동은 PIN이 그대로여도 레벨을 바꿀 수 있다.
+   * 구동하지 않은 풀업 입력을 high로 보는 `AVRSPI`의 SS 검사가 쓴다.
+   *
+   * @internal
+   */
+  readonly firstDriveListeners: ((pin: number) => void)[] = [];
+
   addListener(listener: GPIOListener) {
     this.listeners.push(listener);
   }
@@ -366,11 +381,18 @@ export class AVRIOPort {
    */
   setPin(index: number, value: boolean) {
     const bitMask = 1 << index;
+    const firstDrive = !(this.hostDrivenPins & bitMask);
+    this.hostDrivenPins |= bitMask;
     this.pinValue &= ~bitMask;
     if (value) {
       this.pinValue |= bitMask;
     }
     this.updatePinRegister(this.cpu.data[this.portConfig.DDR]);
+    if (firstDrive) {
+      for (const listener of this.firstDriveListeners) {
+        listener(index);
+      }
+    }
   }
 
   /**

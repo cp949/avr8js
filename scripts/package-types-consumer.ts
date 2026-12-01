@@ -45,6 +45,7 @@ import type {
   AVRPinOverrideRules,
   AVRPortConfig,
   AVRPullUpDisable,
+  AVRSelfProgrammingCommonConfig,
   AVRSelfProgrammingConfig,
   AVRTinySelfProgrammingConfig,
   CPUMemoryHook,
@@ -126,6 +127,10 @@ export function connectPeripherals(cpu: CPU, spi: AVRSPI, port: AVRIOPort) {
   void avr8js.PinOverrideMode;
   // @ts-expect-error 내부 API
   port.setOpenDrain(0);
+  // @ts-expect-error 내부 API
+  void port.hostDrivenPins;
+  // @ts-expect-error 내부 API
+  void port.firstDriveListeners;
   // @ts-expect-error 내부 API
   port.reset();
   // @ts-expect-error 내부 API
@@ -336,6 +341,7 @@ export function connectSelfProgramming() {
   selfProgramming.onPageWrite = (page: number, words: Uint16Array) => void [page, words];
   const mega: AVRBootSelfProgrammingConfig = { ...atmega2560.spm, programmingTimeUs: 3700 };
   const tiny: AVRTinySelfProgrammingConfig = attiny85.spm;
+  const common: AVRSelfProgrammingCommonConfig = tiny;
   const boot: AVRBootLayout | undefined = atmega328p.memory.boot;
   // @ts-expect-error 읽기 전용
   cpu.bootStartWord = 0;
@@ -362,7 +368,7 @@ export function connectSelfProgramming() {
   cpu.addNotifyingWriteHook(0x55, 0x10, () => false);
   // @ts-expect-error 칩별 설정은 묶음으로만 공개한다.
   void avr8js.atmega328pSelfProgrammingConfig;
-  return { start, vector, mega, tiny, boot };
+  return { start, vector, mega, tiny, common, boot };
 }
 
 // 호스트가 외부 마스터를 흉내 내고, eventHandler가 중재 상실을 알린다.

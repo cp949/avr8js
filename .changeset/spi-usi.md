@@ -20,7 +20,7 @@ SPI에 슬레이브 전송과 SS 입력의 모드 오류를 더한다. USI를 �
 - USIBR 쓰기를 무시한다. USISR 쓰기가 USIDC를 지우지 않는다.
 - `attiny85.sleep.wakeUpVectors`의 Power-down과 ADC Noise Reduction에 USI_START(0x0D)가 들어간다.
 - SPI: MSTR=0에서 SPDR 쓰기가 `onByte`를 부르지 않는다. SPE=0에서 쓴 SPDR이 SPDR 읽기에 보이지 않는다.
-- SPI: SS 포트가 있고 SS가 입력이면 SS low가 MSTR을 지우고 SPIF를 세운다. 마스터를 유지하려면 SS를 출력으로 두거나 호스트가 high로 준다.
+- SPI: SS 포트가 있고 SS가 입력이면 SS low가 MSTR을 지우고 SPIF를 세운다. 마스터를 유지하려면 SS를 출력이나 풀업 입력으로 두거나 호스트가 high로 준다. 호스트가 `setPin`으로 구동한 적이 없는 풀업 입력은 high로 본다.
 
 고친 동작:
 

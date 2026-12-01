@@ -13,7 +13,7 @@ import type { AVRClockConfig } from '../peripherals/clock';
 import type { AVREEPROMConfig } from '../peripherals/eeprom';
 import type { AVRPortConfig } from '../peripherals/gpio';
 import type { PowerReductionConfig } from '../peripherals/power-reduction';
-import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
+import type { AVRTinySelfProgrammingConfig } from '../peripherals/self-programming';
 import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { AVRTimerConfig } from '../peripherals/timer';
 import type { ATtinyTimer1Config } from '../peripherals/timer-attiny';
@@ -187,7 +187,7 @@ const usi: USIConfig = {
 };
 
 /** SPMCSR(19.9.1), 페이지 크기(Table 20-8), SELFPRGEN(Table 20-3) */
-const spm: AVRSelfProgrammingConfig = {
+const spm: AVRTinySelfProgrammingConfig = {
   variant: 'tiny',
   SPMCSR: 0x57,
   pageWords: 32,

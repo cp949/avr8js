@@ -616,6 +616,36 @@ describe('SPI', () => {
       expect([spi.isMaster, cpu.data[SPSR] & SPIF]).toEqual([false, SPIF]);
     });
 
+    // 19.3.2: 마스터는 SS 입력을 high로 유지해야 한다. 내부 풀업이 그 조건을 채운다.
+    it('에뮬레이터 정책: 호스트가 구동하지 않은 풀업 입력 SS는 high로 보고 MSTR을 남긴다', () => {
+      const { cpu, spi } = createSlave(0);
+      cpu.writeData(PORTB, 1 << SS);
+
+      cpu.writeData(SPCR, SPE | MSTR);
+
+      expect([spi.isMaster, cpu.data[SPSR] & SPIF]).toEqual([true, 0]);
+    });
+
+    it('풀업 입력 SS를 호스트가 처음 low로 구동하면 MSTR을 지우고 SPIF를 세운다', () => {
+      const { cpu, portB, spi } = createSlave(0);
+      cpu.writeData(PORTB, 1 << SS);
+      cpu.writeData(SPCR, SPE | MSTR);
+
+      portB.setPin(SS, false);
+
+      expect([spi.isMaster, cpu.data[SPSR] & SPIF]).toEqual([false, SPIF]);
+    });
+
+    it('풀업 입력 SS를 호스트가 low로 구동한 뒤 MSTR=1을 쓰면 모드 오류다', () => {
+      const { cpu, portB, spi } = createSlave(0);
+      cpu.writeData(PORTB, 1 << SS);
+      portB.setPin(SS, false);
+
+      cpu.writeData(SPCR, SPE | MSTR);
+
+      expect([spi.isMaster, cpu.data[SPSR] & SPIF]).toEqual([false, SPIF]);
+    });
+
     it('에뮬레이터 정책: SPE=0이면 SS 하강이 MSTR을 지우지 않는다', () => {
       const { portB, spi } = createMaster(MSTR);
 

@@ -13,6 +13,7 @@ SLEEP과 MCUCR.PUD를 지원한다. 모드별 동작은 `sleep-clock-domains` �
 
 - `atmega328p`, `atmega2560`, `attiny85`의 포트는 MCUCR의 PUD가 1이면 `pinState`가 `InputPullUp` 대신 `Input`을 돌려준다.
 - PUD가 바뀌어 핀 상태가 달라지면 `AVRIOPort.addListener`의 리스너를 두 인자가 같은 값으로 부른다.
+- `pullUpDisable`이 있는 포트를 만들면 `AVRIOPort`가 MCUCR(`0x55`)의 PUD 비트(ATmega328P·ATmega2560 `0x10`, ATtiny85 `0x40`)에 쓰기 훅을 건다. 그 비트를 포함한 마스크(예: 0xFF)로 같은 주소에 `addWriteHook`을 부르면 예외가 난다.
 
 바뀌는 동작:
 

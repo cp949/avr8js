@@ -7,7 +7,7 @@
 추가:
 
 - `atmega328p` 칩 설정 묶음과 `AVRChipConfig`, `AVRChipMemory` 타입
-- `CPUOptions`, `AVRFuses`, `AVRBootLayout` 타입과 `cpu.fuses`, `cpu.boot`. `fuses`와 `boot`는 보관만 하고 동작에 반영하지 않는다.
+- `CPUOptions`, `AVRFuses`, `AVRBootLayout` 타입과 `cpu.fuses`, `cpu.boot`. CKDIV8, WDTON, BOOTRST, BOOTSZ, SELFPRGEN 퓨즈와 잠금 비트, 부트 섹션 배치를 동작에 반영한다.
 - `cpu.addWriteHook(addr, mask, hook)`
 
 깨지는 변경:

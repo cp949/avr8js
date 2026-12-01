@@ -3,7 +3,7 @@
 
 import { AVRInterruptConfig, CPU, ClockDomain } from '../cpu/cpu';
 import { u16, u8 } from '../types';
-import type { AVRIOPort } from './gpio';
+import { PinState, type AVRIOPort } from './gpio';
 import type { PowerReductionBit } from './power-reduction';
 import { clearRegisters } from './reset';
 
@@ -183,6 +183,12 @@ export class AVRSPI {
           this.checkModeFault();
         }
       });
+      // 구동하지 않은 풀업 입력은 high로 본다. 호스트가 처음 low로 구동하면 PIN이 그대로라 에지가 없다.
+      port.firstDriveListeners.push((pin) => {
+        if (pin === slaveSelect.pin && !(cpu.stoppedClocks & (ClockDomain.IO | this.powerDomain))) {
+          this.checkModeFault();
+        }
+      });
     };
     const port = cpu.gpioByPort[slaveSelect.port];
     if (port) {
@@ -215,6 +221,14 @@ export class AVRSPI {
     const pinMask = 1 << slaveSelect.pin;
     const { DDR, PIN } = port.portConfig;
     if (cpu.data[DDR] & pinMask || cpu.data[PIN] & pinMask) {
+      return;
+    }
+    // 에뮬레이터 정책: 호스트가 구동하지 않은 풀업 입력은 high로 본다. 실물은 풀업이 SS를 high로
+    // 유지한다. GPIO는 풀업으로 PIN을 정하지 않아 여기서만 따로 본다.
+    if (
+      !(port.hostDrivenPins & pinMask) &&
+      port.pinState(slaveSelect.pin) === PinState.InputPullUp
+    ) {
       return;
     }
     cpu.data[SPCR] &= ~SPCR_MSTR;

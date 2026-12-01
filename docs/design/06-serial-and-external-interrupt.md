@@ -236,7 +236,9 @@ UCSRnC의 UMSEL이 모드를 정한다(Table 20-8). `bit`는 한 비트의 CPU �
 - 설정이나 포트가 없으면 SS를 보지 않는다. 슬레이브는 선택된 것으로 보고 마스터는 모드 오류가 없다.
 - 포트를 `AVRSPI`보다 나중에 만들어도 SS를 구독한다([핀 입력 구독](04-pin-input.md)).
 - 모드 오류: SPE=1, MSTR=1, SS DDR=0, SS PIN=0이면 MSTR을 지우고 SPIF를 세운다(19.3.2, 19.5.1 Bit 4).
-  - 검사 시점은 SS PIN의 하강 에지와 SPCR 쓰기다. SPCR은 쓴 값을 저장한 뒤 검사한다.
+  - 검사 시점은 SS PIN의 하강 에지, 호스트가 SS를 처음 `setPin`으로 구동한 때, SPCR 쓰기다. SPCR은 쓴 값을 저장한 뒤 검사한다.
+  - 에뮬레이터 정책: 호스트가 `setPin`으로 구동한 적이 없고 `pinState()`가 `InputPullUp`인 SS는 high로 본다. 19.3.2는 SS 입력을 high로 유지하라고 적고 내부 풀업이 그 조건을 채운다. GPIO는 풀업으로 PIN을 정하지 않는다.
+  - 처음 구동은 PIN이 그대로여도 풀업의 high를 low로 바꿀 수 있다. 그래서 그때 다시 검사한다.
   - SS가 출력이면 PIN이 low여도 모드 오류가 없다(19.3.2 "general output pin").
 - 모드 오류는 진행 중인 마스터 전송을 끝낸다. 전송 시작, 모드 오류, 리셋마다 세대 번호가 오른다.
   - 기본 `onByte`가 예약한 완료 이벤트는 세대 번호가 다르면 아무것도 하지 않는다.
@@ -368,7 +370,7 @@ USISR 쓰기:
 - TWI: 비트 타이밍, SCL 주파수, 클록 스트레칭 시간, SDA·SCL 핀 파형이 없다.
 - TWI: 두 AVR을 잇는 버스 객체가 없다. 호스트가 `eventHandler`와 `bus*`를 잇는다.
 - TWI: ATmega2560에서 Power-down 주소 일치 도중 다른 인터럽트가 깨우면 TWI가 동작을 버리는 동작(24.5.4)이 없다.
-- SPI: Table 19-1의 핀 방향 덮어쓰기와 SCK·MOSI·MISO 핀 파형이 없다. SS는 PIN 비트만 읽는다.
+- SPI: Table 19-1의 핀 방향 덮어쓰기와 SCK·MOSI·MISO 핀 파형이 없다. 슬레이브 선택은 SS PIN 비트만 읽는다. 구동하지 않은 풀업 입력 SS는 선택된 것으로 본다.
 - SPI: 슬레이브 전송 중의 WCOL과 슬레이브 SCK 속도 하한(19.2, 19.5.2 Bit 0)이 없다.
 - SPI: SS DDR만 입력으로 바꿔 PIN이 이미 low인 경우의 모드 오류는 다음 SPCR 쓰기에서 검사한다.
 - SPI·USI: 두 AVR을 잇는 버스 객체가 없다. 호스트가 `onByte`, `slaveTransfer`, `setPin`을 잇는다.

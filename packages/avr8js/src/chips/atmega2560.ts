@@ -17,7 +17,7 @@ import type {
   AVRPortConfig,
 } from '../peripherals/gpio';
 import type { PowerReductionBit, PowerReductionConfig } from '../peripherals/power-reduction';
-import type { AVRSelfProgrammingConfig } from '../peripherals/self-programming';
+import type { AVRBootSelfProgrammingConfig } from '../peripherals/self-programming';
 import { SleepConfig, SleepMode } from '../peripherals/sleep';
 import type { SPIConfig } from '../peripherals/spi';
 import type { AVRTimerConfig, TimerDividers } from '../peripherals/timer';
@@ -496,7 +496,7 @@ const sleep: SleepConfig = {
 };
 
 /** SPMCSR(29.7.1), 페이지 크기(Table 30-7), NRWW 시작(Table 29-14), SPM Ready 벡터(Table 14-1) */
-const spm: AVRSelfProgrammingConfig = {
+const spm: AVRBootSelfProgrammingConfig = {
   variant: 'boot',
   SPMCSR: 0x57,
   MCUCR: 0x55,

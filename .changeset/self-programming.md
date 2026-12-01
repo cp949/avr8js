@@ -4,7 +4,7 @@
 
 SPM 자기 프로그래밍과 부트 섹션을 지원한다.
 
-- `AVRSelfProgramming`, `AVRSelfProgrammingConfig`, `AVRBootSelfProgrammingConfig`, `AVRTinySelfProgrammingConfig`, `AVRSelfProgrammingCommonConfig`를 더한다. `atmega328p`, `atmega2560`, `attiny85` 설정 묶음에 `spm`을 넣는다.
+- `AVRSelfProgramming`, `AVRSelfProgrammingConfig`, `AVRBootSelfProgrammingConfig`, `AVRTinySelfProgrammingConfig`, `AVRSelfProgrammingCommonConfig`를 더한다. `AVRChipConfig`에 `spm`을 더하고 `atmega328p`, `atmega2560`, `attiny85` 설정 묶음에 넣는다.
 - `AVRChipMemory`에 `boot`를 더한다. `atmega328p`, `atmega2560`의 `memory`가 부트 섹션 배치를 가진다.
 - `CPU`에 `bootStartWord`와 `resetVector`를 더한다.
 
@@ -12,7 +12,6 @@ SPM 자기 프로그래밍과 부트 섹션을 지원한다.
 
 - `CPU`는 `boot` 옵션이 있고 BOOTRST 퓨즈를 프로그램했으면 부트 섹션 시작에서 시작하고 리셋한다.
 - `boot` 옵션의 부트 섹션이 `progMem`보다 크면 `CPU` 생성자가 `RangeError`를 던진다.
-- `AVRChipConfig.spm`의 타입이 `never`에서 `AVRSelfProgrammingConfig`로 바뀐다.
 - `AVRIOPort`의 MCUCR PUD 훅은 같은 주소의 다른 훅보다 나중에 호출된다. PUD가 바뀌는 알림에서 리스너는 다른 훅이 확정한 비트를 읽는다.
 
 바뀌는 동작:

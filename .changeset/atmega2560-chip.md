@@ -5,7 +5,6 @@
 ATmega2560 칩 설정 묶음 `atmega2560`을 더한다.
 
 - Timer0~5(OCnC 포함), USART0~3, INT0~7, PCINT, 포트 A~L, ADC 단일 입력 16채널과 기준 전압, SPI, TWI, EEPROM, 워치독, 클록, 메모리 크기, 리셋 설정, CKDIV8·WDTON 퓨즈 위치를 담는다.
-- ADC 차동 입력은 채널 표에 없다. 선택하면 0V를 읽는다.
 
 깨지는 변경:
 

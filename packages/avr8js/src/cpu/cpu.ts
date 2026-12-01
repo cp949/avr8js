@@ -454,6 +454,9 @@ export class CPU {
   nextInterrupt: i16 = -1;
   maxInterrupt: i16 = 0;
 
+  // reset()을 부른 횟수. 메모리 훅 안에서 리셋했는지 알아낸다.
+  private resetCount = 0;
+
   constructor(
     public progMem: Uint16Array,
     private readonly options: CPUOptions = {},
@@ -480,6 +483,7 @@ export class CPU {
    * 순서는 docs/design/03-reset.md의 "순서" 절에 있다.
    */
   reset(cause: ResetCause = ResetCause.PowerOn) {
+    this.resetCount++;
     // 주변장치가 초기화하기 전에 멈춘 클록을 되돌린다. 리셋 리스너가 게이트를 초기화한 뒤에
     // 재개하면 게이트의 시각이 망가진다.
     this.endSleep();
@@ -514,20 +518,74 @@ export class CPU {
 
   readData(addr: number) {
     if (addr >= 32 && this.readHooks[addr]) {
-      return this.readHooks[addr](addr);
+      return this.callReadHook(addr);
     }
     return this.data[addr];
   }
 
   writeData(addr: number, value: number, mask = 0xff) {
     const hook = this.writeHooks[addr];
-    if (hook) {
-      if (hook(value, this.data[addr], addr, mask)) {
-        return;
-      }
+    if (hook && this.callWriteHook(hook, addr, value, mask)) {
+      return;
     }
     this.data[addr] = value;
   }
+
+  // 훅 호출은 readData·writeData 밖에 둔다. 두 함수를 작게 유지해야 명령 실행 경로가 느려지지 않는다.
+  private callReadHook(addr: number) {
+    const resets = this.resetCount;
+    const value = this.readHooks[addr](addr);
+    if (resets !== this.resetCount) {
+      this.restoreResetVectorOnTick();
+    }
+    return value;
+  }
+
+  private callWriteHook(hook: CPUMemoryHook, addr: number, value: number, mask: number) {
+    const resets = this.resetCount;
+    const handled = hook(value, this.data[addr], addr, mask);
+    if (resets !== this.resetCount) {
+      this.restoreResetVectorOnTick();
+    }
+    return handled;
+  }
+
+  // 훅 안의 리셋 뒤에도 실행 중인 명령은 PC에 명령 길이를 더한다. 다음 tick()이 PC를 리셋 벡터로
+  // 되돌린다. avrInstruction은 시작할 때 interruptDelay를 지우므로, 그 사이에 명령을 실행했으면
+  // 되돌리지 않는다. 명령 경로에 비교를 더하지 않으려고 tick()의 클록 이벤트를 쓴다.
+  private restoreResetVectorOnTick() {
+    this.interruptDelay = true;
+    if (this.nextClockEvent?.callback === this.restoreResetVector) {
+      return;
+    }
+    // tick()은 이벤트를 하나씩 처리한다. 다음 tick()에서 실행하도록 맨 앞에 둔다.
+    const entry = this.clockEventPool.pop() ?? {
+      cycles: 0,
+      callback: this.restoreResetVector,
+      domain: ClockDomain.Always,
+      next: null,
+    };
+    entry.cycles = this.cycles;
+    entry.callback = this.restoreResetVector;
+    entry.domain = ClockDomain.Always;
+    entry.next = this.nextClockEvent;
+    this.nextClockEvent = entry;
+  }
+
+  private readonly restoreResetVector = () => {
+    if (this.interruptDelay) {
+      this.pc = this.resetVector;
+    }
+    // 이 이벤트가 같은 tick()에 기한이 된 이벤트를 한 tick 늦추지 않게 하나를 이어서 처리한다.
+    const next = this.nextClockEvent;
+    if (next && next.cycles <= this.cycles) {
+      this.nextClockEvent = next.next;
+      next.callback();
+      if (this.clockEventPool.length < 10) {
+        this.clockEventPool.push(next);
+      }
+    }
+  };
 
   /**
    * I/O 레지스터의 `mask` 비트를 소유하는 쓰기 훅을 등록한다.

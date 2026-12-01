@@ -3,7 +3,8 @@
 JavaScript와 TypeScript에서 AVR 8비트 마이크로컨트롤러를 에뮬레이션한다. 브라우저와 Node.js에서 실행한다.
 
 - CPU 명령어와 인터럽트를 실행한다.
-- 타이머, GPIO, USART, SPI, TWI, USI, ADC, EEPROM, 워치독, 리셋 원인을 에뮬레이션한다.
+- 타이머, GPIO, USART, SPI, TWI, USI, ADC, 아날로그 비교기, EEPROM, 시스템 클록 분주, 워치독, 리셋 원인, 슬립, 전력 감소(PRR), 자기 프로그래밍(SPM)을 에뮬레이션한다.
+- ATmega328P, ATmega2560, ATtiny85의 설정 묶음을 제공한다.
 - 컴파일된 AVR 기계어는 호출자가 공급한다. 외부 회로 시뮬레이션과 화면 표시도 호출자가 구현한다.
 
 ## 설치
@@ -143,6 +144,7 @@ console.log(cpu.readData(atmega328p.cpu.reset.MCUSR)); // PORF | EXTRF = 3
 - `AVRResetController`를 만들면 나머지 I/O 레지스터도 0이 되고 MCUSR에 리셋 원인이 남는다. 만들지 않으면 주변장치가 없는 레지스터는 리셋 전 값이 남는다.
 - `cpu.cycles`, 레지스터 파일, SRAM, 리스너와 콜백, `setPin`으로 구동한 값, EEPROM 내용은 그대로다.
 - 직접 만든 외부 장치 모델은 `cpu.addResetListener`로 초기화한다.
+- 쓰기·읽기 훅이나 `GPIOListener`처럼 명령 실행 중에 불리는 콜백 안에서도 `cpu.reset()`을 부를 수 있다. 다음 `cpu.tick()`이 PC를 `cpu.resetVector`로 되돌린다. 그 전의 `cpu.pc`는 명령 길이를 더한 값이다.
 - WDRF가 1인 동안에는 WDE를 내릴 수 없고 워치독이 계속 동작한다. 펌웨어는 MCUSR의 WDRF를 지운 뒤 워치독을 끈다.
 - 전압에 따른 Brown-out 감지와 리셋 지연은 에뮬레이션하지 않는다.
 
@@ -235,7 +237,9 @@ twi.busAddress(0x50, false); // 'ack'이면 TWSR 0x60
   - SPE=0, MSTR=1, 마스터 전송 중, Idle 밖 슬립, PRSPI=1, SS high이면 0xFF를 돌려주고 아무것도 바꾸지 않는다.
   - SS는 칩 설정의 `spi.slaveSelect`(ATmega328P PB2, ATmega2560 PB0)이고 `setPin`으로 준다.
   - SPDR 쓰기는 다음 전송에서 내보낼 바이트만 바꾼다. SPDR 읽기는 받은 바이트다.
-- 경고: SS 핀의 포트를 만들었으면 마스터의 SS가 입력이고 low일 때 MSTR이 지워지고 SPIF가 선다(모드 오류). 마스터로 쓰려면 펌웨어가 SS를 출력으로 두거나 호스트가 `setPin(SS, true)`로 high를 준다.
+- 경고: SS 핀의 포트를 만들었으면 마스터의 SS가 입력이고 low일 때 MSTR이 지워지고 SPIF가 선다(모드 오류). 마스터로 쓰려면 펌웨어가 SS를 출력이나 풀업 입력으로 두거나 호스트가 `setPin(SS, true)`로 high를 준다.
+  - 호스트가 `setPin`으로 구동한 적이 없는 풀업 입력 SS는 high로 본다. 처음 `setPin(SS, false)`를 주면 모드 오류다.
+  - 슬레이브 선택은 PIN 비트만 본다. 구동하지 않은 SS는 풀업과 상관없이 선택된 것으로 본다.
 
 ```js
 // 외부 마스터가 SS(PB2)를 내리고 0x33을 보낸다.

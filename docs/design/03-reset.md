@@ -4,13 +4,25 @@
 
 ## 리셋하는 경로
 
-| 경로                      | 실행하는 일                                                                                         |
-| ------------------------- | --------------------------------------------------------------------------------------------------- |
-| `new CPU()`               | 코어만 초기화한다. 이 시점에는 주변장치가 없다. 각 주변장치는 자기 생성자에서 초기 상태를 만든다.   |
-| 호스트의 `cpu.reset()`    | "순서" 절 전체를 실행한다. 원인을 생략하면 `ResetCause.PowerOn`이다.                                |
-| `AVRWatchdog` 시스템 리셋 | `cpu.reset(ResetCause.Watchdog)`을 부른다. 호스트 호출과 순서가 같다. `cpu.tick()` 안에서 실행된다. |
+| 경로                         | 실행하는 일                                                                                         |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- |
+| `new CPU()`                  | 코어만 초기화한다. 이 시점에는 주변장치가 없다. 각 주변장치는 자기 생성자에서 초기 상태를 만든다.   |
+| 호스트의 `cpu.reset()`       | "순서" 절 전체를 실행한다. 원인을 생략하면 `ResetCause.PowerOn`이다.                                |
+| `AVRWatchdog` 시스템 리셋    | `cpu.reset(ResetCause.Watchdog)`을 부른다. 호스트 호출과 순서가 같다. `cpu.tick()` 안에서 실행된다. |
+| 메모리 훅 안의 `cpu.reset()` | "명령 실행 중의 리셋" 절을 따른다.                                                                  |
 
 `AVRResetController`는 생성할 때 MCUSR을 PORF로 둔다. CPU를 만든 시점이 전원을 켠 시점이다.
+
+## 명령 실행 중의 리셋
+
+쓰기·읽기 훅은 명령 실행 도중에 불린다. `GPIOListener`, `PinEdgeListener`, `onByteTransmit`, `onLineTransmit`, `onConfigurationChange`, `onMspimTransfer`, `AVRSPI.onByte`, ADC MUX 리스너가 그 안에서 불린다.
+
+- 그 안에서 `cpu.reset()`을 부르면 리셋은 바로 끝난다. 실행 중이던 명령은 이어서 `cpu.pc`에 명령 길이를 더하고 사이클을 센다.
+- `CPU.readData`와 `CPU.writeData`는 훅 안의 리셋을 알아내면 `interruptDelay`를 세우고 클록 이벤트 하나를 맨 앞에 둔다.
+- 다음 `cpu.tick()`이 그 이벤트를 실행한다. `interruptDelay`가 남아 있으면 `cpu.pc`를 `resetVector`로 되돌린다. 같은 tick에 기한이 된 이벤트 하나를 이어서 실행한다.
+- `avrInstruction`은 시작할 때 `interruptDelay`를 지운다. 호스트가 명령 밖에서 `writeData`를 불렀고 그 뒤에 명령을 실행했으면 PC를 되돌리지 않는다.
+- 명령 실행 경로에 비교를 더하지 않으려고 이 방식을 쓴다. `avrInstruction`과 `cpu.tick()` 사이의 `cpu.pc`는 명령 길이를 더한 값이다.
+- `tick()` 안에서 불리는 콜백(`onRxComplete`, `onSclReleased`, 워치독)의 리셋은 명령이 끝난 뒤라 PC가 바로 맞다.
 
 ## 순서
 
@@ -73,6 +85,8 @@
 | `AVRTWI`                   | TWSR `0xF8`, TWDR `0xFF`, TWAR `0xFE`, 나머지는 0이다. 동작 중이었으면 그 동작의 늦은 `complete*`를 무시한다. 슬레이브 세션과 진행 중 마스터 동작 종류를 비운다.            |
 | `AVRUSI`                   | 레지스터와 래치 값, 카운터 클록 선택을 0으로 둔다. DO·SDA·SCL 덮어쓰기와 열린 드레인, START 대기, START·넘침 홀드, 비교 일치 구독을 푼다.                                   |
 | `AVRWatchdog`              | "워치독과 WDRF" 절을 따른다.                                                                                                                                                |
+| `AVRSleepController`       | `cpu.reset()`이 리셋 리스너보다 먼저 슬립과 기동을 끝낸다. `bodSleep`이 있으면 리스너가 BODS·BODSE와 그 창을 지운다. SE·SM은 아래 목록을 따른다.                            |
+| `AVRPowerReduction`        | `cpu.reset()`이 리셋 리스너보다 먼저 PRR 정지를 푼다. 리스너는 PRR 레지스터를 0으로 둔다.                                                                                   |
 
 - `AVRAnalogComparator`는 리셋 전 ACIC가 1이었으면 `captureSink`의 소스를 끈다. 리셋 리스너가 없는 sink를 위한 호출이다.
 - 한 레지스터를 다른 모듈과 나눠 쓰는 경우에는 자기 비트만 지운다. 타이머의 TIFR, TIMSK, GTCCR과 ATtiny85 MCUCR의 GPIO ISC 비트가 해당한다.
@@ -124,6 +138,7 @@
 - CPU 클록 이벤트를 쓰지 않는 호스트(`setTimeout`, `Promise`)가 `completeTransfer`를 리셋 뒤에 부르면 그대로 적용된다.
 - TWI의 `complete*`에는 어느 동작의 완료인지 적는 인자가 없다. 새 동작을 시작한 뒤에 온 이전 동작의 완료는 구별하지 못한다.
 - `AVRTimer`, `AVRUSART`, `AVRSPI`의 `reset()`을 단독으로 부르면 그 주변장치만 되돌린다. 단독 호출은 SPI의 기본 `onByte`가 예약한 완료 이벤트를 지우지 않는다. 그 이벤트는 세대 번호가 달라 아무것도 하지 않는다.
-- Brown-out Reset은 `cpu.reset(ResetCause.BrownOut)` 호출만 제공한다. 전압 모델과 BODS 시간 순서는 없다.
+- Brown-out Reset은 `cpu.reset(ResetCause.BrownOut)` 호출만 제공한다. 전압 모델은 없다.
+- 호스트가 명령 밖에서 부른 `writeData`·`readData`의 훅이 리셋하고, `tick()` 없이 리셋 벡터의 SEI나 RETI를 실행하면 다음 `tick()`이 PC를 다시 리셋 벡터로 되돌린다. 그 명령은 두 번 실행된다.
 - JTAG는 모델이 없다. `ResetCause.JTAG`는 설정에 플래그가 있으면 MCUSR에 기록한다.
 - 리셋 지연(tTOUT)은 `cpu.cycles`에 더하지 않는다.

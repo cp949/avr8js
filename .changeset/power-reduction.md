@@ -6,7 +6,7 @@ PRR(전력 감소 레지스터)의 모듈 정지를 지원한다.
 
 - `AVRPowerReduction`과 타입 `PowerReductionBit`, `PowerReductionConfig`, `PowerReductionRegister`를 더한다.
 - `AVRTimerConfig`, `ATtinyTimer1Config`, `USARTConfig`, `SPIConfig`, `TWIConfig`, `ADCConfig`, `AVRAnalogComparatorConfig`에 선택 필드 `powerReduction`을 더한다.
-- `AVRChipConfig.power`의 타입이 `never`에서 `PowerReductionConfig`로 바뀐다. `atmega328p`, `atmega2560`, `attiny85` 설정 묶음에 `power`와 주변장치별 `powerReduction`을 넣는다.
+- `AVRChipConfig`에 `power`(`PowerReductionConfig`)를 더한다. `atmega328p`, `atmega2560`, `attiny85` 설정 묶음에 `power`와 주변장치별 `powerReduction`을 넣는다.
 
 바뀌는 동작:
 

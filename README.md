@@ -10,8 +10,8 @@ JavaScript로 구현한 AVR 8비트 마이크로컨트롤러 에뮬레이터다.
 ## 개요
 
 - CPU 명령어, 인터럽트, 주변장치를 사이클 단위로 에뮬레이션한다.
-- 주변장치: 타이머, GPIO, USART, SPI, TWI, USI, ADC, EEPROM, 워치독.
-- ATmega328P(Arduino Uno)와 ATmega2560(Arduino Mega)의 설정 묶음을 제공한다. 설정 객체를 바꾸면 다른 AVR 칩도 구성할 수 있다.
+- 주변장치: 타이머, GPIO, USART, SPI, TWI, USI, ADC, 아날로그 비교기, EEPROM, 시스템 클록 분주, 워치독, 리셋 원인, 슬립, 전력 감소(PRR), 자기 프로그래밍(SPM).
+- ATmega328P(Arduino Uno), ATmega2560(Arduino Mega), ATtiny85의 설정 묶음을 제공한다. 설정 객체를 바꾸면 다른 AVR 칩도 구성할 수 있다.
 - 컴파일된 기계어는 호출자가 공급한다. 외부 회로 시뮬레이션과 화면 표시는 호출자가 구현한다.
 
 ```text
