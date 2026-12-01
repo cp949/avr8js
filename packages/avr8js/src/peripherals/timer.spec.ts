@@ -95,6 +95,15 @@ const FOC1C = 1 << 5;
 
 const T0 = 4; // PD4 on ATmega328p
 
+/** `clocks` 사이클을 `step` 사이클씩 나눠 tick한다. 분주 1이면 타이머 클록 수와 같다. */
+function advance(cpu: CPU, clocks: number, step: number) {
+  const end = cpu.cycles + clocks;
+  while (cpu.cycles < end) {
+    cpu.cycles = Math.min(cpu.cycles + step, end);
+    cpu.tick();
+  }
+}
+
 // opcodes
 const nopOpCode = '0000';
 
@@ -573,6 +582,30 @@ describe('timer', () => {
     const runner = new TestProgramRunner(cpu);
     runner.runInstructions(instructionCount);
     expect(cpu.data[R17]).toEqual(0x31);
+  });
+
+  // 15.4: CPU 쓰기는 그 클록의 카운트를 덮어쓴다. tick()은 클록 이벤트를 하나씩 처리하므로
+  // 분주 1 타이머가 여럿이면 Timer0의 카운트 이벤트가 명령보다 늦게 실행될 수 있다.
+  // 그래도 덮어쓰는 클록은 OUT 명령의 클록 하나다. 이어지는 NOP 셋에서 세 번 센다.
+  it('분주 1 타이머 셋이 함께 돌아도 TCNT0 쓰기는 OUT 명령의 클록 하나만 덮어쓴다', () => {
+    const { program, instructionCount } = asmProgram(`
+      LDI r16, 0x1
+      OUT 0x25, r16   ; TCCR0B = 1 << CS00
+      STS 0xb1, r16   ; TCCR2B = 1 << CS20
+      STS 0x81, r16   ; TCCR1B = 1 << CS10
+      LDI r16, 0x30
+      OUT 0x26, r16   ; TCNT0 <- 0x30
+      NOP
+      NOP
+      NOP
+      IN r17, 0x26    ; r17 <- TCNT0
+    `);
+    const cpu = new CPU(program);
+    new AVRTimer(cpu, timer0Config);
+    new AVRTimer(cpu, timer2Config);
+    new AVRTimer(cpu, timer1Config);
+    new TestProgramRunner(cpu).runInstructions(instructionCount);
+    expect(cpu.data[R17]).toEqual(0x33);
   });
 
   it('timer2 should count every 256 ticks when prescaler is 6 (issue #5)', () => {
@@ -1247,7 +1280,7 @@ describe('timer', () => {
         STS 0x8A, r16  
         LDI r16, 0x0    ; TCNT1H = 0x0;
         STS 0x85, r16  
-        LDI r16, 0x49   ; TCNT1L = 0x49;
+        LDI r16, 0x48   ; TCNT1L = 0x48; STS의 둘째 클록에 0x49가 된다
         STS 0x84, r16  
 
         NOP   ; TCNT1 will be 0x49
@@ -1287,7 +1320,7 @@ describe('timer', () => {
         STS ${OCR1C}, r16  
         LDI r16, 0x0    ; TCNT1H = 0x0;
         STS ${TCNT1H}, r16  
-        LDI r16, 0x49   ; TCNT1 = 0x49;
+        LDI r16, 0x48   ; TCNT1 = 0x48; STS의 둘째 클록에 0x49가 된다
         STS ${TCNT1}, r16  
 
         NOP   ; TCNT1 will be 0x49
@@ -1406,19 +1439,19 @@ describe('timer', () => {
         LDI r16, 0x0    ; TCNT1L = 0x0;
         STS 0x84, r16  
 
-        LDI r16, 0x8   ; OCR1AL = 0x8; // TCNT1 should read 0x0
-        STS 0x88, r16  ; // TCNT1 should read 0x2 (going up)
-        LDS r17, 0x84  ; // TCNT1 should read 0x4 (going down)
-        LDS r18, 0x84  ; // TCNT1 should read 0x2 (going down)
-        NOP            ; // TCNT1 should read 0x0 (going up)
+        LDI r16, 0x8   ; OCR1AL = 0x8; // TCNT1 should read 0x1
+        STS 0x88, r16  ; // TCNT1 should read 0x3 (going up)
+        LDS r17, 0x84  ; // TCNT1 should read 0x3 (TOP=4, going down)
+        LDS r18, 0x84  ; // TCNT1 should read 0x1 (going down)
+        NOP            ; // TCNT1 should read 0x0 (BOTTOM, TOP=8)
         NOP            ; // TCNT1 should read 0x1 (going up)
         NOP            ; // TCNT1 should read 0x2 (going up)
         NOP            ; // TCNT1 should read 0x3 (going up)
         NOP            ; // TCNT1 should read 0x4 (going up)
         NOP            ; // TCNT1 should read 0x5 (going up)
-        LDS r19, 0x84  ; // TCNT1 should read 0x6 (going up)
-        NOP            ; // TCNT1 should read 0x8 (going up)
-        LDS r20, 0x84  ; // TCNT1 should read 0x7 (going up)
+        LDS r19, 0x84  ; // TCNT1 should read 0x7 (going up)
+        NOP            ; // TCNT1 should read 0x8 (TOP)
+        LDS r20, 0x84  ; // TCNT1 should read 0x6 (going down)
       `);
 
       const cpu = new CPU(program);
@@ -1427,10 +1460,10 @@ describe('timer', () => {
       const runner = new TestProgramRunner(cpu);
       runner.runInstructions(instructionCount);
 
-      expect(cpu.readData(R17)).toEqual(0x4);
-      expect(cpu.readData(R18)).toEqual(0x2);
-      expect(cpu.readData(R19)).toEqual(0x6);
-      expect(cpu.readData(R20)).toEqual(0x7);
+      expect(cpu.readData(R17)).toEqual(0x3);
+      expect(cpu.readData(R18)).toEqual(0x1);
+      expect(cpu.readData(R19)).toEqual(0x7);
+      expect(cpu.readData(R20)).toEqual(0x6);
     });
 
     it('should update OCR1A when setting TCNT to 0 (issue #111)', () => {
@@ -1450,11 +1483,11 @@ describe('timer', () => {
         
         LDI r16, 0x5   ; OCR1AL = 0x5; // TCNT1 should read 0x0
         STS 0x88, r16  ; // TCNT1 should read 0x2 (going up)
-        STS 0x84, r1   ; TCNT1L = 0x0;
-        LDS r17, 0x84  ; // TCNT1 should read 0x1 (going up)
-        LDS r18, 0x84  ; // TCNT1 should read 0x3 (going up)
-        LDS r19, 0x84  ; // TCNT1 should read 0x5 (going down)
-        LDS r20, 0x84  ; // TCNT1 should read 0x3 (going down)
+        STS 0x84, r1   ; TCNT1L = 0x0; OCR1A=5를 바로 반영한다. STS의 둘째 클록에 0x1이 된다.
+        LDS r17, 0x84  ; // TCNT1 should read 0x2 (going up)
+        LDS r18, 0x84  ; // TCNT1 should read 0x4 (going up)
+        LDS r19, 0x84  ; // TCNT1 should read 0x4 (TOP=5, going down)
+        LDS r20, 0x84  ; // TCNT1 should read 0x2 (going down)
       `);
 
       const cpu = new CPU(program);
@@ -1463,10 +1496,10 @@ describe('timer', () => {
       const runner = new TestProgramRunner(cpu);
       runner.runInstructions(instructionCount);
 
-      expect(cpu.readData(R17)).toEqual(0x1);
-      expect(cpu.readData(R18)).toEqual(0x3);
-      expect(cpu.readData(R19)).toEqual(0x5);
-      expect(cpu.readData(R20)).toEqual(0x3);
+      expect(cpu.readData(R17)).toEqual(0x2);
+      expect(cpu.readData(R18)).toEqual(0x4);
+      expect(cpu.readData(R19)).toEqual(0x4);
+      expect(cpu.readData(R20)).toEqual(0x2);
     });
 
     // 16.3: 16비트 레지스터는 타이머마다 TEMP 하나를 함께 쓴다.
@@ -1856,15 +1889,6 @@ describe('timer', () => {
       return { cpu, config, timer, ports, write, outputs };
     }
 
-    // `clocks` 타이머 클록을 `step` 사이클씩 나눠 센다.
-    function advance(cpu: CPU, clocks: number, step: number) {
-      const end = cpu.cycles + clocks;
-      while (cpu.cycles < end) {
-        cpu.cycles = Math.min(cpu.cycles + step, end);
-        cpu.tick();
-      }
-    }
-
     // 한 사이클씩 세며 `done`이 참이 될 때까지 진행한다.
     function advanceUntil(cpu: CPU, done: () => boolean) {
       while (!done()) {
@@ -2108,8 +2132,8 @@ describe('timer', () => {
       name: string;
       // 센 CPU 사이클 수
       cycles: number;
-      // `at` 사이클 뒤 첫 경계에서 쓰는 레지스터
-      write?: { at: number; ocra?: number; ocrb?: number; icr?: number };
+      // `at` 사이클 뒤 첫 경계에서 쓰는 레지스터. TCNTn은 OCRnx 뒤에 쓴다.
+      write?: { at: number; ocra?: number; ocrb?: number; icr?: number; tcnt?: number };
     }
 
     // Timer2의 TCCR2A·TCCR2B 비트 배치는 Timer0과 같다.
@@ -2360,6 +2384,79 @@ describe('timer', () => {
         ocrb: 2,
         cycles: 60,
       },
+      // 15.4: TCNTn 쓰기는 쓴 사이클의 타이머 클록만 덮어쓴다. 그 뒤 클록은 쓴 값에서 센다.
+      {
+        name: 'Timer0 Normal, TCNT0을 OCR0A 값으로 쓰기',
+        timer: 0,
+        tccra: COM0A0 | COM0B0,
+        wgm: 0,
+        ocra: 0x40,
+        ocrb: 0x41,
+        cycles: 400,
+        write: { at: 30, tcnt: 0x40 },
+      },
+      {
+        name: 'Timer0 CTC, TCNT0 쓰기',
+        timer: 0,
+        tccra: WGM01 | COM0A0 | COM0B0,
+        wgm: 0,
+        ocra: 20,
+        ocrb: 7,
+        cycles: 200,
+        write: { at: 50, tcnt: 15 },
+      },
+      {
+        name: 'Timer0 고속 PWM, TCNT0을 TOP 근처로 쓰기',
+        timer: 0,
+        tccra: WGM01 | WGM00 | COM0A1 | COM0B1 | COM0B0,
+        wgm: 0,
+        ocra: 0x80,
+        ocrb: 0x10,
+        cycles: 800,
+        write: { at: 100, ocrb: 0, tcnt: 0xfe },
+      },
+      {
+        name: 'Timer0 위상 정정 PWM, TCNT0 쓰기',
+        timer: 0,
+        tccra: WGM00 | COM0A1 | COM0B1,
+        wgm: 0,
+        ocra: 0x40,
+        ocrb: 0x20,
+        cycles: 900,
+        write: { at: 300, tcnt: 0x30 },
+      },
+      {
+        name: 'Timer1 Normal, TCNT1 16비트 쓰기',
+        timer: 1,
+        tccra: COM1A0 | COM1B0,
+        wgm: 0,
+        ocra: 0x1234,
+        ocrb: 0x1210,
+        cycles: 300,
+        write: { at: 50, tcnt: 0x1200 },
+      },
+      {
+        name: 'Timer1 CTC 분주 8, TCNT1 쓰기',
+        timer: 1,
+        tccra: COM1A0 | COM1B0,
+        wgm: WGM12,
+        cs: 2,
+        ocra: 30,
+        ocrb: 10,
+        cycles: 900,
+        write: { at: 100, tcnt: 5 },
+      },
+      {
+        name: 'Timer1 고속 PWM(TOP=ICR1), OCR1A=0, TCNT1을 0으로',
+        timer: 1,
+        tccra: WGM11 | COM1A1 | COM1B1,
+        wgm: WGM13 | WGM12,
+        icr: 50,
+        ocra: 0,
+        ocrb: 25,
+        cycles: 400,
+        write: { at: 120, tcnt: 0 },
+      },
     ];
 
     // 경계(`boundary` 사이클의 배수)마다 TCNT, 플래그, OC 핀을 기록하고 플래그를 지운다.
@@ -2392,7 +2489,7 @@ describe('timer', () => {
         });
         cpu.writeData(config.TIFR, flags);
         if (c.write && done === writeAt) {
-          const { ocra, ocrb, icr } = c.write;
+          const { ocra, ocrb, icr, tcnt } = c.write;
           if (icr !== undefined) {
             write(config.ICR, icr);
           }
@@ -2401,6 +2498,9 @@ describe('timer', () => {
           }
           if (ocrb !== undefined) {
             write(config.OCRB, ocrb);
+          }
+          if (tcnt !== undefined) {
+            write(config.TCNT, tcnt);
           }
         }
       }
@@ -2419,5 +2519,35 @@ describe('timer', () => {
         },
       );
     });
+
+    it('TCNT0을 쓰고 다섯 클록을 한 번에 세면 쓴 사이클의 클록만 덮어쓰고 쓴 값에서 네 번 센다', () => {
+      const { cpu, timer } = start({ timer: 0, tccra: 0, wgm: 0, ocra: 0x33 });
+      cpu.writeData(TCNT0, 0x30);
+      cpu.cycles += 5;
+      cpu.tick();
+      expect([timer.debugTCNT, cpu.data[TIFR0] & OCF0A]).toEqual([0x34, OCF0A]);
+    });
+
+    // OC0A 리스너가 일치 클록에 TCNT0=0을 쓴다. 분주 1이라 다음 클록은 덮어쓰고 그 뒤 클록부터 0에서 센다.
+    // 그래서 TCNT0은 0, 0, 1, 2를 돌며 OCR0B=4에 닿지 않는다. 40클록 동안 일치는 2, 5, …, 38클록의 13번이다.
+    it.each([1, 3, 40])(
+      'OC0A 리스너가 TCNT0을 쓰면 %i클록씩 세어도 같은 구간의 남은 일치를 내지 않고 쓴 값에서 센다',
+      (step) => {
+        const { cpu, timer, ports } = start({
+          timer: 0,
+          tccra: COM0A0 | COM0B0,
+          wgm: 0,
+          ocra: 2,
+          ocrb: 4,
+        });
+        let toggles = 0;
+        ports[1].addPinEdgeListener(6, () => {
+          toggles++;
+          cpu.writeData(TCNT0, 0);
+        });
+        advance(cpu, 40, step);
+        expect([timer.debugTCNT, toggles, cpu.data[TIFR0] & OCF0B]).toEqual([1, 13, 0]);
+      },
+    );
   });
 });

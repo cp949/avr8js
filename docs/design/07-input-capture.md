@@ -55,11 +55,12 @@ ACO·ACIC (InputCaptureAnalogSink) ─┴─> InputCaptureUnit ──> 대기열
 카운터는 지연 계산이라 `count()`를 부를 때까지의 시간을 한 번에 센다. 캡처는 C 시점의 TCNTn이 필요하다.
 
 1. `AVRTimer`가 `TimerClock.limit`에 C를 넣고 `count()`를 부른다.
-2. `TimerClock`은 C까지의 타이머 클록만 센다. 비교 일치, 오버플로, 대기 중인 TCNTn 쓰기를 함께 반영한다.
+2. `TimerClock`은 C까지의 타이머 클록만 센다. 비교 일치, 오버플로, TCNTn 쓰기 다음 클록을 함께 반영한다.
 3. `finishCount`는 `limit`이 걸린 동안 아무것도 하지 않는다. 분주 변경과 다음 이벤트 예약은 원래의 호출이 한다.
 4. TCNTn을 ICRn에 복사하고 ICFn을 `setInterruptFlag`로 세운다.
 
-- 한계: C까지 세는 동안 OCnx 핀 변화로 불린 호스트의 GPIO 리스너가 TCNTn이나 OCRnx를 쓰면 그 쓰기는 C 시점의 카운터에 적용된다. 그 뒤 C부터 현재까지의 타이머 클록을 센다. 펌웨어의 쓰기는 명령 실행 시점에 적용되므로 해당하지 않는다.
+- C까지 세는 동안 OCnx 핀 변화로 불린 호스트의 GPIO 리스너가 TCNTn을 쓰면 그 비교 일치 클록에 쓴 것으로 본다([타이머 카운트](13-timer-count.md#tcntn-쓰기)).
+- 한계: 같은 리스너가 OCRnx를 쓰면 그 쓰기는 C 시점의 카운터에 적용된다. 그 뒤 C부터 현재까지의 타이머 클록을 센다. 펌웨어의 쓰기는 명령 실행 시점에 적용되므로 해당하지 않는다.
 
 `count()` 본문을 별도 메서드로 빼면 V8의 인라인 판단이 바뀌어 분주 1의 실행이 느려진다. 그래서 `count()`를 다시 부른다. 대기 항목이 없으면 `count()`의 추가 비용은 `capturePending` 검사 하나와 `TimerClock`의 `limit` 비교다.
 

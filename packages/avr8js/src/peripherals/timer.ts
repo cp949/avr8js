@@ -246,12 +246,17 @@ export class AVRTimer implements InputCaptureAnalogSink {
   private timerMode!: TimerMode;
   private topValue!: TimerTopValue;
   private tcnt: u16 = 0;
-  private tcntNext: u16 = 0;
   private compA!: CompBitsValue;
   private compB!: CompBitsValue;
   // 채널 C가 없는 타이머에서도 읽으므로 0으로 둔다.
   private compC: CompBitsValue = 0;
-  private tcntUpdated = false;
+  // TCNTn 쓰기는 값을 바로 반영한다. 쓰기 다음 타이머 클록의 처리는 count()가 한다.
+  // - tcntWritten: count()가 쓰기 다음 클록을 아직 처리하지 않았다.
+  // - tcntOverride: 다음 타이머 클록이 쓴 사이클의 클록이라 세지 않는다(15.4).
+  // - tcntPrev: 쓰기 전 값. 덮어쓴 클록이 감기는 클록이었는지 판정한다.
+  private tcntWritten = false;
+  private tcntOverride = false;
+  private tcntPrev: u16 = 0;
   private countingUp = true;
   // 핀 덮어쓰기의 소유자. 채널마다 다른 객체다.
   private readonly ownerA = {};
@@ -346,11 +351,9 @@ export class AVRTimer implements InputCaptureAnalogSink {
       if (this.isStopped()) {
         return true;
       }
-      this.drainDueCaptures();
-      this.tcntNext = (this.highByteTemp << 8) | value;
-      this.countingUp = true;
-      this.tcntUpdated = true;
-      this.clock.expediteCount();
+      // 쓰기 전까지의 타이머 클록과 캡처를 먼저 반영한다. count() 안의 리스너가 쓰면 이미 센 상태다.
+      this.count(false);
+      this.writeCounter((this.highByteTemp << 8) | value);
     });
     this.cpu.addWriteHook(config.OCRA, 0xff, (value: u8) => {
       if (this.isStopped()) {
@@ -542,8 +545,9 @@ export class AVRTimer implements InputCaptureAnalogSink {
     this.nextOcrC = 0;
     this.icr = 0;
     this.tcnt = 0;
-    this.tcntNext = 0;
-    this.tcntUpdated = false;
+    this.tcntWritten = false;
+    this.tcntOverride = false;
+    this.tcntPrev = 0;
     this.countingUp = true;
     this.compA = 0;
     this.compB = 0;
@@ -739,45 +743,113 @@ export class AVRTimer implements InputCaptureAnalogSink {
     }
     const counterDelta = clock.consumeElapsedTicks(external);
     if (counterDelta) {
-      const val = this.tcnt;
-      const { timerMode } = this;
-      if (timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect) {
-        this.phasePwmCount(val, counterDelta);
-      } else if (!this.tcntUpdated) {
-        // 분주 1에서 명령마다 지나는 경로라 BOTTOM에 닿지 않는 경우를 먼저 처리한다.
-        // 이 구간은 채널마다 많아야 한 번 일치하므로 한 클록씩 셀 때와 사건이 같다.
-        // BOTTOM을 지나고 사건을 관찰하는 쪽이 있으면 사건마다 멈추며 센다.
-        // 리스너는 사건 클록의 TCNTn을 읽는다. 예외를 던지면 TCNTn은 그 사건 클록의 값으로 남고
-        // 남은 클록은 버린다. 관찰하는 쪽이 없는 산술 경로는 센 클록을 모두 반영한 값을 남긴다.
-        const end = val + counterDelta;
-        if (end <= this.TOP) {
-          this.tcnt = end;
-          this.compareMatch(val, end, 1);
-        } else if (counterDelta > 1 && this.hasEventObserver()) {
-          this.countEvents(val, counterDelta);
+      // 리스너가 사건 클록에 TCNTn을 쓰면 다음 타이머 클록은 그 사건의 다음 클록이다.
+      // 분주 1의 내부 클록일 때만 그 클록이 쓴 사이클의 클록이다.
+      const adjacent = divider === 1 && !external;
+      if (this.tcntWritten) {
+        this.countAfterWrite(counterDelta, adjacent);
+      } else {
+        const val = this.tcnt;
+        const { timerMode } = this;
+        let left = 0;
+        if (timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect) {
+          left = this.phasePwmCount(val, counterDelta);
         } else {
-          this.countUp(val, counterDelta);
+          // 분주 1에서 명령마다 지나는 경로라 BOTTOM에 닿지 않는 경우를 먼저 처리한다.
+          // 이 구간은 채널마다 많아야 한 번 일치하므로 한 클록씩 셀 때와 사건이 같다.
+          // BOTTOM을 지나고 사건을 관찰하는 쪽이 있으면 사건마다 멈추며 센다.
+          // 리스너는 사건 클록의 TCNTn을 읽는다. 예외를 던지면 TCNTn은 그 사건 클록의 값으로 남고
+          // 남은 클록은 버린다. 관찰하는 쪽이 없는 산술 경로는 센 클록을 모두 반영한 값을 남긴다.
+          const end = val + counterDelta;
+          if (end <= this.TOP) {
+            this.tcnt = end;
+            left = this.compareMatch(val, end, 1);
+          } else if (counterDelta > 1 && this.hasEventObserver()) {
+            left = this.countEvents(val, counterDelta);
+          } else {
+            this.countUp(val, counterDelta);
+          }
         }
-      } else if (val + counterDelta > this.TOP) {
-        // A CPU write overrides (has priority over) all counter clear or count operations.
-        // 비교 일치는 막지만 BOTTOM 사건은 한 번 처리한다.
-        this.reachBottom(val);
-      }
-    }
-    if (this.tcntUpdated) {
-      this.tcnt = this.tcntNext;
-      this.tcntUpdated = false;
-      if (
-        (this.tcnt === 0 && this.ocrUpdateMode === OCRUpdateMode.Bottom) ||
-        (this.tcnt === this.TOP && this.ocrUpdateMode === OCRUpdateMode.Top)
-      ) {
-        this.ocrA = this.nextOcrA;
-        this.ocrB = this.nextOcrB;
-        this.ocrC = this.nextOcrC;
+        if (this.tcntWritten) {
+          this.tcntOverride = adjacent;
+          this.countAfterWrite(left, adjacent);
+        }
       }
     }
     clock.finishCount(reschedule, divider);
   };
+
+  // TCNTn 쓰기 뒤의 타이머 클록 `delta`개를 센다. 쓰기는 드물어 명령마다 지나는 count()와 나눈다.
+  // - 쓰기 다음 클록이 쓴 사이클의 클록이면 세지 않는다.
+  // - 세는 함수는 리스너가 TCNTn을 쓴 사건 클록 뒤에 남은 클록 수를 돌려준다. 그 클록은 쓴 값에서 다시 센다.
+  // - 클록이 남지 않으면 쓰기 다음 클록의 처리는 다음 count()로 넘긴다.
+  private countAfterWrite(delta: number, adjacent: boolean) {
+    while (delta) {
+      if (this.tcntWritten) {
+        this.tcntWritten = false;
+        if (this.tcntOverride) {
+          delta--;
+          this.overrideClock();
+        }
+      } else {
+        const val = this.tcnt;
+        const { timerMode } = this;
+        if (timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect) {
+          delta = this.phasePwmCount(val, delta);
+        } else if (val + delta <= this.TOP) {
+          this.tcnt = val + delta;
+          delta = this.compareMatch(val, val + delta, 1);
+        } else if (delta > 1 && this.hasEventObserver()) {
+          delta = this.countEvents(val, delta);
+        } else {
+          this.countUp(val, delta);
+          delta = 0;
+        }
+      }
+      if (this.tcntWritten) {
+        this.tcntOverride = adjacent;
+      }
+    }
+  }
+
+  // TCNTn에 쓴 값을 바로 반영한다. 쓴 사이클에 오는 타이머 클록은 세지 않는다(15.4).
+  // - 15.5.2는 쓰기 다음 타이머 클록의 비교 일치를 막는다. 실물의 그 일치는 쓴 값과 OCRnx의 일치다.
+  // - 모델은 TCNTn이 OCRnx에 닿는 클록에 일치를 내므로 쓴 값의 일치를 내지 않는다. 따로 막지 않는다.
+  // - 쓴 사이클은 쓰기 훅이 불린 `cpu.cycles`다. 2사이클 저장 명령은 첫 사이클이다.
+  private writeCounter(value: u16) {
+    this.tcntPrev = this.tcnt;
+    this.tcnt = value;
+    this.countingUp = true;
+    if (
+      (value === 0 && this.ocrUpdateMode === OCRUpdateMode.Bottom) ||
+      (value === this.TOP && this.ocrUpdateMode === OCRUpdateMode.Top)
+    ) {
+      this.ocrA = this.nextOcrA;
+      this.ocrB = this.nextOcrB;
+      this.ocrC = this.nextOcrC;
+    }
+    this.tcntWritten = true;
+    this.tcntOverride = this.clock.ticksAt(this.cpu.cycles + 1);
+  }
+
+  // 쓴 사이클의 타이머 클록이다. CPU 쓰기가 카운트와 비교 일치를 덮어쓴다(15.4, 15.5.2).
+  // - 감기는 클록이었으면 BOTTOM 사건은 처리한다.
+  // - 위상 정정 계열은 TOP=BOTTOM=0인 클록의 OCRnx 갱신만 한다.
+  private overrideClock() {
+    const prev = this.tcntPrev;
+    const { timerMode, TOP } = this;
+    if (timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect) {
+      if (!prev && !TOP) {
+        this.ocrA = this.nextOcrA;
+        this.ocrB = this.nextOcrB;
+        this.ocrC = this.nextOcrC;
+      }
+      return;
+    }
+    if (prev >= TOP) {
+      this.reachBottom(prev);
+    }
+  }
 
   // 카운터를 지난 `cycle`까지만 진행한다. `count()` 본문을 따로 빼면 명령마다 도는 경로가
   // 느려져(V8 인라인) 클럭에 상한을 걸고 `count()`를 부른다.
@@ -828,7 +900,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
 
   // 위상 정정 계열에서 타이머 클록 `delta`개를 한 클록씩 센다.
   // TCNTn은 클록마다 그 클록의 값으로 먼저 쓴다. 리스너는 사건 클록의 TCNTn을 읽는다.
-  // CPU나 리스너가 TCNTn을 쓰면 남은 클록을 버린다. `count()`가 쓴 값을 반영한다.
+  // 리스너가 TCNTn을 쓰면 그 클록 뒤에 남은 클록 수를 돌려준다. 다 세면 0이다.
   private phasePwmCount(value: u16, delta: number) {
     let { ocrA, ocrB, ocrC, TOP } = this;
     const { hasOCRC, MAX } = this;
@@ -850,10 +922,6 @@ export class AVRTimer implements InputCaptureAnalogSink {
         // 버퍼는 세는 동안 바뀌지 않는다. TOP이 0으로 남으면 남은 클록도 모두 0에 머문다.
         delta = TOP ? delta - 1 : 0;
         continue;
-      }
-      // 대기 중인 TCNTn 쓰기가 이 클록들을 덮어쓴다. 비교 일치와 BOTTOM 사건도 막는다.
-      if (this.tcntUpdated) {
-        break;
       }
       if (this.countingUp) {
         // TOP보다 큰 TCNTn은 MAX 다음에 0으로 감긴다. 한 클록씩 셀 때와 같게 감는다.
@@ -911,7 +979,11 @@ export class AVRTimer implements InputCaptureAnalogSink {
         ({ ocrA, ocrB, ocrC, TOP } = this);
       }
       delta--;
+      if (this.tcntWritten) {
+        return delta;
+      }
     }
+    return 0;
   }
 
   // 한 번에 센 여러 클록의 사건을 하나씩 받아야 하는 쪽이 있으면 true다.
@@ -933,9 +1005,9 @@ export class AVRTimer implements InputCaptureAnalogSink {
   // Normal, CTC, 고속 PWM에서 일치와 BOTTOM 사건마다 멈추며 타이머 클록 `delta`개를 센다.
   // 사건은 한 클록씩 셀 때와 같은 횟수와 순서로 낸다. 토글과 플래그를 줄이지 않는다.
   // TCNTn은 사건마다 그 클록의 값으로 먼저 쓴다.
-  // 리스너가 TCNTn을 쓰면 남은 클록을 버린다. `count()`가 쓴 값을 반영한다.
+  // 리스너가 TCNTn을 쓰면 그 클록 뒤에 남은 클록 수를 돌려준다. 다 세면 0이다.
   private countEvents(value: number, delta: number) {
-    while (delta > 0 && !this.tcntUpdated) {
+    while (delta > 0) {
       const { TOP, ocrA, ocrB, ocrC } = this;
       if (value > TOP) {
         // countAcrossBottom과 같은 정책으로 첫 클록에 감긴다.
@@ -944,34 +1016,38 @@ export class AVRTimer implements InputCaptureAnalogSink {
         this.compareMatch(-1, value, 1);
         this.reachBottom(prev);
         delta--;
-        continue;
-      }
-      // 다음 사건까지의 클록 수. TOP에서 0으로 감기는 클록이 BOTTOM 사건이다.
-      // TOP보다 큰 OCRnx는 감기는 클록보다 멀어 고르지 않는다.
-      let step = TOP - value + 1;
-      if (ocrA > value && ocrA - value < step) {
-        step = ocrA - value;
-      }
-      if (ocrB > value && ocrB - value < step) {
-        step = ocrB - value;
-      }
-      if (this.hasOCRC && ocrC > value && ocrC - value < step) {
-        step = ocrC - value;
-      }
-      if (step > delta) {
-        this.tcnt = value + delta;
-        return;
-      }
-      delta -= step;
-      if (value + step > TOP) {
-        value = this.tcnt = 0;
-        this.compareMatch(-1, 0, 1);
-        this.reachBottom(TOP);
       } else {
-        value = this.tcnt = value + step;
-        this.compareMatch(value - 1, value, 1);
+        // 다음 사건까지의 클록 수. TOP에서 0으로 감기는 클록이 BOTTOM 사건이다.
+        // TOP보다 큰 OCRnx는 감기는 클록보다 멀어 고르지 않는다.
+        let step = TOP - value + 1;
+        if (ocrA > value && ocrA - value < step) {
+          step = ocrA - value;
+        }
+        if (ocrB > value && ocrB - value < step) {
+          step = ocrB - value;
+        }
+        if (this.hasOCRC && ocrC > value && ocrC - value < step) {
+          step = ocrC - value;
+        }
+        if (step > delta) {
+          this.tcnt = value + delta;
+          return 0;
+        }
+        delta -= step;
+        if (value + step > TOP) {
+          value = this.tcnt = 0;
+          this.compareMatch(-1, 0, 1);
+          this.reachBottom(TOP);
+        } else {
+          value = this.tcnt = value + step;
+          this.compareMatch(value - 1, value, 1);
+        }
+      }
+      if (this.tcntWritten) {
+        return delta;
       }
     }
+    return 0;
   }
 
   // Normal, CTC, 고속 PWM에서 타이머 클록 `delta`개를 세고 TCNTn을 바꾼다.
@@ -1046,13 +1122,14 @@ export class AVRTimer implements InputCaptureAnalogSink {
   // TCNTn이 `after`보다 크고 `upTo` 이하인 값을 `times`번씩 지났을 때의 비교 일치다.
   // 토글은 횟수의 홀짝만 남는다. set·clear는 몇 번이든 한 번과 같다.
   // 일치는 OCRnx 값이 작은 채널부터 낸다. 값이 같으면 A, B, C 순서다. 한 클록씩 셀 때의 순서다.
+  // 리스너가 TCNTn을 쓰면 그 값의 사건까지만 내고 `upTo`까지 남은 클록 수를 돌려준다. 아니면 0이다.
   private compareMatch(after: number, upTo: number, times: number) {
     const { ocrA, ocrB, ocrC } = this;
     let a = ocrA > after && ocrA <= upTo;
     let b = ocrB > after && ocrB <= upTo;
     let c = this.hasOCRC && ocrC > after && ocrC <= upTo;
     if (!(a || b || c)) {
-      return;
+      return 0;
     }
     // 리스너가 일치 클록의 TCNTn을 읽도록 일치마다 그 값을 쓰고 끝나면 되돌린다.
     // 일치가 있을 때만 하므로 명령마다 지나는 경로의 비용이 늘지 않는다.
@@ -1075,8 +1152,12 @@ export class AVRTimer implements InputCaptureAnalogSink {
         c = false;
         this.matchChannel(this.OCFC, this.compC, 'C', times);
       }
+      if (this.tcntWritten) {
+        return upTo - next;
+      }
     }
     this.tcnt = tcnt;
+    return 0;
   }
 
   private matchChannel(

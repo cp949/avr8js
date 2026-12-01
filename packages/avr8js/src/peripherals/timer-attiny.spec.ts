@@ -269,7 +269,11 @@ describe('ATtiny Timer1', () => {
    */
   describe('여러 타이머 클록을 한 번에 셀 때', () => {
     const COM1A0 = 1 << 4;
+    const COM1A1 = 1 << 5;
     const COM1B0 = 1 << 4;
+    const COM1B1 = 1 << 5;
+    const PWM1A = 1 << 6;
+    const PWM1B = 1 << 6;
 
     interface TinyCase {
       name: string;
@@ -280,6 +284,8 @@ describe('ATtiny Timer1', () => {
       ocrc: number;
       tcnt?: number;
       cycles: number;
+      // `at` 사이클 뒤 첫 경계에서 TCNT1에 쓰는 값
+      write?: { at: number; tcnt: number };
     }
 
     const cases: TinyCase[] = [
@@ -329,6 +335,37 @@ describe('ATtiny Timer1', () => {
         ocrc: 0x10,
         cycles: 700,
       },
+      // Timer0(ATtiny85 11.4)과 같은 규칙: TCNT1 쓰기는 쓴 사이클의 타이머 클록만 덮어쓰고 그 뒤 클록은 쓴 값에서 센다.
+      {
+        name: 'CTC1, TCNT1 쓰기',
+        tccr1: CTC1 | COM1A0,
+        gtccr: COM1B0,
+        ocra: 4,
+        ocrb: 9,
+        ocrc: 30,
+        cycles: 300,
+        write: { at: 40, tcnt: 8 },
+      },
+      {
+        name: 'Normal, TCNT1을 OCR1A 값으로 쓰기',
+        tccr1: COM1A0,
+        gtccr: COM1B0,
+        ocra: 0x40,
+        ocrb: 0x41,
+        ocrc: 0x10,
+        cycles: 400,
+        write: { at: 30, tcnt: 0x40 },
+      },
+      {
+        name: 'PWM1A·PWM1B, TCNT1 쓰기',
+        tccr1: PWM1A | COM1A1,
+        gtccr: PWM1B | COM1B1,
+        ocra: 10,
+        ocrb: 25,
+        ocrc: 40,
+        cycles: 300,
+        write: { at: 60, tcnt: 35 },
+      },
     ];
 
     // 경계(`boundary` 사이클의 배수)마다 TCNT1, 플래그, OC1A·OC1B 핀, 포트 리스너가 받은 값을 기록한다.
@@ -368,6 +405,9 @@ describe('ATtiny Timer1', () => {
           received: received.splice(0),
         });
         cpu.writeData(TIFR, flags);
+        if (c.write && done === Math.ceil(c.write.at / boundary) * boundary) {
+          cpu.writeData(TCNT1, c.write.tcnt);
+        }
       }
       return snapshots;
     }

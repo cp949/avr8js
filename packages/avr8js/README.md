@@ -122,6 +122,11 @@ IN·OUT은 I/O 주소 `0x00`~`0x3F`(데이터 주소 `0x20`~`0x5F`)만 접근한
 - 설정 인자에는 기본값이 없다. `AVRClock`과 `AVREEPROM`도 설정을 넘겨야 한다.
 - 같은 주변장치를 한 `CPU`에 두 번 만들면 쓰기 훅이 겹쳐 예외를 던진다.
 
+타이머의 TCNTn 쓰기는 쓴 사이클의 타이머 클록 하나만 덮어쓰고 그 뒤 클록은 쓴 값에서 센다.
+
+- 2사이클 저장 명령(STS, ST, STD)의 쓰기는 첫 사이클에 반영한다. TCNT1·TCNT2처럼 STS로 쓰는 카운터는 명령이 끝난 뒤 실물보다 타이머 클록 하나 앞설 수 있다(추정).
+- 규칙과 데이터시트 근거는 [타이머 카운트](https://github.com/cp949/avr8js/blob/main/docs/design/13-timer-count.md)에 있다.
+
 - 외부 장치와는 콜백과 메서드로 연결한다. 예: `AVRIOPort.addListener`, `AVRUSART.onByteTransmit`, `AVRSPI.onByte`, `AVRTWI.eventHandler`.
 - EEPROM 저장소는 `EEPROMBackend`를 구현해 바꾼다. 메모리 구현은 `EEPROMMemoryBackend`다.
 - 공개 API 전체는 [`src/index.ts`](https://github.com/cp949/avr8js/blob/main/packages/avr8js/src/index.ts)에 있다.
@@ -277,6 +282,7 @@ portB.setPin(2, true); // 마스터가 SCL을 놓아도 홀드 동안 PIN은 low
 
 - 한 번에 센 클록 안에서 두 번 토글해 제자리로 돌아온 핀도 두 번 알린다.
 - 리스너가 읽는 TCNTn은 그 변화를 만든 비교 일치 클록의 값이다.
+- 리스너가 TCNTn을 쓰면 그 비교 일치 클록에 쓴 것으로 본다. 한 번에 센 나머지 클록은 쓴 값에서 센다.
 - 리스너가 없는 핀은 마지막 상태만 반영한다. 핀 변화 인터럽트(PCMSKn)와 INTn이 걸린 핀은 리스너가 있는 핀처럼 다룬다.
 
 ```js

@@ -68,8 +68,13 @@ export class ATtinyTimer1 {
   // PRR이 멈춘 동안 레지스터 훅은 쓰기를 무시하고 읽기 부수 효과 없이 cpu.data를 돌려준다.
   private readonly isStopped = () => this.cpu.isPowerReduced(this.powerDomain);
   private tcnt = 0;
-  private tcntNext = 0;
-  private tcntUpdated = false;
+  // TCNT1 쓰기는 값을 바로 반영한다. 쓰기 다음 타이머 클록의 처리는 count()가 한다.
+  // - tcntWritten: count()가 쓰기 다음 클록을 아직 처리하지 않았다.
+  // - tcntOverride: 다음 타이머 클록이 쓴 사이클의 클록이라 세지 않는다.
+  // - tcntPrev: 쓰기 전 값. 덮어쓴 클록이 감기는 클록이었는지 판정한다.
+  private tcntWritten = false;
+  private tcntOverride = false;
+  private tcntPrev = 0;
   private ocrA = 0;
   private ocrB = 0;
   private ocrC = OCR1C_INITIAL;
@@ -132,9 +137,14 @@ export class ATtinyTimer1 {
       if (this.isStopped()) {
         return true;
       }
-      this.tcntNext = value;
-      this.tcntUpdated = true;
-      this.clock.expediteCount();
+      // 쓰기 전까지의 타이머 클록을 먼저 센다. count() 안의 리스너가 쓰면 이미 센 상태다.
+      this.count(false);
+      this.tcntPrev = this.tcnt;
+      this.tcnt = value;
+      this.tcntWritten = true;
+      // 쓴 사이클에 오는 타이머 클록은 세지 않는다.
+      // 에뮬레이터 정책: Timer1 절에는 쓰기 규칙이 없어 Timer0(ATtiny85 11.4, 11.5.2)과 같게 둔다.
+      this.tcntOverride = this.clock.ticksAt(cpu.cycles + 1);
     });
 
     cpu.addWriteHook(OCR1A, 0xff, (value: number) => {
@@ -205,8 +215,9 @@ export class ATtinyTimer1 {
     cpu.data[OCR1C] = OCR1C_INITIAL;
     cpu.data[GTCCR] &= ~GTCCR_TIMER1_MASK;
     this.tcnt = 0;
-    this.tcntNext = 0;
-    this.tcntUpdated = false;
+    this.tcntWritten = false;
+    this.tcntOverride = false;
+    this.tcntPrev = 0;
     this.ocrA = 0;
     this.ocrB = 0;
     this.ocrC = OCR1C_INITIAL;
@@ -254,57 +265,66 @@ export class ATtinyTimer1 {
   }
 
   count = (reschedule = true) => {
-    const { clock, cpu } = this;
+    const { clock } = this;
     const divider = clock.currentDivider;
-    const counterDelta = clock.consumeElapsedTicks();
-    if (counterDelta) {
-      const val = this.tcnt;
-      const top = this.TOP;
-      if (this.pwmA || this.pwmB) {
-        const newVal = this.countPwm(val, counterDelta, top);
-        if (!this.tcntUpdated) {
-          this.tcnt = newVal;
+    let counterDelta = clock.consumeElapsedTicks();
+    // 세는 함수는 리스너가 TCNT1을 쓴 사건 클록 뒤에 남은 클록 수를 돌려준다. 그 클록은 쓴 값에서 다시 센다.
+    while (counterDelta) {
+      if (this.tcntWritten) {
+        this.tcntWritten = false;
+        if (this.tcntOverride) {
+          counterDelta--;
+          this.overrideClock();
         }
-      } else if (!this.tcntUpdated) {
-        this.countNonPwm(val, counterDelta);
-      } else if (val + counterDelta > top) {
-        cpu.setInterruptFlag(this.OVF);
+      } else if (this.pwmA || this.pwmB) {
+        counterDelta = this.countPwm(this.tcnt, counterDelta);
+      } else {
+        counterDelta = this.countNonPwm(this.tcnt, counterDelta);
+      }
+      if (this.tcntWritten) {
+        // 리스너가 사건 클록에 TCNT1을 썼다. 다음 타이머 클록이 바로 다음 사이클일 때만 덮어쓴다.
+        this.tcntOverride = divider === 1;
       }
     }
-
-    if (this.tcntUpdated) {
-      this.tcnt = this.tcntNext;
-      this.tcntUpdated = false;
-    }
-
     clock.finishCount(reschedule, divider);
   };
 
-  private countPwm(value: number, delta: number, top: number) {
-    while (delta > 0) {
-      if (value === top || value === 0xff) {
-        value = 0;
-        this.cpu.setInterruptFlag(this.OVF);
-      } else {
-        value++;
-      }
+  // 쓴 사이클의 타이머 클록이다. 카운트와 비교 일치는 덮어쓰고 감기는 클록이었으면 TOV1만 세운다.
+  private overrideClock() {
+    const prev = this.tcntPrev;
+    const top = this.TOP;
+    const pwm = this.pwmA || this.pwmB;
+    if (pwm ? prev === top || prev === 0xff : prev >= top) {
+      this.cpu.setInterruptFlag(this.OVF);
+    }
+  }
 
-      if (!this.tcntUpdated) {
-        if (value === 0) {
-          this.updatePwmBottom();
-        }
-        if (value === this.ocrA) {
-          this.cpu.setInterruptFlag(this.OCFA);
-          this.updatePwmCompare('A', this.pwmA, value, top);
-        }
-        if (value === this.ocrB) {
-          this.cpu.setInterruptFlag(this.OCFB);
-          this.updatePwmCompare('B', this.pwmB, value, top);
-        }
+  // PWM1A·PWM1B에서 타이머 클록 `delta`개를 한 클록씩 센다. TCNT1은 클록마다 그 클록의 값으로 먼저 쓴다.
+  // 리스너가 TCNT1을 쓰면 그 클록 뒤에 남은 클록 수를 돌려준다. 다 세면 0이다.
+  private countPwm(value: number, delta: number) {
+    while (delta > 0) {
+      const top = this.TOP;
+      if (value === top || value === 0xff) {
+        value = this.tcnt = 0;
+        this.cpu.setInterruptFlag(this.OVF);
+        this.updatePwmBottom();
+      } else {
+        value = ++this.tcnt;
+      }
+      if (value === this.ocrA) {
+        this.cpu.setInterruptFlag(this.OCFA);
+        this.updatePwmCompare('A', this.pwmA, value, top);
+      }
+      if (value === this.ocrB) {
+        this.cpu.setInterruptFlag(this.OCFB);
+        this.updatePwmCompare('B', this.pwmB, value, top);
       }
       delta--;
+      if (this.tcntWritten) {
+        return delta;
+      }
     }
-    return value;
+    return 0;
   }
 
   private updatePwmBottom() {
@@ -328,9 +348,9 @@ export class ATtinyTimer1 {
   // 사건은 한 클록씩 셀 때와 같은 횟수와 순서로 낸다. TCNT1은 사건마다 그 클록의 값으로 먼저 쓴다.
   // 일치는 TCNT1이 OCR1x 값에 닿을 때만 난다. CTC1의 TCNT1은 OCR1C 뒤 0으로 돌아가므로
   // OCR1C보다 큰 OCR1x는 일치하지 않는다(12.3.1).
-  // 리스너가 TCNT1을 쓰면 남은 클록을 버린다. `count()`가 쓴 값을 반영한다.
+  // 리스너가 TCNT1을 쓰면 그 클록 뒤에 남은 클록 수를 돌려준다. 다 세면 0이다.
   private countNonPwm(value: number, delta: number) {
-    while (delta > 0 && !this.tcntUpdated) {
+    while (delta > 0) {
       const top = this.TOP;
       if (value > top) {
         // 에뮬레이터 정책: TOP보다 큰 TCNT1은 첫 클록에 (TCNT1+1) mod (TOP+1)로 감긴다.
@@ -339,6 +359,9 @@ export class ATtinyTimer1 {
         this.matchRange(-1, value);
         this.cpu.setInterruptFlag(this.OVF);
         delta--;
+        if (this.tcntWritten) {
+          return delta;
+        }
         continue;
       }
       // 다음 사건까지의 클록 수. TOP에서 0으로 감기는 클록도 사건이다.
@@ -352,7 +375,7 @@ export class ATtinyTimer1 {
       }
       if (step > delta) {
         this.tcnt = value + delta;
-        return;
+        return 0;
       }
       delta -= step;
       if (value + step > top) {
@@ -363,7 +386,11 @@ export class ATtinyTimer1 {
         value = this.tcnt = value + step;
         this.matchRange(value - 1, value);
       }
+      if (this.tcntWritten) {
+        return delta;
+      }
     }
+    return 0;
   }
 
   // TCNT1이 `after`보다 크고 `upTo` 이하인 값을 지났을 때의 비교 일치다.

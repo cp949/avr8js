@@ -56,8 +56,12 @@ export class TimerClock<ClockSelect extends number> implements ClockGate {
     this.cpu.addDomainClockEvent(this.readCount(), 0, this.domain);
   }
 
-  expediteCount() {
-    this.cpu.updateClockEvent(this.readCount(), 0);
+  /**
+   * 다음 타이머 클록이 `cycle`에 오면 true다.
+   * 멈췄거나, 외부 클록이거나, 정지한 타이머는 false다. 지난 클록을 모두 센 뒤에 부른다.
+   */
+  ticksAt(cycle: number) {
+    return !this.stopped && this.divider > 0 && this.lastCycle + this.divider === cycle;
   }
 
   /** 예약한 카운트 이벤트를 지우고 생성 직후 상태로 되돌린다. */
@@ -100,6 +104,10 @@ export class TimerClock<ClockSelect extends number> implements ClockGate {
       this.dividerUpdatePending = false;
       this.divider = divider;
       this.onDividerChange(selection, divider, previousDivider);
+      // 레지스터 훅의 동기화 호출이 먼저 처리하면 `requestDividerUpdate`의 이벤트가 남아 있다.
+      if (!reschedule) {
+        this.cpu.clearClockEvent(this.readCount());
+      }
       this.scheduleNext(divider);
     } else if (reschedule) {
       this.scheduleNext(previousDivider);
