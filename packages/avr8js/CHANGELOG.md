@@ -1,5 +1,370 @@
 # @cp949/avr8js
 
+## 0.23.0
+
+### Minor Changes
+
+- 64abb3c: ADC에 자동 트리거와 Free Running을 더하고 변환 타이밍을 데이터시트에 맞춘다.
+
+  - ADATE와 ADTS의 트리거 소스, Free Running, ADC 클록 에지 정렬, 샘플앤홀드 시점, ADEN=0의 변환 중단, ADLAR 즉시 반영, ADCL·ADCH 잠금을 더한다.
+  - 채널 전압 저장소 `AVRAnalogInputs`, `AVRADC.temperatureVoltage`, `CPU.watchInterruptFlag`를 더한다.
+  - DIDRn을 `AVRIOPort`가 처리한다. `atmega328p`, `atmega2560`, `attiny85`의 포트 설정에 `digitalInputDisable`을 넣는다. `AVRDigitalInputDisable` 타입을 더한다.
+
+  깨지는 변경:
+
+  - `AVRADC`의 `channelValues`, `onADCRead`, `completeADCRead`, `sampleCycles`를 없앤다. 전압은 `analogInputs.setChannel()`이나 `readVoltage`로 정한다. `readVoltage`는 샘플앤홀드 시점에 한 번 부르고 전압을 돌려받는다.
+  - `ADCConfig`의 `DIDR0`을 없애고 필수 필드 `admuxWritableMask`, `adcsrbWritableMask`, `autoTriggerSources`를 더한다.
+  - `digitalInputDisable`이 있는 포트는 DIDRn의 해당 비트를 쓰기 훅으로 소유한다. PCINT 핀과 겹치면 PCMSKn의 해당 비트도 소유한다. `AVRADC`는 ADMUX와, ADCSRB에서 bit 6(ACME)을 뺀 비트를 소유한다. 같은 비트에 `addWriteHook`을 부르면 예외가 난다.
+  - `AVRADC`가 `readHooks`의 ADCL과 ADCH에 훅을 건다. 생성 전에 건 훅은 이어서 부른다. 생성 뒤에 대입한 훅은 ADC의 데이터 잠금을 없앤다.
+
+  바뀌는 동작:
+
+  - ADSC로 시작한 변환은 다음 ADC 클록 에지에서 시작한다. 완료가 최대 분주비 사이클만큼 늦어진다.
+  - 입력 전압은 변환 시작이 아니라 샘플앤홀드 시점에 읽는다.
+  - ADEN을 끄면 진행 중인 변환이 중단된다.
+  - ADEN=0에서 ADSC를 여러 번 써도 결과 0의 완료는 한 번이다.
+  - ADCL을 읽은 뒤 ADCH를 읽기 전에 끝난 변환의 결과는 버린다.
+  - 온도 센서의 기본 전압이 0.378125V에서 0.314V로 바뀐다.
+  - ADMUX, ADCSRB, DIDRn의 예약 비트는 0으로 읽힌다. DIDRn에 쓴 비트의 핀은 PIN이 0이고, 핀 변화 인터럽트를 켠 핀은 제외한다.
+
+- 3032fe6: 아날로그 비교기를 더하고, ATmega2560의 ADC 차동 입력과 ATtiny85의 ADC를 지원한다.
+
+  - `AVRAnalogComparator`, `AVRAnalogComparatorConfig`, `AnalogComparatorPin`을 더한다. `atmega328p`, `atmega2560`, `attiny85` 설정 묶음에 `comparator`를 넣는다.
+  - `AVRAnalogInputs`에 `setComparatorPin`, `getComparatorPin`, `addListener`를, `AVRADC`에 `addMuxListener`와 `comparatorMux`를 더한다.
+  - `attiny85` 설정 묶음에 `adc`를 넣는다.
+  - `ADCConfig`에 선택 필드 `differentialAlwaysBipolar`, `bipolarInputMask`, `polarityReversalMask`, `refs2Mask`, `referenceChangeExtendsConversion`, `temperatureVoltage`를 더한다.
+  - `atmega2560`의 차동 채널(MUX 0x08~0x1D, 0x28~0x3D)을 지원한다. 결과는 2의 보수다.
+
+  깨지는 변경:
+
+  - `AVRADC`는 ADMUX bit 3을 REFS2로 읽지 않는다. `adcReferences`가 4개보다 많은 `ADCConfig`는 `refs2Mask`를 정해야 한다. 정하지 않으면 `AVRADC` 생성자가 `RangeError`를 낸다.
+
+- b636c8b: ATmega2560 칩 설정 묶음 `atmega2560`을 더한다.
+
+  - Timer0~5(OCnC 포함), USART0~3, INT0~7, PCINT, 포트 A~L, ADC 단일 입력 16채널과 기준 전압, SPI, TWI, EEPROM, 워치독, 클록, 메모리 크기, 리셋 설정, CKDIV8·WDTON 퓨즈 위치를 담는다.
+
+  깨지는 변경:
+
+  - `progMem`이 128KB보다 크면 CPU가 RAMPZ(`0x5B`)와 EIND(`0x5C`)의 구현하지 않은 비트를 소유한다. 그 비트를 포함한 마스크(예: 0xFF)로 두 주소에 `addWriteHook`을 부르면 예외가 난다.
+
+  바뀌는 동작:
+
+  - `progMem`이 128KB보다 크면 RAMPZ와 EIND의 구현하지 않은 비트를 0으로 저장한다.
+  - `AVREEPROMConfig.addressMask`를 더한다. EEAR의 마스크 밖 비트는 주소에 쓰지 않는다.
+    - `atmega328p`는 `0x3FF`다. 1KB를 넘는 주소는 1KB 안으로 접힌다. 전에는 백엔드에 그대로 전달했다.
+
+- 9cd622e: ATtiny85 칩 설정 묶음 `attiny85`를 더한다. 포트 B와 INT0·PCINT, Timer0, Timer1, EEPROM, 워치독, 클록, 메모리 크기, 리셋 설정, CKDIV8·WDTON 퓨즈 위치를 담는다. ADC, 아날로그 비교기, USI, 슬립, PRR, SPM 설정도 담는다.
+
+  추가:
+
+  - `AVRChipConfig.attinyTimer1`(선택 필드). `AVRChipConfig.adc`도 선택 필드다.
+
+  깨지는 변경:
+
+  - `attinyTimer1Config` export를 제거한다. `attiny85.attinyTimer1`을 쓴다.
+  - `ATtinyTimer1`의 OCR1C가 생성 시와 리셋 뒤에 `0xFF`다(데이터시트 12.3.6). 전에는 0이었다. OCR1C를 쓰지 않고 CTC나 PWM을 켜면 TCNT1이 0에 머무르지 않고 `0xFF`까지 센다.
+
+  바뀌는 동작:
+
+  - `attiny85.ports.portB`는 PB0과 PB1에 OR 합성 규칙을 둔다. 둘 이상이 덮어쓰면 가장 최근의 값이 아니라 값의 OR을 낸다.
+
+- 9a0dca7: 칩 설정 묶음, CPU 생성자 옵션, 비트 마스크 단위 쓰기 훅을 도입한다. 공개 API가 깨진다. ATmega328P 설정 값과 기존 주변장치의 레지스터 동작은 같다.
+
+  추가:
+
+  - `atmega328p` 칩 설정 묶음과 `AVRChipConfig`, `AVRChipMemory` 타입
+  - `CPUOptions`, `AVRFuses`, `AVRBootLayout` 타입과 `cpu.fuses`, `cpu.boot`. CKDIV8, WDTON, BOOTRST, BOOTSZ, SELFPRGEN 퓨즈와 잠금 비트, 부트 섹션 배치를 동작에 반영한다.
+  - `cpu.addWriteHook(addr, mask, hook)`
+
+  깨지는 변경:
+
+  - 개별 설정 export를 제거한다. 별칭은 없다.
+    - `timer0Config`, `timer1Config`, `timer2Config`: `atmega328p.timers`
+    - `usart0Config`: `atmega328p.usarts.usart0`
+    - `portBConfig`, `portCConfig`, `portDConfig`: `atmega328p.ports`
+    - `INT0`, `INT1`, `PCINT0`, `PCINT1`, `PCINT2`: `atmega328p.ports`의 `externalInterrupts`, `pinChange`
+    - `adcConfig`, `atmega328Channels`: `atmega328p.adc`, `atmega328p.adc.muxChannels`
+    - `spiConfig`, `twiConfig`, `eepromConfig`, `watchdogConfig`, `clockConfig`: `atmega328p`의 `spi`, `twi`, `eeprom`, `watchdog`, `clock`
+  - `portAConfig`와 `portEConfig`~`portLConfig`를 제거한다. ATmega2560의 포트는 `atmega2560.ports`에 있다.
+  - `new CPU(progMem, sramBytes)`가 `new CPU(progMem, options)`로 바뀐다. 기존 `sramBytes`는 `{ dataBytes: sramBytes + 0x100 }`이다. JavaScript에서 숫자를 그대로 넘기면 `TypeError`를 던진다.
+  - `dataBytes`가 0x60보다 크고 0x10000 이하인 짝수가 아니면 `CPU` 생성자가 `RangeError`를 던진다.
+  - `AVRClock`과 `AVREEPROM` 생성자의 설정 인자에 기본값이 없다.
+  - `cpu.writeHooks`를 비공개로 바꾸고 `CPUMemoryHooks` 타입을 제거한다. `cpu.addWriteHook`을 쓴다.
+  - 같은 주소에서 소유 비트가 겹치면 `addWriteHook`이 예외를 던진다.
+    - 같은 주변장치를 한 `CPU`에 두 번 만들면 예외가 난다. 전에는 나중 것이 앞의 훅을 덮어썼다.
+    - 주변장치가 소유한 레지스터의 훅을 감싸거나 바꿀 수 없다.
+  - 설정 타입의 레지스터 주소 필드가 `u16`이다. 둘 다 `number`라 타입 오류는 생기지 않는다.
+
+- b31773c: CKDIV8과 WDTON 퓨즈를 해석한다. 퓨즈 기본값 `0xFF`에서는 동작이 같다.
+
+  - `AVRClockConfig.CKDIV8`, `WatchdogConfig.WDTON`, 타입 `AVRFuseBit`을 더한다. `atmega328p`는 두 위치를 담는다.
+  - CKDIV8을 프로그램하면 CLKPR의 생성 직후 값과 리셋 뒤 값이 `0x03`(분주 8)이다.
+  - WDTON을 프로그램하면 워치독이 System Reset 모드로 고정된다.
+  - `AVRClock`은 생성할 때 CLKPR에 초기값을 쓴다.
+
+- 3597dd9: GPIO 핀 출력 덮어쓰기를 주변장치별로 기록한다. 공개 API와 USI의 레지스터 동작이 바뀐다.
+
+  추가:
+
+  - `AVRPortConfig.overrideRules`와 타입 `AVRPinOverrideRules`. `modulatorPins`의 핀을 둘이 덮어쓰면 PORT 비트가 0일 때 AND, 1일 때 OR로 합친다(ATmega2560 PB7). `orPins`의 핀은 OR로 합친다(ATtiny85 PB0·PB1).
+
+  깨지는 변경:
+
+  - `AVRIOPort.timerOverridePin`과 `AVRIOPort.openCollector`를 공개 타입에서 제거한다. 대체 공개 API는 없다.
+  - `AVRUSI`가 PORT 레지스터를 바꾸지 않는다. USIDR bit 7은 데이터 핀 출력으로만 나간다.
+    - 출력 값은 PINx나 `port.pinState()`로 읽는다.
+    - 3선 모드의 출력 중에 PORT를 써도 데이터 핀은 USIDR bit 7을 낸다. 데이터 핀이 입력이면 풀업은 PORT 비트가 정한다.
+    - 2선 모드는 PORT 비트가 0이면 USIDR bit 7과 상관없이 low다.
+
+  고친 동작:
+
+  - 한 핀을 쓰는 두 출력 중 하나를 끄면 다른 출력까지 풀리던 문제
+  - COM 비트가 00인 채널에 FOC를 쓰면 이후 PORT 쓰기가 핀에 반영되지 않던 문제
+
+- 882e537: PRR(전력 감소 레지스터)의 모듈 정지를 지원한다.
+
+  - `AVRPowerReduction`과 타입 `PowerReductionBit`, `PowerReductionConfig`, `PowerReductionRegister`를 더한다.
+  - `AVRTimerConfig`, `ATtinyTimer1Config`, `USARTConfig`, `SPIConfig`, `TWIConfig`, `ADCConfig`, `AVRAnalogComparatorConfig`에 선택 필드 `powerReduction`을 더한다.
+  - `AVRChipConfig`에 `power`(`PowerReductionConfig`)를 더한다. `atmega328p`, `atmega2560`, `attiny85` 설정 묶음에 `power`와 주변장치별 `powerReduction`을 넣는다.
+
+  바뀌는 동작:
+
+  - `AVRPowerReduction`을 만든 `CPU`에서는 PRR 비트가 1인 주변장치가 멈추고 그 레지스터 쓰기를 무시한다. PRR의 예약 비트는 0으로 읽힌다.
+  - `AVRADC.addMuxListener`의 리스너는 PRADC가 바뀔 때도 불린다.
+  - `AVRTWI`가 TWBR과 TWAR에 쓰기 훅을 건다. 컨트롤러가 없으면 저장 동작은 같다. 같은 주소에 `addWriteHook`을 부르면 예외가 난다.
+  - 컨트롤러를 만들지 않으면 동작이 같다.
+
+- 3597dd9: 리셋 원인과 I/O 레지스터 초기화, 핀 에지 구독을 추가한다. 공개 API와 리셋 동작이 바뀐다.
+
+  추가:
+
+  - `ResetCause`, `cpu.reset(cause)`, `cpu.addResetListener(listener)`, `CPUResetListener` 타입
+  - `AVRResetController`와 `ResetConfig` 타입. 칩 설정 묶음의 `cpu.reset`(`atmega328p.cpu.reset`)을 넘긴다.
+  - `AVRIOPort.addPinEdgeListener(pin, listener)`와 `PinEdgeListener` 타입
+
+  깨지는 변경:
+
+  - `AVRIOPort.externalClockListeners`와 `ExternalClockListener` 타입을 제거한다. `addPinEdgeListener`를 쓴다.
+  - `AVRChipConfig`에 `cpu` 필드가 필수다. 타입은 `AVRCPUConfig`다.
+  - `cpu.reset()`이 SREG를 0으로 만들고, 모든 주변장치가 자기 레지스터와 내부 상태를 초기값으로 되돌린다. `AVRResetController`를 만들면 나머지 I/O 레지스터도 0이 되고 MCUSR에 원인이 남는다.
+  - `timer.reset()`, `usart.reset()`, `spi.reset()`이 레지스터와 대기 중인 인터럽트까지 초기화한다.
+  - WDRF가 1인 동안에는 WDTCSR 쓰기로 WDE를 내릴 수 없다. 워치독 시스템 리셋 뒤에는 WDE가 1이고 16ms 주기로 계속 동작한다.
+
+  고친 동작:
+
+  - 워치독 시스템 리셋 뒤에 워치독이 다시 만료되지 않던 문제
+  - 변환 중에 리셋하면 ADC가 새 변환을 시작하지 못하던 문제
+  - 리셋 뒤에도 타이머의 TCNT 읽기 값이 늘던 문제
+  - 타이머보다 늦게 만든 포트의 외부 클록 에지를 세지 못하던 문제
+  - 같은 핀을 외부 클록으로 쓰는 타이머가 둘이면 하나만 에지를 받던 문제
+  - 쓰기·읽기 훅이나 `GPIOListener`처럼 명령 실행 중에 불리는 콜백 안에서 `cpu.reset()`을 부르면 리셋 벡터를 건너뛰고 실행하던 문제. 다음 `cpu.tick()`이 PC를 리셋 벡터로 되돌린다.
+
+- 5824395: SPM 자기 프로그래밍과 부트 섹션을 지원한다.
+
+  - `AVRSelfProgramming`, `AVRSelfProgrammingConfig`, `AVRBootSelfProgrammingConfig`, `AVRTinySelfProgrammingConfig`, `AVRSelfProgrammingCommonConfig`를 더한다. `AVRChipConfig`에 `spm`을 더하고 `atmega328p`, `atmega2560`, `attiny85` 설정 묶음에 넣는다.
+  - `AVRChipMemory`에 `boot`를 더한다. `atmega328p`, `atmega2560`의 `memory`가 부트 섹션 배치를 가진다.
+  - `CPU`에 `bootStartWord`와 `resetVector`를 더한다.
+
+  깨지는 변경:
+
+  - `CPU`는 `boot` 옵션이 있고 BOOTRST 퓨즈를 프로그램했으면 부트 섹션 시작에서 시작하고 리셋한다.
+  - `boot` 옵션의 부트 섹션이 `progMem`보다 크면 `CPU` 생성자가 `RangeError`를 던진다.
+  - `AVRIOPort`의 MCUCR PUD 훅은 같은 주소의 다른 훅보다 나중에 호출된다. PUD가 바뀌는 알림에서 리스너는 다른 훅이 확정한 비트를 읽는다.
+
+  바뀌는 동작:
+
+  - `AVRSelfProgramming`을 만든 `CPU`에서는 SPM이 NOP가 아니다. `progMem`의 내용이 바뀌고, NRWW 섹션이나 ATtiny85의 지우기·쓰기는 CPU를 멈춘다.
+  - 같은 `CPU`에서 SPMCSR에 BLBSET이나 SIGRD를 쓴 직후의 LPM·ELPM은 퓨즈, 잠금 바이트, 시그니처를 읽는다.
+  - `boot` 방식 칩에서는 MCUCR의 IVSEL·IVCE가 인터럽트 벡터를 옮긴다.
+  - `AVREEPROM`과 함께 만들면 EEPROM 쓰기와 플래시 쓰기가 서로를 막는다.
+  - PUD를 알리는 리스너 안에서 MCUCR을 다시 쓰면 바깥 쓰기가 그 값을 덮지 않는다.
+
+- b31773c: 외부 인터럽트, TWI, USART, USI의 레지스터 동작을 데이터시트에 맞춘다.
+
+  깨지는 변경:
+
+  - `AVRUSART`가 송신 버퍼와 시프트 레지스터를 나눈다.
+    - UDRE가 0일 때 UDR에 쓴 값은 버린다. 프레임 시간을 기다리지 않고 연속으로 쓰면 첫 두 값만 송신한다.
+    - `onByteTransmit`와 `onLineTransmit`의 호출 시점이 UDR 쓰기에서 시프트 레지스터 적재로 바뀐다. 앞 프레임을 보내는 중이면 `cpu.tick()` 안에서 호출한다.
+    - TXEN이 0일 때 쓴 값은 송신하지 않고 버퍼에 둔다. UDRE는 0이고 TXEN을 켜면 송신한다.
+    - TXEN을 켜는 것만으로 UDRE를 세우지 않는다.
+    - UDRE는 시프트 레지스터가 비어 있으면 UDR에 쓴 직후에도 1이다.
+  - level 인터럽트로 설정한 INTn의 EIFR 비트는 0으로 읽힌다.
+  - 에지 모드의 INTn은 EIMSK가 0이어도 EIFR 비트를 세운다. EIMSK를 켜면 남아 있던 인터럽트가 걸린다.
+  - `AVRTWI`의 TWSR은 TWINT가 0인 동안 `0xF8`이다.
+  - `AVRTWI`의 TWDR은 TWINT가 0일 때 써지지 않고 TWWC가 선다. TWCR의 bit 3과 bit 1은 쓸 수 없다.
+  - `AVRTWI`는 TWEN이 꺼지면 동작을 끊고, 새 동작을 시작할 때까지 `complete*`를 무시한다. 동작 중에 리셋한 경우도 같다.
+  - TWDR의 초기값은 `0xFF`, TWAR의 초기값은 `0xFE`다. TWAMR bit 0은 0으로 읽힌다.
+  - `AVRUSI`의 USISIF와 USIOIF는 벡터를 실행해도 지워지지 않는다. ISR이 해당 비트에 1을 써야 한다.
+
+  고친 동작:
+
+  - INTn을 low 레벨에서 에지 모드로 바꾼 뒤에도 인터럽트가 계속 걸리던 문제
+  - 에지 모드에서 선 INTF가 low 레벨로 바꾼 뒤에도 남던 문제
+  - UCSRnB의 RXB8과 UBRRnH의 bit 7:4가 써지던 문제
+  - USI 2선 모드에서 `pinState()`가 SDA와 SCL의 풀업을 보고하던 문제
+  - SBI·CBI가 EIFR, PCIFR, USISR에서 지정하지 않은 플래그까지 지우던 문제. CBI도 1로 읽힌 플래그를 지웠다.
+
+  에뮬레이터 정책:
+
+  - SBI·CBI는 UCSRnA와 ADCSRA에서도 지정한 비트의 플래그만 지운다. 데이터시트 안의 문장이 서로 다르다. ATmega328P에서는 두 레지스터에 SBI·CBI가 닿지 않는다.
+
+- aeaa6ac: 슬립 모드별 클록 정지, 깨움 원인, 기동 시간과 MCUCR의 BODS·BODSE를 지원한다.
+
+  - `SleepConfig`에 `wakeUpVectors`, `startUpCycles`, `bodSleep`(`BODSleepConfig`)을 더한다. `atmega328p`, `atmega2560`, `attiny85` 설정 묶음이 값을 가진다.
+  - `AVRExternalInterrupt`에 `asyncEdge`를 더한다. `atmega2560`의 INT3:0이 가진다.
+
+  바뀌는 동작(`AVRSleepController`를 만든 `CPU`):
+
+  - Idle 밖의 모드는 타이머, 입력 캡처, USART, SPI, TWI, 비교기의 ACO를 멈춘다. Power-down, Power-save, Standby, Extended Standby는 ADC도 멈춘다. Power-save와 Extended Standby의 Timer2는 센다. 깨면 이어서 진행한다.
+  - Idle 밖의 모드는 설정의 깨움 벡터만 CPU를 깨운다. 예를 들어 Power-down에서는 타이머, USART, EEPROM Ready 인터럽트가 깨우지 않는다.
+  - Idle 밖의 모드에서는 INTn의 에지가 INTFn을 세우지 않는다. `atmega2560`의 INT3:0은 예외다.
+  - Power-down과 Power-save는 16384, Standby와 Extended Standby는 6 발진기 클록의 기동 시간 뒤에 깨어난다.
+  - `atmega328p`와 `attiny85`의 `sleep`으로 만든 컨트롤러는 MCUCR의 BODS·BODSE에 쓰기 훅을 건다. 시간 순서 없이 쓴 두 비트는 저장하지 않는다.
+
+- cf041dc: SLEEP과 MCUCR.PUD를 지원한다. 모드별 동작은 `sleep-clock-domains` 항목에 있다.
+
+  - `AVRSleepController`, `SleepMode`, `SleepConfig`를 더한다. `atmega328p`, `atmega2560`, `attiny85` 설정 묶음에 `sleep`을 넣는다.
+  - `CPU`에 `sleeping`과 `maxStallSkipCycles`를 더한다.
+  - `AVRADC`에 `startConversionOnSleep`을 더한다.
+  - `AVRPortConfig`에 `pullUpDisable`(`AVRPullUpDisable`)을 더한다. 세 설정 묶음의 포트가 값을 가진다.
+
+  깨지는 변경:
+
+  - `atmega328p`, `atmega2560`, `attiny85`의 포트는 MCUCR의 PUD가 1이면 `pinState`가 `InputPullUp` 대신 `Input`을 돌려준다.
+  - PUD가 바뀌어 핀 상태가 달라지면 `AVRIOPort.addListener`의 리스너를 두 인자가 같은 값으로 부른다.
+  - `pullUpDisable`이 있는 포트를 만들면 `AVRIOPort`가 MCUCR(`0x55`)의 PUD 비트(ATmega328P·ATmega2560 `0x10`, ATtiny85 `0x40`)에 쓰기 훅을 건다. 그 비트를 포함한 마스크(예: 0xFF)로 같은 주소에 `addWriteHook`을 부르면 예외가 난다.
+
+  바뀌는 동작:
+
+  - `AVRSleepController`를 만든 `CPU`에서는 SE=1인 SLEEP이 NOP가 아니다. 잠든 동안 `avrInstruction`은 `cpu.pc`를 SLEEP에 둔 채 `cpu.cycles`를 한 번에 여러 사이클 옮긴다. 컨트롤러가 없으면 SLEEP은 NOP다.
+  - `AVRSleepController`와 `AVRADC`를 함께 만들면 Idle과 ADC Noise Reduction에 들어갈 때 켜진 ADC가 변환을 시작한다.
+
+- 1bb35da: SPI에 슬레이브 전송과 SS 입력의 모드 오류를 더한다. USI를 설정 객체로 만들고 DO 핀, 외부 클록 에지, 출력 래치, 시작·정지 검출, SCL 홀드, Timer0 비교 일치 클록, PRUSI, 시작 조건 깨움을 더한다.
+
+  추가:
+
+  - `AVRSPI.slaveTransfer(mosi)`. 외부 마스터가 슬레이브와 한 바이트를 맞바꾼다. 응답하지 않으면 0xFF다.
+  - `SPIConfig.slaveSelect`(`{ port, pin }`). `atmega328p.spi`는 PB2, `atmega2560.spi`는 PB0이다.
+  - `USIConfig` 타입, `AVRChipConfig.usi`, 칩 묶음 `attiny85.usi`.
+
+  깨지는 변경:
+
+  - `new AVRUSI(cpu, port, portPin, dataPin, clockPin)`이 `new AVRUSI(cpu, port, attiny85.usi)`가 된다.
+  - USI 3선 출력이 `dataPin`이 아니라 DO(PB1)에 나온다.
+  - USI 2선 모드에서 SDA·SCL은 열린 드레인이다. DDR=1인 두 핀의 PIN은 출력과 `setPin` 값의 AND다. 호스트가 `setPin(pin, true)`로 버스 풀업을 주지 않으면 놓인 선이 low로 읽힌다. SCL high를 기다리는 펌웨어는 멈춘다.
+  - USI START·STOP은 SDA의 PIN 에지로 판정한다. SCL을 올리는 것만으로는 서지 않는다. 3선과 USIWM=00 모드에서는 USCK 에지가 USISIF를 세운다.
+  - USI는 외부 클록에서 USCK 에지로 시프트하고 센다. 출력은 래치를 거쳐 반대 에지에서 바뀐다. 2선 모드는 START 뒤와 USIWM=11의 넘침 뒤 SCL을 잡는다.
+  - USIBR 쓰기를 무시한다. USISR 쓰기가 USIDC를 지우지 않는다.
+  - `attiny85.sleep.wakeUpVectors`의 Power-down과 ADC Noise Reduction에 USI_START(0x0D)가 들어간다.
+  - SPI: MSTR=0에서 SPDR 쓰기가 `onByte`를 부르지 않는다. SPE=0에서 쓴 SPDR이 SPDR 읽기에 보이지 않는다.
+  - SPI: SS 포트가 있고 SS가 입력이면 SS low가 MSTR을 지우고 SPIF를 세운다. 마스터를 유지하려면 SS를 출력이나 풀업 입력으로 두거나 호스트가 high로 준다. 호스트가 `setPin`으로 구동한 적이 없는 풀업 입력은 high로 본다.
+
+  고친 동작:
+
+  - MSTR=0인 SPI의 SPDR 쓰기가 마스터 전송을 시작하던 문제.
+  - USI 3선 모드의 출력이 DI 핀에 나오던 문제.
+  - USI 외부 클록(USICS1=1)이 USCK 핀 에지를 보지 않고 USITC 쓰기로만 시프트하던 문제.
+  - USIDC가 DI 핀 레벨이 바뀔 때 다시 계산되지 않던 문제.
+  - USISR 쓰기가 USIDC를 0으로 지우던 문제.
+  - USI 2선 모드를 켜거나 꺼서 풀업 보고가 바뀌어도 `GPIOListener`를 부르지 않던 문제.
+
+  에뮬레이터 정책:
+
+  - SPE=0에서 쓴 SPDR도 다음 전송에서 내보낸다.
+  - `slaveTransfer`는 마스터 전송 중과 PRSPI=1에도 응답하지 않고 0xFF를 돌려준다.
+  - SPE=0이면 모드 오류가 없다. 클록이 멈춘 동안의 SS 하강은 무시한다.
+  - 모드 오류는 진행 중인 마스터 전송을 끝낸다. 기본 `onByte`의 늦은 완료는 무시한다.
+  - USI 비교 일치 클록은 Timer/Counter0 Compare Match A만이다.
+  - SDA와 SCL이 함께 바뀌면 START·STOP은 SCL의 새 값으로 판정한다.
+  - I/O 클록이 멈춘 동안 USI의 시프트와 카운트는 멈추고 그 에지는 깬 뒤에 처리하지 않는다. 3선 모드의 USCK 에지 USISIF는 동작한다.
+  - ADC Noise Reduction에서도 USI 시작 조건이 깨운다.
+  - PRUSI=1이면 USI는 시작 조건도 보지 않는다. 이미 건 출력과 SCL 홀드는 남는다.
+
+- 463772e: 16비트 타이머의 입력 캡처를 더한다.
+
+  - ICPn 핀의 에지에서 TCNTn을 ICRn에 복사하고 ICFn과 캡처 인터럽트를 만든다. ICESn과 ICNCn을 반영한다.
+  - TOP이 ICRn인 모드(WGM 8, 10, 12, 14)는 캡처를 끄고 카운터가 TOP을 지날 때 ICFn을 세운다.
+  - `atmega328p`의 Timer1과 `atmega2560`의 Timer1·3·4·5에 캡처 핀을 넣는다.
+  - 아날로그 비교기가 캡처 소스를 알리는 `InputCaptureAnalogSink` 타입을 더한다. `AVRTimer`가 구현한다.
+
+  깨지는 변경:
+
+  - `AVRTimerConfig`에 필수 필드 `ICF`, `ICIE`, `captureInputPort`, `captureInputPin`, `analogCaptureSource`가 생긴다. 캡처가 없는 타이머는 숫자를 0, `analogCaptureSource`를 `false`로 둔다.
+  - `TIMSKReserved`(선택)를 지정한 타이머는 그 비트의 쓰기 훅을 소유한다. `atmega328p`의 Timer1과 `atmega2560`의 16비트 타이머가 지정한다. 그 비트를 포함한 마스크로 TIMSKn에 `addWriteHook`을 부르면 예외가 난다.
+
+  바뀌는 동작:
+
+  - TOP이 ICRn이 아닌 모드의 ICRn 쓰기를 버린다. ICRn을 WGM보다 먼저 쓰는 펌웨어는 TOP이 0이 된다.
+  - ICRnH 쓰기는 TEMP만 바꾼다. ICRnL과 ICRnH 읽기는 TEMP를 거친다.
+  - 16비트 타이머의 TCNTnH 읽기는 TEMP 값을 돌려준다. TCNTnL을 읽은 뒤 다른 16비트 레지스터의 상위 바이트를 쓰면 그 값이 읽힌다.
+  - TCNTnL 읽기가 TEMP를 바꾼다. 이어서 OCRnx나 ICRn의 하위 바이트만 쓰면 TCNTn의 상위 바이트가 함께 쓰인다.
+  - `atmega328p`의 Timer1과 `atmega2560`의 16비트 타이머에서 TIMSKn의 예약 비트는 0으로 읽힌다. 16비트 타이머의 TCCRnB bit 5도 0으로 읽힌다.
+
+- 167a1f9: TWI에 슬레이브 수신·송신, 버스 오류, 중재 상실을 더한다. TWI 주소 일치가 Idle 밖 슬립에서 CPU를 깨운다.
+
+  추가:
+
+  - `AVRTWI.busStart`, `busAddress`, `busWrite`, `busRead`, `busStop`, `busError`. 호스트가 외부 마스터를 흉내 내 이 AVR을 슬레이브로 구동한다.
+  - `AVRTWI.onSclReleased`. 펌웨어가 슬레이브 쪽 상태의 TWINT를 지우면 불린다.
+  - `AVRTWI.completeArbitrationLost(address?, read?)`. 진행 중인 마스터 동작이 중재를 잃었다고 알린다.
+  - `TWISlaveResponse` 타입(`'ack' | 'nack' | 'busy'`).
+
+  깨지는 변경:
+
+  - 마스터 상태가 아닐 때(대기 0xF8 포함) TWSTO로 TWINT를 지우면 `eventHandler.stop()`을 부르지 않는다. TWSTO만 지워진다.
+  - 칩 설정 묶음의 `sleep.wakeUpVectors`에 TWI 벡터가 들어간다. Idle 밖 슬립에서 TWINT가 서면 CPU가 깬다.
+  - 자기 주소를 받으면 TWDR이 주소 바이트가 된다.
+
+  고친 동작:
+
+  - 0x38, 슬레이브 종료 상태, 버스 오류 뒤의 START가 0x10으로 보고되던 문제. 이제 0x08이다.
+  - 마스터 동작을 예약한 TWCR 쓰기 뒤 `tick()` 전에 TWINT를 다시 지우면 `eventHandler`를 두 번 부르던 문제. 이제 한 번이다.
+
+  에뮬레이터 정책:
+
+  - 일반 호출 주소에 Read 비트가 붙으면 응답하지 않는다. 주소 0은 TWAMR과 상관없이 자기 주소로 일치하지 않는다.
+  - ST에서 보낼 바이트가 있을 때의 STOP·START는 버스 오류 0x00이다.
+  - 주소 지정 중의 TWSTA는 세션이 끝나는 해제 때 본다.
+  - Idle 밖 슬립의 주소 일치는 TWDR을 바꾸지 않는다.
+  - PRTWI=1이면 `bus*`에 응답하지 않는다.
+  - 펌웨어가 예약한 마스터 동작이 끝날 때까지 `bus*`는 SCL이 잡힌 것으로 답한다.
+
+- 3070c4d: USART에 수신 FIFO와 오류 플래그, 9비트 송수신, MPCM, 동기 모드, MSPIM을 더한다.
+
+  추가:
+
+  - `AVRUSART.onMspimTransfer`와 `USARTMspimTransferCallback`. MSPIM 전송의 MOSI를 받고 MISO를 돌려준다.
+  - `USARTReceiveOptions`. `writeByte`의 세 번째 인자로 `firstStopBit`와 `parityError`를 준다.
+
+  깨지는 변경:
+
+  - `USARTTransmitCallback`이 `(value, bit8) => void`다. 인자 하나짜리 함수는 그대로 대입된다.
+  - `writeByte`는 `immediate` 경로에서도 `true`를 돌려준다. MSPIM이면 `false`다. 9비트 값을 받는다.
+  - 수신 버퍼가 2단 FIFO다. 읽지 않은 프레임 3개까지 남고 RXC는 FIFO가 빌 때만 0이 된다.
+  - `cpu.data[UDRn]`은 수신 FIFO 머리 값이다. 송신 값은 남지 않는다. PRR 정지 중 UDRn 읽기도 이 값을 돌려준다.
+  - `baudRate`와 프레임 시간이 UMSEL=01·11에서 `fCPU/(2(UBRR+1))`를 따른다. `bitsPerChar`는 UMSEL=11에서 8이다.
+  - MSPIM에서는 `onByteTransmit`와 `onLineTransmit`를 부르지 않는다.
+  - MSPIM에서 UCSRnA bit 4:0, UCSRnB bit 2:0, UCSRnC bit 5:3 쓰기는 저장하지 않는다.
+  - 5~7비트 문자의 송신 값은 쓰지 않는 상위 비트가 0이다. 9비트 문자는 `bit8`로 TXB8을 넘긴다.
+  - MPCM이 1이면 데이터 프레임을 수신 FIFO에 넣지 않는다.
+
+  고친 동작:
+
+  - FE, DOR, UPE, RXB8이 서지 않던 문제. RXEN을 끄면 함께 지운다.
+  - 수신 버퍼가 1단이라 읽지 않은 두 번째 프레임이 첫 프레임을 덮던 문제
+  - `onByteTransmit` 안에서 `cpu.reset()`을 부르면 리셋 전 문자가 `onLineTransmit`의 줄에 남던 문제
+
+  에뮬레이터 정책:
+
+  - 동기 모드는 DDR_XCK와 상관없이 마스터로 동작한다. UMSEL=10은 비동기로 처리한다.
+  - `onMspimTransfer`가 없으면 MISO는 0xFF다.
+  - 빈 수신 FIFO의 UDRn 읽기는 0이다. 넘친 뒤 잃은 프레임보다 앞선 프레임이 머리인 동안 DOR은 0이다.
+
+### Patch Changes
+
+- 9cd622e: 워치독의 WDE를 시간 제한 순서 없이 켤 수 있게 한다. 전에는 WDCE를 먼저 쓰지 않은 WDE=1 쓰기를 버렸다. WDE를 내리거나 WDP를 바꾸려면 지금처럼 시간 제한 순서가 필요하다.
+
 ## 0.22.0
 
 ### Minor Changes
