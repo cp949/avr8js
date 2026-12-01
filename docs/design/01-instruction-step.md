@@ -57,3 +57,17 @@ SPM이나 호스트가 `progMem`을 바꾸면 다음 실행부터 새 명령을 
 - 디코더 표는 opcode 값이 색인이다. 주소별 디코드 캐시가 없다. `avrInstruction`은 매번 `progMem`을 읽는다.
 - LPM·ELPM이 읽는 `progBytes`는 `progMem`과 같은 버퍼의 뷰다.
 - 주소별로 미리 디코드하는 캐시를 더하면 SPM의 지우기·쓰기에서 해당 페이지를 무효화해야 한다.
+
+## 데이터 메모리 접근 사이클
+
+2사이클 데이터 메모리 명령은 둘째 사이클에 읽고 쓴다. 근거는 ATmega328P 데이터시트 Figure 8-4(On-chip Data SRAM Access Cycles)다. 결정과 실물 측정은 [ADR-0006](../adr/0006-data-memory-access-cycle.md)에 있다.
+
+- 읽기 명령: `LDS`, `LD`(X, Y, Z와 후위 증가·전위 감소), `LDD`.
+- 쓰기 명령: `STS`, `ST`(X, Y, Z와 후위 증가·전위 감소), `STD`.
+- `avrInstruction`은 `cpu.cycles`에 1을 더한 뒤 `readData`·`writeData`를 부른다. 읽기·쓰기 훅은 명령 시작 사이클 + 1의 `cpu.cycles`를 본다.
+- 1사이클 명령 `IN`·`OUT`은 명령 시작 사이클의 `cpu.cycles`로 읽고 쓴다. 그래서 `STS`의 쓰기는 `NOP` 다음 `OUT`의 쓰기와 같은 사이클이다.
+
+이 계약에 들어가지 않는 쓰기:
+
+- `SBI`·`CBI`는 2사이클이지만 명령 시작 사이클에 쓴다. 데이터시트에 I/O 비트 쓰기의 사이클 그림이 없어 정하지 않았다.
+- 스택 쓰기(`PUSH`, `CALL`, `RCALL`, `ICALL`, `EICALL`, 인터럽트 진입)는 `cpu.data`를 바로 바꾼다. 쓰기 훅을 부르지 않아 쓴 사이클을 주변장치가 관찰하지 않는다.

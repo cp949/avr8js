@@ -820,7 +820,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
   // - 15.5.2는 쓰기 다음 타이머 클록의 비교 일치를 막는다. 실물의 그 일치는 쓴 값과 OCRnx의 일치다.
   // - 모델은 TCNTn이 OCRnx에 닿는 클록에 일치를 내므로 쓴 값의 일치를 내지 않는다. 따로 막지 않는다.
   // - 예외는 BOTTOM 다음 클록에 끝나는 OCRnx=0 스파이크다. 0을 쓰면 `spikeBlocked`로 막는다.
-  // - 쓴 사이클은 쓰기 훅이 불린 `cpu.cycles`다. 2사이클 저장 명령은 첫 사이클이다.
+  // - 쓴 사이클은 쓰기 훅이 불린 `cpu.cycles`다. 2사이클 저장 명령은 둘째 사이클이다.
   private writeCounter(value: u16) {
     this.tcntPrev = this.tcnt;
     this.tcnt = value;

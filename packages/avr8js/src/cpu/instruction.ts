@@ -1292,23 +1292,27 @@ export function avrInstruction(cpu: CPU) {
       /* STS, 1001 001d dddd 0000 kkkk kkkk kkkk kkkk */
       const value = cpu.data[(opcode & 0x1f0) >> 4];
       const addr = cpu.progMem[cpu.pc + 1 === cpu.progMem.length ? 0 : cpu.pc + 1];
+      // 2사이클 저장 명령(STS, ST, STD)은 둘째 사이클(T2)에 쓴다(ATmega328P Figure 8-4).
+      // 그래서 사이클을 먼저 더하고 쓴다. LDS·LD·LDD가 둘째 사이클에 읽는 것과 같다.
+      // 쓰기 훅은 명령 시작 + 1의 cpu.cycles를 본다. docs/design/01-instruction-step.md의
+      // "데이터 메모리 접근 사이클" 절을 따른다.
+      cpu.cycles++;
       cpu.writeData(addr, value);
       cpu.pc++;
-      cpu.cycles++;
       break;
     }
     case Instruction.STX: {
       /* STX, 1001 001r rrrr 1100 */
-      cpu.writeData(cpu.dataView.getUint16(26, true), cpu.data[(opcode & 0x1f0) >> 4]);
       cpu.cycles++;
+      cpu.writeData(cpu.dataView.getUint16(26, true), cpu.data[(opcode & 0x1f0) >> 4]);
       break;
     }
     case Instruction.STX_INC: {
       /* STX(INC), 1001 001r rrrr 1101 */
       const x = cpu.dataView.getUint16(26, true);
+      cpu.cycles++;
       cpu.writeData(x, cpu.data[(opcode & 0x1f0) >> 4]);
       cpu.dataView.setUint16(26, x + 1, true);
-      cpu.cycles++;
       break;
     }
     case Instruction.STX_DEC: {
@@ -1316,23 +1320,23 @@ export function avrInstruction(cpu: CPU) {
       const i = cpu.data[(opcode & 0x1f0) >> 4];
       const x = cpu.dataView.getUint16(26, true) - 1;
       cpu.dataView.setUint16(26, x, true);
-      cpu.writeData(x, i);
       cpu.cycles++;
+      cpu.writeData(x, i);
       break;
     }
     case Instruction.STY: {
       /* STY, 1000 001r rrrr 1000 */
-      cpu.writeData(cpu.dataView.getUint16(28, true), cpu.data[(opcode & 0x1f0) >> 4]);
       cpu.cycles++;
+      cpu.writeData(cpu.dataView.getUint16(28, true), cpu.data[(opcode & 0x1f0) >> 4]);
       break;
     }
     case Instruction.STY_INC: {
       /* STY(INC), 1001 001r rrrr 1001 */
       const i = cpu.data[(opcode & 0x1f0) >> 4];
       const y = cpu.dataView.getUint16(28, true);
+      cpu.cycles++;
       cpu.writeData(y, i);
       cpu.dataView.setUint16(28, y + 1, true);
-      cpu.cycles++;
       break;
     }
     case Instruction.STY_DEC: {
@@ -1340,32 +1344,32 @@ export function avrInstruction(cpu: CPU) {
       const i = cpu.data[(opcode & 0x1f0) >> 4];
       const y = cpu.dataView.getUint16(28, true) - 1;
       cpu.dataView.setUint16(28, y, true);
-      cpu.writeData(y, i);
       cpu.cycles++;
+      cpu.writeData(y, i);
       break;
     }
     case Instruction.STDY: {
       /* STDY, 10q0 qq1r rrrr 1qqq */
+      cpu.cycles++;
       cpu.writeData(
         cpu.dataView.getUint16(28, true) +
           ((opcode & 7) | ((opcode & 0xc00) >> 7) | ((opcode & 0x2000) >> 8)),
         cpu.data[(opcode & 0x1f0) >> 4],
       );
-      cpu.cycles++;
       break;
     }
     case Instruction.STZ: {
       /* STZ, 1000 001r rrrr 0000 */
-      cpu.writeData(cpu.dataView.getUint16(30, true), cpu.data[(opcode & 0x1f0) >> 4]);
       cpu.cycles++;
+      cpu.writeData(cpu.dataView.getUint16(30, true), cpu.data[(opcode & 0x1f0) >> 4]);
       break;
     }
     case Instruction.STZ_INC: {
       /* STZ(INC), 1001 001r rrrr 0001 */
       const z = cpu.dataView.getUint16(30, true);
+      cpu.cycles++;
       cpu.writeData(z, cpu.data[(opcode & 0x1f0) >> 4]);
       cpu.dataView.setUint16(30, z + 1, true);
-      cpu.cycles++;
       break;
     }
     case Instruction.STZ_DEC: {
@@ -1373,18 +1377,18 @@ export function avrInstruction(cpu: CPU) {
       const i = cpu.data[(opcode & 0x1f0) >> 4];
       const z = cpu.dataView.getUint16(30, true) - 1;
       cpu.dataView.setUint16(30, z, true);
-      cpu.writeData(z, i);
       cpu.cycles++;
+      cpu.writeData(z, i);
       break;
     }
     case Instruction.STDZ: {
       /* STDZ, 10q0 qq1r rrrr 0qqq */
+      cpu.cycles++;
       cpu.writeData(
         cpu.dataView.getUint16(30, true) +
           ((opcode & 7) | ((opcode & 0xc00) >> 7) | ((opcode & 0x2000) >> 8)),
         cpu.data[(opcode & 0x1f0) >> 4],
       );
-      cpu.cycles++;
       break;
     }
     case Instruction.SUB: {

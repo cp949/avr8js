@@ -125,7 +125,7 @@ IN·OUT은 I/O 주소 `0x00`~`0x3F`(데이터 주소 `0x20`~`0x5F`)만 접근한
 타이머의 TCNTn 쓰기는 쓴 사이클의 타이머 클록 하나만 덮어쓰고 그 뒤 클록은 쓴 값에서 센다.
 
 - 고속 PWM에서 OCRnx=0이면 비반전 출력은 주기마다 TCNTn=0인 타이머 클록 하나만 high다. OCRnx=TOP이면 계속 high다.
-- 2사이클 저장 명령(STS, ST, STD)의 쓰기는 첫 사이클에 반영한다. TCNT1·TCNT2처럼 STS로 쓰는 카운터는 명령이 끝난 뒤 실물보다 타이머 클록 하나 앞설 수 있다(추정).
+- 2사이클 저장 명령(STS, ST, STD)은 명령의 둘째 사이클에 쓴다(ATmega328P Figure 8-4). `STS`로 쓴 TCNTn은 `NOP` 다음 `OUT`으로 쓴 것과 같은 타이머 클록을 덮어쓴다.
 - 규칙과 데이터시트 근거는 [타이머 카운트](https://github.com/cp949/avr8js/blob/main/docs/design/13-timer-count.md)에 있다.
 
 - 외부 장치와는 콜백과 메서드로 연결한다. 예: `AVRIOPort.addListener`, `AVRUSART.onByteTransmit`, `AVRSPI.onByte`, `AVRTWI.eventHandler`.

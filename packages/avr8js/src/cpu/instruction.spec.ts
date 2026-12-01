@@ -1333,6 +1333,41 @@ describe('avrInstruction', () => {
     expect(cpu.data[0x151]).toEqual(0x80);
   });
 
+  // ATmega328P Figure 8-4(On-chip Data SRAM Access Cycles)는 데이터 메모리 쓰기를 둘째 사이클(T2)에 보인다.
+  // 쓰기 훅이 본 cpu.cycles가 명령 시작 사이클 + 1이면 둘째 사이클에 쓴 것이다.
+  // 0x3e(ATmega328P GPIOR0)에는 주변장치가 없어 테스트 훅만 불린다.
+  it.each([
+    ['STS 0x3e, r16', 0],
+    ['ST X, r16', 0x3e],
+    ['ST X+, r16', 0x3e],
+    ['ST -X, r16', 0x3f],
+    ['ST Y, r16', 0x3e],
+    ['ST Y+, r16', 0x3e],
+    ['ST -Y, r16', 0x3f],
+    ['STD Y+2, r16', 0x3c],
+    ['ST Z, r16', 0x3e],
+    ['ST Z+, r16', 0x3e],
+    ['ST -Z, r16', 0x3f],
+    ['STD Z+2, r16', 0x3c],
+  ])('%s는 명령의 둘째 사이클에 쓴다', (instruction, pointer) => {
+    loadProgram(instruction);
+    cpu.cycles = 10;
+    cpu.data[r16] = 0x5a;
+    cpu.dataView.setUint16(X, pointer, true);
+    cpu.dataView.setUint16(Y, pointer, true);
+    cpu.dataView.setUint16(Z, pointer, true);
+    const writes: [number, number][] = [];
+    cpu.addWriteHook(0x3e, 0xff, (value) => {
+      writes.push([value, cpu.cycles]);
+      return false;
+    });
+
+    avrInstruction(cpu);
+
+    expect(writes).toEqual([[0x5a, 11]]);
+    expect(cpu.cycles).toBe(12);
+  });
+
   /**
    * STS (16-bit)
    */

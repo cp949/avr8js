@@ -609,6 +609,46 @@ describe('timer', () => {
     expect(cpu.data[R17]).toEqual(0x33);
   });
 
+  // 2사이클 저장 명령은 둘째 사이클(T2)에 쓴다(Figure 8-4). 그래서 STS의 TCNT0 쓰기는
+  // NOP 다음 OUT과 같은 타이머 클록을 덮어쓴다. OUT은 1사이클 명령이라 기준으로 쓴다.
+  // 분주 8은 쓰기 앞 NOP 수(0~7)로 분주기 위상을 모두 지난다.
+  // OCR0A=0x40이고 쓴 값이 0x3e~0x40, 0xff라 OCF0A와 TOV0이 서는 클록도 비교한다.
+  it.each([
+    ['1', CS00],
+    ['8', CS01],
+  ])('분주 %s에서 STS로 쓴 TCNT0은 NOP 다음 OUT으로 쓴 결과와 같다', (_name, cs) => {
+    // 쓰기 뒤 NOP 20개를 지나 TCNT0과 TIFR0을 읽는다.
+    function run(pad: number, value: number, store: string[]) {
+      const { program, instructionCount } = asmProgram(
+        [
+          'LDI r16, 0x40',
+          'OUT 0x27, r16 ; OCR0A = 0x40',
+          `LDI r16, ${cs}`,
+          'OUT 0x25, r16 ; TCCR0B = cs',
+          ...Array<string>(pad).fill('NOP'),
+          `LDI r16, ${value}`,
+          ...store,
+          ...Array<string>(20).fill('NOP'),
+          'IN r17, 0x26 ; r17 = TCNT0',
+          'IN r18, 0x15 ; r18 = TIFR0',
+        ].join('\n'),
+      );
+      const cpu = new CPU(program);
+      new AVRTimer(cpu, timer0Config);
+      new TestProgramRunner(cpu).runInstructions(instructionCount);
+      return { pad, value, tcnt: cpu.data[R17], tifr: cpu.data[R18] };
+    }
+    const sts: ReturnType<typeof run>[] = [];
+    const out: ReturnType<typeof run>[] = [];
+    for (let pad = 0; pad < 8; pad++) {
+      for (const value of [0x3e, 0x3f, 0x40, 0xff]) {
+        sts.push(run(pad, value, ['STS 0x46, r16']));
+        out.push(run(pad, value, ['NOP', 'OUT 0x26, r16']));
+      }
+    }
+    expect(sts).toEqual(out);
+  });
+
   it('timer2 should count every 256 ticks when prescaler is 6 (issue #5)', () => {
     const cpu = new CPU(new Uint16Array(0x1000));
     new AVRTimer(cpu, timer2Config);
@@ -1281,7 +1321,7 @@ describe('timer', () => {
         STS 0x8A, r16  
         LDI r16, 0x0    ; TCNT1H = 0x0;
         STS 0x85, r16  
-        LDI r16, 0x48   ; TCNT1L = 0x48; STS의 둘째 클록에 0x49가 된다
+        LDI r16, 0x49   ; TCNT1L = 0x49;
         STS 0x84, r16  
 
         NOP   ; TCNT1 will be 0x49
@@ -1321,7 +1361,7 @@ describe('timer', () => {
         STS ${OCR1C}, r16  
         LDI r16, 0x0    ; TCNT1H = 0x0;
         STS ${TCNT1H}, r16  
-        LDI r16, 0x48   ; TCNT1 = 0x48; STS의 둘째 클록에 0x49가 된다
+        LDI r16, 0x49   ; TCNT1 = 0x49;
         STS ${TCNT1}, r16  
 
         NOP   ; TCNT1 will be 0x49
@@ -1424,6 +1464,7 @@ describe('timer', () => {
       ]);
     });
 
+    // 프로그램 주석은 명령이 끝난 뒤의 TCNT1이다. LDS는 둘째 사이클에 읽어 마지막 클록 전 값을 얻는다.
     it('should only update OCR1A when TCNT1=BOTTOM in PWM Phase/Frequency Correct mode (issue #76)', () => {
       const { program, instructionCount } = asmProgram(`
         LDI r16, 0x0    ; OCR1AH = 0x0;
@@ -1461,12 +1502,14 @@ describe('timer', () => {
       const runner = new TestProgramRunner(cpu);
       runner.runInstructions(instructionCount);
 
-      expect(cpu.readData(R17)).toEqual(0x3);
-      expect(cpu.readData(R18)).toEqual(0x1);
-      expect(cpu.readData(R19)).toEqual(0x7);
-      expect(cpu.readData(R20)).toEqual(0x6);
+      expect(cpu.readData(R17)).toEqual(0x4);
+      expect(cpu.readData(R18)).toEqual(0x2);
+      expect(cpu.readData(R19)).toEqual(0x6);
+      expect(cpu.readData(R20)).toEqual(0x7);
     });
 
+    // 프로그램 주석은 명령이 끝난 뒤의 TCNT1이다. LDS는 둘째 사이클에 읽어 마지막 클록 전 값을 얻는다.
+    // 같은 프로그램을 실물 보드에서 실행하면 r17~r20이 1, 3, 5, 3이다(wokwi/avr8js 이슈 #111).
     it('should update OCR1A when setting TCNT to 0 (issue #111)', () => {
       const { program, instructionCount } = asmProgram(`
         CLR r1          ; r1 is our zero register
@@ -1482,9 +1525,9 @@ describe('timer', () => {
         STS 0x85, r1    ; TCNT1H = 0x0;
         STS 0x84, r1    ; TCNT1L = 0x0;
         
-        LDI r16, 0x5   ; OCR1AL = 0x5; // TCNT1 should read 0x0
-        STS 0x88, r16  ; // TCNT1 should read 0x2 (going up)
-        STS 0x84, r1   ; TCNT1L = 0x0; OCR1A=5를 바로 반영한다. STS의 둘째 클록에 0x1이 된다.
+        LDI r16, 0x5   ; OCR1AL = 0x5; // TCNT1 should read 0x1
+        STS 0x88, r16  ; // TCNT1 should read 0x3 (going up)
+        STS 0x84, r1   ; TCNT1L = 0x0; OCR1A=5를 바로 반영한다. 둘째 사이클에 써서 0x0으로 끝난다.
         LDS r17, 0x84  ; // TCNT1 should read 0x2 (going up)
         LDS r18, 0x84  ; // TCNT1 should read 0x4 (going up)
         LDS r19, 0x84  ; // TCNT1 should read 0x4 (TOP=5, going down)
@@ -1497,10 +1540,10 @@ describe('timer', () => {
       const runner = new TestProgramRunner(cpu);
       runner.runInstructions(instructionCount);
 
-      expect(cpu.readData(R17)).toEqual(0x2);
-      expect(cpu.readData(R18)).toEqual(0x4);
-      expect(cpu.readData(R19)).toEqual(0x4);
-      expect(cpu.readData(R20)).toEqual(0x2);
+      expect(cpu.readData(R17)).toEqual(0x1);
+      expect(cpu.readData(R18)).toEqual(0x3);
+      expect(cpu.readData(R19)).toEqual(0x5);
+      expect(cpu.readData(R20)).toEqual(0x3);
     });
 
     // 16.3: 16비트 레지스터는 타이머마다 TEMP 하나를 함께 쓴다.
