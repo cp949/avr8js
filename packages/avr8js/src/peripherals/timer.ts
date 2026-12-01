@@ -742,18 +742,13 @@ export class AVRTimer implements InputCaptureAnalogSink {
       const val = this.tcnt;
       const { timerMode } = this;
       if (timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect) {
-        const newVal = this.phasePwmCount(val, counterDelta);
-        if (!this.tcntUpdated) {
-          this.tcnt = newVal;
-        }
+        this.phasePwmCount(val, counterDelta);
       } else if (!this.tcntUpdated) {
         // 분주 1에서 명령마다 지나는 경로라 BOTTOM에 닿지 않는 경우를 먼저 처리한다.
         // 이 구간은 채널마다 많아야 한 번 일치하므로 한 클록씩 셀 때와 사건이 같다.
         // BOTTOM을 지나고 사건을 관찰하는 쪽이 있으면 사건마다 멈추며 센다.
-        // TCNTn은 사건보다 먼저 쓴다. 호스트 리스너가 예외를 던지면 남는 TCNTn은 다음과 같다.
-        // - BOTTOM 전 구간, Normal·CTC의 산술 경로: 센 클록을 모두 반영한 값
-        // - countAcrossBottom, countEvents: 예외가 난 구간이나 사건까지의 값. 남은 클록은 버린다.
-        // - 위상 정정 계열: 다 센 뒤에 쓰므로 세기 전 값
+        // 리스너는 사건 클록의 TCNTn을 읽는다. 예외를 던지면 TCNTn은 그 사건 클록의 값으로 남고
+        // 남은 클록은 버린다. 관찰하는 쪽이 없는 산술 경로는 센 클록을 모두 반영한 값을 남긴다.
         const end = val + counterDelta;
         if (end <= this.TOP) {
           this.tcnt = end;
@@ -831,28 +826,40 @@ export class AVRTimer implements InputCaptureAnalogSink {
     }
   };
 
+  // 위상 정정 계열에서 타이머 클록 `delta`개를 한 클록씩 센다.
+  // TCNTn은 클록마다 그 클록의 값으로 먼저 쓴다. 리스너는 사건 클록의 TCNTn을 읽는다.
+  // CPU나 리스너가 TCNTn을 쓰면 남은 클록을 버린다. `count()`가 쓴 값을 반영한다.
   private phasePwmCount(value: u16, delta: number) {
     let { ocrA, ocrB, ocrC, TOP } = this;
-    const { hasOCRC, MAX, tcntUpdated } = this;
-    if (!value && !TOP) {
-      // TOP=BOTTOM=0이면 이 클록이 TOP 갱신 시점이자 BOTTOM 갱신 시점이다.
-      // 버퍼를 반영하는 클록은 0에 머문다. 새 TOP이 0보다 크면 남은 클록을 그 TOP으로 센다.
-      this.ocrA = this.nextOcrA;
-      this.ocrB = this.nextOcrB;
-      this.ocrC = this.nextOcrC;
-      ({ ocrA, ocrB, ocrC, TOP } = this);
-      delta = TOP ? delta - 1 : 0;
-    }
+    const { hasOCRC, MAX } = this;
     const icrTop = this.topValue === TopICR;
     // 모델은 OCRnx 버퍼를 TCNTn이 TOP이나 BOTTOM에 닿는 클록에 반영한다. 실물은 그 값을 떠나는
     // 클록에 반영한다(Figure 16-12). 그래서 반영하는 클록의 비교는 반영 전 값을 쓰고 다음 클록부터
     // 새 값을 쓴다. TOP이 OCRnA이면 TOP 클록의 OCFnA가 이 비교로 선다(16.9.4).
     let updated = false;
     while (delta > 0) {
+      if (!value && !TOP) {
+        // TOP=BOTTOM=0이면 이 클록이 TOP 갱신 시점이자 BOTTOM 갱신 시점이다. 0에 머문다.
+        // 한 번에 센 클록 안에서 0에 닿은 뒤에도 클록마다 같게 처리한다.
+        // BOTTOM이므로 새 TOP이 반영되면 0부터 위로 센다.
+        this.ocrA = this.nextOcrA;
+        this.ocrB = this.nextOcrB;
+        this.ocrC = this.nextOcrC;
+        this.countingUp = true;
+        ({ ocrA, ocrB, ocrC, TOP } = this);
+        // 버퍼는 세는 동안 바뀌지 않는다. TOP이 0으로 남으면 남은 클록도 모두 0에 머문다.
+        delta = TOP ? delta - 1 : 0;
+        continue;
+      }
+      // 대기 중인 TCNTn 쓰기가 이 클록들을 덮어쓴다. 비교 일치와 BOTTOM 사건도 막는다.
+      if (this.tcntUpdated) {
+        break;
+      }
       if (this.countingUp) {
         // TOP보다 큰 TCNTn은 MAX 다음에 0으로 감긴다. 한 클록씩 셀 때와 같게 감는다.
         value = (value + 1) & MAX;
-        if (value === TOP && !tcntUpdated) {
+        this.tcnt = value;
+        if (value === TOP) {
           this.countingUp = false;
           if (this.ocrUpdateMode === OCRUpdateMode.Top) {
             this.ocrA = this.nextOcrA;
@@ -863,11 +870,14 @@ export class AVRTimer implements InputCaptureAnalogSink {
         }
       } else {
         // ICFn은 TOP을 떠나는 클럭에 선다(Figure 16-12).
-        if (icrTop && value === TOP && !tcntUpdated) {
+        if (icrTop && value === TOP) {
           this.setTopCaptureFlag();
         }
-        value--;
-        if (!value && !tcntUpdated) {
+        // TOP=0에서 MAX를 지나 0에 닿은 클록에 TOP이 갱신되면 0에서 아래로 센다.
+        // 한 클록씩 셀 때와 같게 MAX로 감는다.
+        value = (value - 1) & MAX;
+        this.tcnt = value;
+        if (!value) {
           this.countingUp = true;
           this.cpu.setInterruptFlag(this.OVF);
           if (this.ocrUpdateMode === OCRUpdateMode.Bottom) {
@@ -878,24 +888,22 @@ export class AVRTimer implements InputCaptureAnalogSink {
           }
         }
       }
-      if (!tcntUpdated) {
-        if (value === ocrA) {
-          this.cpu.setInterruptFlag(this.OCFA);
-          if (this.compA) {
-            this.updateCompPin(this.compA, 'A');
-          }
+      if (value === ocrA) {
+        this.cpu.setInterruptFlag(this.OCFA);
+        if (this.compA) {
+          this.updateCompPin(this.compA, 'A');
         }
-        if (value === ocrB) {
-          this.cpu.setInterruptFlag(this.OCFB);
-          if (this.compB) {
-            this.updateCompPin(this.compB, 'B');
-          }
+      }
+      if (value === ocrB) {
+        this.cpu.setInterruptFlag(this.OCFB);
+        if (this.compB) {
+          this.updateCompPin(this.compB, 'B');
         }
-        if (hasOCRC && value === ocrC) {
-          this.cpu.setInterruptFlag(this.OCFC);
-          if (this.compC) {
-            this.updateCompPin(this.compC, 'C');
-          }
+      }
+      if (hasOCRC && value === ocrC) {
+        this.cpu.setInterruptFlag(this.OCFC);
+        if (this.compC) {
+          this.updateCompPin(this.compC, 'C');
         }
       }
       if (updated) {
@@ -904,7 +912,6 @@ export class AVRTimer implements InputCaptureAnalogSink {
       }
       delta--;
     }
-    return value & MAX;
   }
 
   // 한 번에 센 여러 클록의 사건을 하나씩 받아야 하는 쪽이 있으면 true다.
@@ -1044,8 +1051,18 @@ export class AVRTimer implements InputCaptureAnalogSink {
     let a = ocrA > after && ocrA <= upTo;
     let b = ocrB > after && ocrB <= upTo;
     let c = this.hasOCRC && ocrC > after && ocrC <= upTo;
+    if (!(a || b || c)) {
+      return;
+    }
+    // 리스너가 일치 클록의 TCNTn을 읽도록 일치마다 그 값을 쓰고 끝나면 되돌린다.
+    // 일치가 있을 때만 하므로 명령마다 지나는 경로의 비용이 늘지 않는다.
+    // 여러 주기를 한꺼번에 처리하면 일치 클록이 하나가 아니라 쓰지 않는다.
+    const tcnt = this.tcnt;
     while (a || b || c) {
       const next = Math.min(a ? ocrA : upTo, b ? ocrB : upTo, c ? ocrC : upTo);
+      if (times === 1) {
+        this.tcnt = next;
+      }
       if (a && ocrA === next) {
         a = false;
         this.matchChannel(this.OCFA, this.compA, 'A', times);
@@ -1059,6 +1076,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
         this.matchChannel(this.OCFC, this.compC, 'C', times);
       }
     }
+    this.tcnt = tcnt;
   }
 
   private matchChannel(

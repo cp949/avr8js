@@ -10,6 +10,9 @@
 - 고속 PWM에서 BOTTOM의 OCRnx 버퍼 반영으로 TOP(OCRnA)이 바뀌면 남은 클록을 새 TOP으로 센다.
 - 위상 정정·위상·주파수 정정 PWM에서 한 번에 센 클록 안에 OCRnx 버퍼가 반영되면 다음 클록부터 새 값으로 비교한다. 반영하는 TOP·BOTTOM 클록의 비교는 반영 전 값을 쓴다. 그래서 TOP이 OCRnA인 모드에서 OCRnA를 바꿔도 TOP 클록에 OCFnA가 서고 OCnA가 토글한다(16.9.4).
 - 위상 정정 PWM에서 TOP보다 큰 TCNTn이 MAX를 넘으면 한 번에 센 클록 안에서도 0으로 감겨 TOP에 닿는다.
+- 위상 정정·위상·주파수 정정 PWM에서 TOP이 0이면 한 번에 센 클록 안에서 0에 닿은 뒤에도 0에 머문다. 예: Timer0 모드 5에서 TCNT0=3, OCR0A=0이면 MAX를 지나 0에 닿은 뒤 머문다. 0을 지나 계속 세거나 내부 값이 음수가 되던 결함이다. 모드 9와 11도 같다.
+- 위상 정정 계열에서 TOP=0에 머물다 새 TOP이 반영되면 0부터 위로 센다.
+- 출력 비교 핀의 리스너와 타이머 플래그 감시자가 읽는 TCNTn은 비교 일치 클록의 값이다. 예: Normal에서 TCNT0=3, OCR0A=5이면 4클록을 한 번에 세어도 OC0A 리스너는 TCNT0=5를 읽는다. 위상 정정 계열의 리스너도 세기 전 값 대신 일치 클록의 값을 읽는다.
 - CTC와 고속 PWM에서 TOP보다 큰 OCRnx는 일치하지 않는다. 카운터가 감길 때마다 OCFnx를 세우고 OCnx를 바꾸던 결함이다(16.9.2).
 - 고속 PWM에서 OCnC를 BOTTOM에서 set·clear한다. ATmega2560의 OC1C·OC3C·OC4C·OC5C가 BOTTOM에서 바뀌지 않던 결함이다.
 - ATtiny85 Timer1의 Normal과 CTC1에서 한 번에 센 클록 안의 비교 일치를 한 클록씩 셀 때와 같은 횟수와 순서로 낸다. CTC1에서 OCR1C보다 큰 OCR1A·OCR1B는 일치하지 않는다(ATtiny85 12.3.1).

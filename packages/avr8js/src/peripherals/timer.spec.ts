@@ -1767,6 +1767,32 @@ describe('timer', () => {
       cpu.tick();
       expect(cpu.readData(TCNT1)).toBe(10);
     });
+
+    // TOP=BOTTOM=0에 머무는 클록은 BOTTOM이다. 새 TOP이 반영되면 0부터 위로 센다.
+    it.each([1, 7, 300])(
+      '모드 5에서 TCNT0=3, OCR0A=0이면 %i클록씩 세어도 MAX를 지나 0에 머물고 OCR0A를 쓰면 0부터 위로 센다',
+      (step) => {
+        const cpu = new CPU(new Uint16Array(0x1000));
+        new AVRTimer(cpu, timer0Config);
+        cpu.writeData(TCNT0, 3);
+        cpu.writeData(TCCR0A, WGM00);
+        cpu.writeData(TCCR0B, WGM02 | CS00); // 모드 5(위상 정정, TOP=OCR0A), OCR0A=0
+        const runTo = (cycle: number) => {
+          while (cpu.cycles < cycle) {
+            cpu.cycles = Math.min(cpu.cycles + step, cycle);
+            cpu.tick();
+          }
+        };
+        // 사이클 1에 TCNT0=3을 반영한다. 4~255를 센 뒤 0으로 감겨 TOP에 닿고 그 뒤로 0에 머문다.
+        runTo(1);
+        runTo(300);
+        expect(cpu.readData(TCNT0)).toBe(0);
+        cpu.writeData(OCR0A, 10);
+        // 반영 클록 하나는 0에 머물고 나머지 5클록을 위로 센다.
+        runTo(306);
+        expect(cpu.readData(TCNT0)).toBe(5);
+      },
+    );
   });
 
   /**
@@ -1977,6 +2003,24 @@ describe('timer', () => {
         advance(cpu, 6, 2);
         expect(levels).toEqual([true, false, true, false, true, false]);
       });
+
+      // OC0A 리스너가 TCNT0을 읽으면 일치한 클록의 값 5를 본다. 4클록을 한 번에 세면 끝 값은 7이다.
+      // 위상 정정 PWM의 COM0A1|COM0A0은 위로 셀 때의 일치에서 OC0A를 set한다.
+      it.each([
+        ['Normal', 1, COM0A0],
+        ['Normal', 4, COM0A0],
+        ['위상 정정 PWM', 1, WGM00 | COM0A1 | COM0A0],
+        ['위상 정정 PWM', 4, WGM00 | COM0A1 | COM0A0],
+      ])(
+        '%s에서 %i클록씩 세어도 OC0A 리스너는 일치 클록의 TCNT0=5를 읽는다',
+        (_mode, step, tccra) => {
+          const { cpu, ports } = start({ timer: 0, tccra, wgm: 0, ocra: 5, tcnt: 3 });
+          const seen: number[] = [];
+          ports[1].addPinEdgeListener(6, () => seen.push(cpu.readData(TCNT0)));
+          advance(cpu, 4, step);
+          expect(seen).toEqual([5]);
+        },
+      );
     });
 
     it('Timer0 CTC에서 OCR0A=0이면 두 클록씩 세어도 클록마다 OC0A를 토글한다', () => {
@@ -2245,6 +2289,48 @@ describe('timer', () => {
         ocra: 30,
         ocrb: 1,
         cycles: 200,
+      },
+      // TOP=BOTTOM=0이면 TCNTn은 0에 머문다. 한 번에 센 클록 안에서 0에 닿아도 그 뒤 클록을 세지 않는다.
+      {
+        name: 'Timer0 위상 정정 PWM(TOP=OCR0A), OCR0A를 0으로',
+        timer: 0,
+        tccra: WGM00 | COM0A0 | COM0B1,
+        wgm: WGM02,
+        ocra: 10,
+        ocrb: 3,
+        cycles: 80,
+        write: { at: 4, ocra: 0 },
+      },
+      {
+        name: 'Timer0 위상 정정 PWM(TOP=OCR0A=0), TCNT0>TOP에서 MAX를 지나 0에 머문 뒤 OCR0A=10',
+        timer: 0,
+        tccra: WGM00 | COM0B1,
+        wgm: WGM02,
+        ocra: 0,
+        ocrb: 3,
+        tcnt: 3,
+        cycles: 400,
+        write: { at: 300, ocra: 10 },
+      },
+      {
+        name: 'Timer1 위상 정정 PWM(TOP=OCR1A), OCR1A를 0으로',
+        timer: 1,
+        tccra: WGM11 | WGM10 | COM1A0 | COM1B1,
+        wgm: WGM13,
+        ocra: 10,
+        ocrb: 3,
+        cycles: 80,
+        write: { at: 4, ocra: 0 },
+      },
+      {
+        name: 'Timer1 위상·주파수 정정 PWM(TOP=OCR1A), OCR1A를 0으로',
+        timer: 1,
+        tccra: WGM10 | COM1A0 | COM1B1,
+        wgm: WGM13,
+        ocra: 10,
+        ocrb: 3,
+        cycles: 80,
+        write: { at: 4, ocra: 0 },
       },
       {
         name: 'Timer1 Normal, 0xFFFF에서 감김',
