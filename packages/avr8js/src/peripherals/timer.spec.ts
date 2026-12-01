@@ -10,6 +10,7 @@ import { asmProgram, TestProgramRunner } from '../utils/test-utils';
 import { AVRIOPort, PinOverrideMode, PinState } from './gpio';
 import { AVRTimer } from './timer';
 import { ATtinyTimer1 } from './timer-attiny';
+import { AVRUSI } from './usi';
 
 const { timer0: timer0Config, timer1: timer1Config, timer2: timer2Config } = atmega328p.timers;
 const { attinyTimer1: attinyTimer1Config } = attiny85;
@@ -88,6 +89,7 @@ const COM1A1 = 1 << 7;
 const COM1B0 = 1 << 4;
 const COM1B1 = 1 << 5;
 const COM1C0 = 1 << 2;
+const COM1C1 = 1 << 3;
 const FOC0B = 1 << 6;
 const FOC1C = 1 << 5;
 
@@ -1358,6 +1360,36 @@ describe('timer', () => {
       expect(gpioCallback).not.toHaveBeenCalled();
     });
 
+    // 비반전 고속 PWM(COM1C1)은 OCR1C 일치에서 clear하고 BOTTOM에서 set한다(Table 16-3).
+    it('고속 PWM(모드 14)에서 COM1C1이면 BOTTOM에서 OC1C를 set한다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const timer = new AVRTimer(cpu, {
+        ...timer1Config,
+        OCRC: OCR1C,
+        OCFC: OCF1C,
+        compPortC: portBConfig.PORT,
+        compPinC: 3,
+      });
+      const portB = new AVRIOPort(cpu, portBConfig);
+      cpu.writeData(portBConfig.DDR, 1 << 3);
+      cpu.writeData(OCR1C, 10);
+      cpu.writeData(TCCR1A, WGM11 | COM1C1);
+      cpu.writeData(TCCR1B, WGM13 | WGM12);
+      cpu.writeData(ICR1, 20);
+      cpu.writeData(TCCR1B, WGM13 | WGM12 | CS10);
+      const levels = [];
+      for (cpu.cycles = 1; cpu.cycles <= 25; cpu.cycles++) {
+        cpu.tick();
+        if (timer.debugTCNT === 10 || cpu.cycles === 25) {
+          levels.push([timer.debugTCNT, portB.pinState(3)]);
+        }
+      }
+      expect(levels).toEqual([
+        [10, PinState.Low],
+        [3, PinState.High],
+      ]);
+    });
+
     it('should only update OCR1A when TCNT1=BOTTOM in PWM Phase/Frequency Correct mode (issue #76)', () => {
       const { program, instructionCount } = asmProgram(`
         LDI r16, 0x0    ; OCR1AH = 0x0;
@@ -1740,8 +1772,9 @@ describe('timer', () => {
   /**
    * 카운터는 지연 계산이라 `count()` 한 번이 여러 타이머 클록을 센다.
    * 그 사이의 비교 일치, BOTTOM 사건, OCRnx 버퍼 반영은 한 클록씩 센 것과 같은 최종 상태를 만든다.
-   * - 토글은 일치 횟수의 홀짝으로 정한다. set·clear는 마지막 사건으로 정한다.
-   * - 플래그는 구간 안에 한 번 이상 일이 나면 선다.
+   * - 사건을 관찰하는 쪽이 없으면 토글은 일치 횟수의 홀짝으로, set·clear는 마지막 사건으로 정한다.
+   *   플래그는 구간 안에 한 번 이상 일이 나면 선다.
+   * - 플래그 감시자, 핀 리스너, 핀 인터럽트가 있으면 한 클록씩 셀 때와 같은 횟수와 순서로 사건을 낸다.
    * 테스트는 cpu.cycles를 직접 옮겨 한 번에 셀 클록 수를 정한다.
    */
   describe('여러 타이머 클록을 한 번에 셀 때', () => {
@@ -1794,8 +1827,157 @@ describe('timer', () => {
         pin(config.compPortA, config.compPinA),
         pin(config.compPortB, config.compPinB),
       ];
-      return { cpu, config, timer, write, outputs };
+      return { cpu, config, timer, ports, write, outputs };
     }
+
+    // `clocks` 타이머 클록을 `step` 사이클씩 나눠 센다.
+    function advance(cpu: CPU, clocks: number, step: number) {
+      const end = cpu.cycles + clocks;
+      while (cpu.cycles < end) {
+        cpu.cycles = Math.min(cpu.cycles + step, end);
+        cpu.tick();
+      }
+    }
+
+    // 한 사이클씩 세며 `done`이 참이 될 때까지 진행한다.
+    function advanceUntil(cpu: CPU, done: () => boolean) {
+      while (!done()) {
+        cpu.cycles++;
+        cpu.tick();
+      }
+    }
+
+    // 모델은 OCRnx 버퍼를 TCNTn이 TOP(위상 정정)이나 BOTTOM(위상·주파수 정정)에 닿는 클록에 반영한다.
+    // 실물은 그 값을 떠나는 클록에 반영한다(Figure 16-12). 그래서 반영하는 클록의 비교는 반영 전 값을 쓴다.
+    // 16.9.4: TOP이 OCR1A이면 OCF1A는 OCR1x를 갱신하는 TOP 클록에 선다.
+    describe.each([1, 5])('위상 정정 계열 PWM을 %i클록씩 셀 때', (step) => {
+      it('TOP=OCR1A를 30에서 20으로 바꾸면 TCNT1=30인 TOP 클록에 OCF1A를 세우고 OC1A를 토글한다', () => {
+        const { cpu, config, timer, write, outputs } = start({
+          timer: 1,
+          tccra: WGM11 | WGM10 | COM1A0,
+          wgm: WGM13,
+          ocra: 30,
+        });
+        advanceUntil(cpu, () => timer.debugTCNT === 25);
+        write(config.OCRA, 20);
+        const events = [];
+        for (const clocks of [5, 10, 20, 20]) {
+          advance(cpu, clocks, step);
+          events.push([timer.debugTCNT, cpu.data[TIFR1] & (OCF1A | TOV1), outputs()[0]]);
+          cpu.writeData(TIFR1, 0xff);
+        }
+        // TOP에서 토글하고 내려가며 새 OCR1A=20에서 토글한다. BOTTOM 뒤 새 TOP 20에서 다시 토글한다.
+        expect(events).toEqual([
+          [30, OCF1A, PinState.High],
+          [20, OCF1A, PinState.Low],
+          [0, TOV1, PinState.Low],
+          [20, OCF1A, PinState.High],
+        ]);
+      });
+
+      it('TOP 클록에 OCR1B를 TOP 값에서 바꿔도 그 클록에 OCF1B를 세운다', () => {
+        const { cpu, config, timer, write } = start({
+          timer: 1,
+          tccra: WGM11 | WGM10,
+          wgm: WGM13,
+          ocra: 30,
+          ocrb: 30,
+        });
+        advanceUntil(cpu, () => timer.debugTCNT === 25);
+        write(config.OCRB, 10);
+        cpu.writeData(TIFR1, 0xff);
+        advance(cpu, 5, step);
+        expect([timer.debugTCNT, cpu.data[TIFR1] & OCF1B]).toEqual([30, OCF1B]);
+      });
+
+      it('위상·주파수 정정 PWM은 BOTTOM 클록에 반영 전 OCR1B=0으로 일치하고 다음 클록부터 새 값을 쓴다', () => {
+        const { cpu, config, timer, write } = start({
+          timer: 1,
+          tccra: WGM10,
+          wgm: WGM13,
+          ocra: 20,
+          ocrb: 0,
+        });
+        advanceUntil(cpu, () => timer.debugTCNT === 20);
+        advanceUntil(cpu, () => timer.debugTCNT === 5);
+        write(config.OCRB, 3);
+        cpu.writeData(TIFR1, 0xff);
+        const events = [];
+        for (const clocks of [5, 3]) {
+          advance(cpu, clocks, step);
+          events.push([timer.debugTCNT, cpu.data[TIFR1] & (OCF1B | TOV1)]);
+          cpu.writeData(TIFR1, 0xff);
+        }
+        expect(events).toEqual([
+          [0, OCF1B | TOV1],
+          [3, OCF1B],
+        ]);
+      });
+    });
+
+    // 에뮬레이터 정책: 위상 정정 PWM에서 TCNTn이 TOP보다 크면 MAX까지 센 뒤 0으로 감겨 다시 올라간다.
+    it.each([1, 20])(
+      '위상 정정 PWM에서 TCNT0=250, TOP=10이면 %i클록씩 세어도 20클록 뒤 TOP을 지나 6까지 내려간다',
+      (step) => {
+        const { cpu, timer } = start({ timer: 0, tccra: WGM00, wgm: WGM02, ocra: 10, tcnt: 250 });
+        // 251~255, 0, 1~10(TOP), 9~6
+        advance(cpu, 20, step);
+        expect([timer.debugTCNT, cpu.data[TIFR0] & OCF0A]).toEqual([6, OCF0A]);
+      },
+    );
+
+    /**
+     * 한 클록씩 셀 때 사건마다 반응하는 쪽은 여러 클록을 한 번에 세어도 같은 횟수의 사건을 받는다.
+     * - USI는 Timer/Counter0 비교 일치 A가 OCF0A를 세울 때마다 USICNT를 센다.
+     * - T1 외부 클록은 OC0B 핀의 상승 에지마다 Timer1을 센다.
+     * - 호스트의 GPIO 리스너는 OCnx 토글마다 불린다.
+     */
+    describe('사건마다 반응하는 쪽이 있을 때', () => {
+      // ATtiny85 USI의 USICS=01은 Timer/Counter0 비교 일치 A를 클록으로 쓴다.
+      // Timer0 CTC OCR0A=1은 두 클록마다 일치하므로 24사이클 동안 USICNT가 12번 센다.
+      it.each([1, 2, 3, 4])('USI는 Timer0 비교 일치를 %i사이클씩 세어도 모두 센다', (step) => {
+        const cpu = new CPU(new Uint16Array(attiny85.memory.flashBytes / 2), attiny85.memory);
+        const portB = new AVRIOPort(cpu, attiny85.ports.portB);
+        const timer0 = attiny85.timers.timer0;
+        new AVRTimer(cpu, timer0);
+        new AVRUSI(cpu, portB, attiny85.usi);
+        cpu.writeData(attiny85.usi.USICR, 1 << 2); // USICS0
+        cpu.writeData(timer0.OCRA, 1);
+        cpu.writeData(timer0.TCCRA, WGM01);
+        cpu.writeData(timer0.TCCRB, CS00);
+        cpu.cycles = 1;
+        cpu.tick();
+        advance(cpu, 24, step);
+        expect(cpu.data[attiny85.usi.USISR] & 0xf).toBe(12);
+      });
+
+      // OC0B(PD5)는 T1 입력이다. Timer0 CTC OCR0A=OCR0B=1에서 COM0B0은 두 클록마다 토글한다.
+      // 상승 에지는 네 클록마다 오므로 1200사이클 동안 Timer1이 300번 센다.
+      it.each([1, 2, 3, 4])('T1에 연결한 OC0B 토글을 %i사이클씩 세어도 모두 센다', (step) => {
+        const cpu = new CPU(new Uint16Array(0x1000));
+        new AVRTimer(cpu, timer0Config);
+        const timer1 = new AVRTimer(cpu, timer1Config);
+        new AVRIOPort(cpu, portDConfig);
+        cpu.writeData(portDConfig.DDR, 1 << 5);
+        cpu.writeData(OCR0A, 1);
+        cpu.writeData(OCR0B, 1);
+        cpu.writeData(TCCR1B, 7); // T1 상승 에지
+        cpu.writeData(TCCR0A, COM0B0 | WGM01);
+        cpu.writeData(TCCR0B, CS00);
+        cpu.cycles = 1;
+        cpu.tick();
+        advance(cpu, 1200, step);
+        expect(timer1.debugTCNT).toBe(300);
+      });
+
+      it('호스트의 GPIO 리스너는 두 클록씩 세어도 OC0A 토글마다 불린다', () => {
+        const { cpu, ports } = start({ timer: 0, tccra: WGM01 | COM0A0, wgm: 0, ocra: 0 });
+        const levels: boolean[] = [];
+        ports[1].addListener((value) => levels.push(!!(value & (1 << 6))));
+        advance(cpu, 6, 2);
+        expect(levels).toEqual([true, false, true, false, true, false]);
+      });
+    });
 
     it('Timer0 CTC에서 OCR0A=0이면 두 클록씩 세어도 클록마다 OC0A를 토글한다', () => {
       const { cpu, outputs } = start({ timer: 0, tccra: WGM01 | COM0A0, wgm: 0, ocra: 0 });
@@ -2096,8 +2278,15 @@ describe('timer', () => {
 
     // 경계(`boundary` 사이클의 배수)마다 TCNT, 플래그, OC 핀을 기록하고 플래그를 지운다.
     // 경계 사이는 `step` 사이클씩 tick한다.
-    function trace(c: DifferentialCase, boundary: number, step: number) {
-      const { cpu, config, timer, write, outputs } = start(c);
+    // `observe`이면 포트 리스너가 받은 출력 값을 경계마다 함께 기록한다.
+    function trace(c: DifferentialCase, boundary: number, step: number, observe = false) {
+      const { cpu, config, timer, ports, write, outputs } = start(c);
+      const received: number[] = [];
+      if (observe) {
+        for (const port of ports) {
+          port.addListener((value) => received.push(value));
+        }
+      }
       const origin = cpu.cycles;
       const writeAt = c.write ? Math.ceil(c.write.at / boundary) * boundary : -1;
       const snapshots = [];
@@ -2108,7 +2297,13 @@ describe('timer', () => {
           cpu.tick();
         }
         const flags = cpu.data[config.TIFR];
-        snapshots.push({ done, tcnt: timer.debugTCNT, flags, outputs: outputs() });
+        snapshots.push({
+          done,
+          tcnt: timer.debugTCNT,
+          flags,
+          outputs: outputs(),
+          received: received.splice(0),
+        });
         cpu.writeData(config.TIFR, flags);
         if (c.write && done === writeAt) {
           const { ocra, ocrb, icr } = c.write;
@@ -2130,6 +2325,13 @@ describe('timer', () => {
       it.each([2, 3, 7, 64, 1000])('%i사이클씩 세어도 경계마다 한 사이클씩 센 상태와 같다', (k) => {
         expect(trace(c, k, k)).toEqual(trace(c, k, 1));
       });
+
+      it.each([2, 3, 7, 64, 1000])(
+        '포트 리스너가 있으면 %i사이클씩 세어도 한 사이클씩 셀 때와 같은 출력 변화를 받는다',
+        (k) => {
+          expect(trace(c, k, k, true)).toEqual(trace(c, k, 1, true));
+        },
+      );
     });
   });
 });

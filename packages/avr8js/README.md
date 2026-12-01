@@ -273,6 +273,11 @@ portB.setPin(2, true); // 마스터가 SCL을 놓아도 홀드 동안 PIN은 low
 
 `port.addListener`는 출력 변화를 받는다. 한 핀의 레벨 변화는 `port.addPinEdgeListener`로 받는다. `setPin`으로 만든 외부 입력과 출력 핀의 변화를 모두 알린다.
 
+타이머는 여러 타이머 클록을 한 번에 센다. 그래도 리스너는 출력 비교가 만든 변화를 한 클록씩 셀 때와 같은 횟수와 순서로 받는다.
+
+- 한 번에 센 클록 안에서 두 번 토글해 제자리로 돌아온 핀도 두 번 알린다.
+- 리스너가 없는 핀은 마지막 상태만 반영한다. 핀 변화 인터럽트(PCMSKn)와 INTn이 걸린 핀은 리스너가 있는 핀처럼 다룬다.
+
 ```js
 const unsubscribe = portB.addPinEdgeListener(0, (level) => {
   console.log('PB0:', level ? 'HIGH' : 'LOW');

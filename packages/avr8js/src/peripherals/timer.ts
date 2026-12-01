@@ -249,7 +249,8 @@ export class AVRTimer implements InputCaptureAnalogSink {
   private tcntNext: u16 = 0;
   private compA!: CompBitsValue;
   private compB!: CompBitsValue;
-  private compC!: CompBitsValue;
+  // 채널 C가 없는 타이머에서도 읽으므로 0으로 둔다.
+  private compC: CompBitsValue = 0;
   private tcntUpdated = false;
   private countingUp = true;
   // 핀 덮어쓰기의 소유자. 채널마다 다른 객체다.
@@ -747,11 +748,18 @@ export class AVRTimer implements InputCaptureAnalogSink {
         }
       } else if (!this.tcntUpdated) {
         // 분주 1에서 명령마다 지나는 경로라 BOTTOM에 닿지 않는 경우를 먼저 처리한다.
-        // TCNTn은 핀을 바꾸기 전에 쓴다. 호스트의 GPIO 리스너가 예외를 던져도 센 클록이 남는다.
+        // 이 구간은 채널마다 많아야 한 번 일치하므로 한 클록씩 셀 때와 사건이 같다.
+        // BOTTOM을 지나고 사건을 관찰하는 쪽이 있으면 사건마다 멈추며 센다.
+        // TCNTn은 사건보다 먼저 쓴다. 호스트 리스너가 예외를 던지면 남는 TCNTn은 다음과 같다.
+        // - BOTTOM 전 구간, Normal·CTC의 산술 경로: 센 클록을 모두 반영한 값
+        // - countAcrossBottom, countEvents: 예외가 난 구간이나 사건까지의 값. 남은 클록은 버린다.
+        // - 위상 정정 계열: 다 센 뒤에 쓰므로 세기 전 값
         const end = val + counterDelta;
         if (end <= this.TOP) {
           this.tcnt = end;
           this.compareMatch(val, end, 1);
+        } else if (counterDelta > 1 && this.hasEventObserver()) {
+          this.countEvents(val, counterDelta);
         } else {
           this.countUp(val, counterDelta);
         }
@@ -836,17 +844,21 @@ export class AVRTimer implements InputCaptureAnalogSink {
       delta = TOP ? delta - 1 : 0;
     }
     const icrTop = this.topValue === TopICR;
+    // 모델은 OCRnx 버퍼를 TCNTn이 TOP이나 BOTTOM에 닿는 클록에 반영한다. 실물은 그 값을 떠나는
+    // 클록에 반영한다(Figure 16-12). 그래서 반영하는 클록의 비교는 반영 전 값을 쓰고 다음 클록부터
+    // 새 값을 쓴다. TOP이 OCRnA이면 TOP 클록의 OCFnA가 이 비교로 선다(16.9.4).
+    let updated = false;
     while (delta > 0) {
       if (this.countingUp) {
-        value++;
+        // TOP보다 큰 TCNTn은 MAX 다음에 0으로 감긴다. 한 클록씩 셀 때와 같게 감는다.
+        value = (value + 1) & MAX;
         if (value === TOP && !tcntUpdated) {
           this.countingUp = false;
           if (this.ocrUpdateMode === OCRUpdateMode.Top) {
             this.ocrA = this.nextOcrA;
             this.ocrB = this.nextOcrB;
             this.ocrC = this.nextOcrC;
-            // 남은 클록은 반영한 값으로 비교한다. 한 클록씩 셀 때와 같다.
-            ({ ocrA, ocrB, ocrC, TOP } = this);
+            updated = true;
           }
         }
       } else {
@@ -862,7 +874,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
             this.ocrA = this.nextOcrA;
             this.ocrB = this.nextOcrB;
             this.ocrC = this.nextOcrC;
-            ({ ocrA, ocrB, ocrC, TOP } = this);
+            updated = true;
           }
         }
       }
@@ -886,13 +898,78 @@ export class AVRTimer implements InputCaptureAnalogSink {
           }
         }
       }
+      if (updated) {
+        updated = false;
+        ({ ocrA, ocrB, ocrC, TOP } = this);
+      }
       delta--;
     }
     return value & MAX;
   }
 
+  // 한 번에 센 여러 클록의 사건을 하나씩 받아야 하는 쪽이 있으면 true다.
+  // - 이 타이머 플래그 레지스터의 감시자. USI와 ADC 자동 트리거가 쓴다.
+  // - 출력 비교를 연결한 핀의 리스너와 핀 인터럽트. T0·T1 외부 클록과 ICPn도 핀 리스너다.
+  private hasEventObserver() {
+    const { cpu, config } = this;
+    if (cpu.hasFlagWatcher(config.TIFR)) {
+      return true;
+    }
+    const { gpioByPort } = cpu;
+    return (
+      (!!this.compA && !!gpioByPort[config.compPortA]?.observesPin(config.compPinA)) ||
+      (!!this.compB && !!gpioByPort[config.compPortB]?.observesPin(config.compPinB)) ||
+      (!!this.compC && !!gpioByPort[config.compPortC]?.observesPin(config.compPinC))
+    );
+  }
+
+  // Normal, CTC, 고속 PWM에서 일치와 BOTTOM 사건마다 멈추며 타이머 클록 `delta`개를 센다.
+  // 사건은 한 클록씩 셀 때와 같은 횟수와 순서로 낸다. 토글과 플래그를 줄이지 않는다.
+  // TCNTn은 사건마다 그 클록의 값으로 먼저 쓴다.
+  // 리스너가 TCNTn을 쓰면 남은 클록을 버린다. `count()`가 쓴 값을 반영한다.
+  private countEvents(value: number, delta: number) {
+    while (delta > 0 && !this.tcntUpdated) {
+      const { TOP, ocrA, ocrB, ocrC } = this;
+      if (value > TOP) {
+        // countAcrossBottom과 같은 정책으로 첫 클록에 감긴다.
+        const prev = value;
+        value = this.tcnt = (value + 1) % (TOP + 1);
+        this.compareMatch(-1, value, 1);
+        this.reachBottom(prev);
+        delta--;
+        continue;
+      }
+      // 다음 사건까지의 클록 수. TOP에서 0으로 감기는 클록이 BOTTOM 사건이다.
+      // TOP보다 큰 OCRnx는 감기는 클록보다 멀어 고르지 않는다.
+      let step = TOP - value + 1;
+      if (ocrA > value && ocrA - value < step) {
+        step = ocrA - value;
+      }
+      if (ocrB > value && ocrB - value < step) {
+        step = ocrB - value;
+      }
+      if (this.hasOCRC && ocrC > value && ocrC - value < step) {
+        step = ocrC - value;
+      }
+      if (step > delta) {
+        this.tcnt = value + delta;
+        return;
+      }
+      delta -= step;
+      if (value + step > TOP) {
+        value = this.tcnt = 0;
+        this.compareMatch(-1, 0, 1);
+        this.reachBottom(TOP);
+      } else {
+        value = this.tcnt = value + step;
+        this.compareMatch(value - 1, value, 1);
+      }
+    }
+  }
+
   // Normal, CTC, 고속 PWM에서 타이머 클록 `delta`개를 세고 TCNTn을 바꾼다.
   // 클록마다 돌지 않고 산술로 센다. 최종 상태는 한 클록씩 센 것과 같다.
+  // 사건을 관찰하는 쪽이 없을 때만 쓴다. 토글은 홀짝으로 줄이고 플래그는 한 번만 세운다.
   // 일치는 TCNTn이 OCRnx 값에 닿을 때만 난다. TOP보다 큰 OCRnx는 일치하지 않는다(16.9.2).
   // `count()`가 BOTTOM에 닿지 않는 경우를 먼저 처리하고 부른다.
   private countUp(value: number, delta: number) {
@@ -961,16 +1038,26 @@ export class AVRTimer implements InputCaptureAnalogSink {
 
   // TCNTn이 `after`보다 크고 `upTo` 이하인 값을 `times`번씩 지났을 때의 비교 일치다.
   // 토글은 횟수의 홀짝만 남는다. set·clear는 몇 번이든 한 번과 같다.
+  // 일치는 OCRnx 값이 작은 채널부터 낸다. 값이 같으면 A, B, C 순서다. 한 클록씩 셀 때의 순서다.
   private compareMatch(after: number, upTo: number, times: number) {
     const { ocrA, ocrB, ocrC } = this;
-    if (ocrA > after && ocrA <= upTo) {
-      this.matchChannel(this.OCFA, this.compA, 'A', times);
-    }
-    if (ocrB > after && ocrB <= upTo) {
-      this.matchChannel(this.OCFB, this.compB, 'B', times);
-    }
-    if (this.hasOCRC && ocrC > after && ocrC <= upTo) {
-      this.matchChannel(this.OCFC, this.compC, 'C', times);
+    let a = ocrA > after && ocrA <= upTo;
+    let b = ocrB > after && ocrB <= upTo;
+    let c = this.hasOCRC && ocrC > after && ocrC <= upTo;
+    while (a || b || c) {
+      const next = Math.min(a ? ocrA : upTo, b ? ocrB : upTo, c ? ocrC : upTo);
+      if (a && ocrA === next) {
+        a = false;
+        this.matchChannel(this.OCFA, this.compA, 'A', times);
+      }
+      if (b && ocrB === next) {
+        b = false;
+        this.matchChannel(this.OCFB, this.compB, 'B', times);
+      }
+      if (c && ocrC === next) {
+        c = false;
+        this.matchChannel(this.OCFC, this.compC, 'C', times);
+      }
     }
   }
 
@@ -993,12 +1080,15 @@ export class AVRTimer implements InputCaptureAnalogSink {
   private reachBottom(prev: number) {
     const { TOP } = this;
     if (this.timerMode === FastPWM) {
-      const { compA, compB } = this;
+      const { compA, compB, compC } = this;
       if (compA) {
         this.updateCompPin(compA, 'A', true);
       }
       if (compB) {
         this.updateCompPin(compB, 'B', true);
+      }
+      if (compC) {
+        this.updateCompPin(compC, 'C', true);
       }
     }
 

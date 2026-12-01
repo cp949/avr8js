@@ -990,6 +990,16 @@ export class CPU {
     return this.addFlagWatcher(flagRegister, { mask: flagMask, listener, everySet: true });
   }
 
+  /**
+   * `flagRegister`에 `watchInterruptFlag`나 `watchInterruptFlagSet` 감시자가 있으면 true다.
+   * 타이머가 한 번에 센 여러 클록의 플래그 사건을 하나씩 낼지 정할 때 쓴다.
+   *
+   * @internal
+   */
+  hasFlagWatcher(flagRegister: u16): boolean {
+    return this.watchedRegisters[flagRegister] !== 0;
+  }
+
   private addFlagWatcher(flagRegister: u16, entry: FlagWatcher) {
     this.flagWatchers[flagRegister] = [...(this.flagWatchers[flagRegister] ?? []), entry];
     this.updateWatchedRegister(flagRegister);

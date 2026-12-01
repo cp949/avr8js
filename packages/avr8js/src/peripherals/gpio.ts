@@ -354,6 +354,30 @@ export class AVRIOPort {
   }
 
   /**
+   * 핀의 출력 변화를 알림이나 인터럽트 플래그로 관찰하는 쪽이 있으면 true다.
+   *
+   * - `addListener` 리스너, 그 핀의 `addPinEdgeListener` 리스너
+   * - 그 핀의 INTn. EICRn·EIMSK 설정과 상관없이 관찰로 본다.
+   * - PCMSKn에서 켠 핀 변화 인터럽트
+   *
+   * 타이머가 한 번에 센 여러 클록의 핀 변화를 하나씩 낼지 정할 때 쓴다.
+   *
+   * @internal
+   */
+  observesPin(pin: u8): boolean {
+    const pinMask = 1 << pin;
+    if (this.listeners.length || this.listenedPins & pinMask || this.externalInts[pin]) {
+      return true;
+    }
+    const { pinChange } = this.portConfig;
+    return (
+      !!pinChange &&
+      !!(pinChange.mask & pinMask) &&
+      !!(this.cpu.data[pinChange.PCMSK] & (1 << (pin + pinChange.offset)))
+    );
+  }
+
+  /**
    * 핀의 상태를 돌려준다.
    *
    * - 출력 핀: `PinState.Low` 또는 `PinState.High`. 열린 드레인이 high를 내면 입력과 같은 값이다.
