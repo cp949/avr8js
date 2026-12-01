@@ -36,7 +36,8 @@
     "test": "vitest run",
     "test:watch": "vitest watch",
     "benchmark:prepare": "tsx benchmark/convert-instructions.ts",
-    "benchmark": "tsx benchmark/index.ts",
+    "benchmark:check": "pnpm benchmark:prepare && tsc -p benchmark/tsconfig.json && tsx --test benchmark/instructions.spec.ts",
+    "benchmark": "pnpm benchmark:check && tsx benchmark/index.ts",
     "clean": "rimraf dist",
     "prepack": "pnpm build"
   },
@@ -46,6 +47,7 @@
     "rimraf": "6.1.4",
     "tsx": "4.23.15",
     "typescript": "7.0.2",
+    "typescript-parser": "npm:typescript@5.9.3",
     "vitest": "5.1.2"
   },
   "publishConfig": {

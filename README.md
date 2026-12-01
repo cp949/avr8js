@@ -61,7 +61,8 @@ pnpm check:package
 - `pnpm verify`: lint, 포맷 검사, 타입 검사, 테스트, 빌드를 실행한다.
 - `pnpm check:package`: 배포 tarball을 설치해 진입점과 공개 타입을 확인한다.
 - `pnpm test`: 라이브러리와 데모 테스트를 실행한다. `pnpm test:watch`는 워치 모드다.
-- `pnpm benchmark:prepare`와 `pnpm benchmark`: 명령어 실행 벤치마크를 실행한다.
+- `pnpm benchmark:check`는 `instruction.ts`에서 비교 경로를 생성한다. 모든 opcode의 디코드와 대표 명령의 실행 결과를 대조한다.
+- `pnpm benchmark`는 같은 검사를 통과한 뒤 라이브러리의 인라인 switch, 객체의 함수 조회, `Uint16Array`와 switch의 함수 호출을 비교한다. 측정 입력은 `0x8088`(LDY)이다.
 
 브라우저 검사는 [추가 검증](docs/agents/extra-checks.md)을, 배포는 [배포 문서](docs/release.md)를 따른다. 기여 절차는 [CONTRIBUTING.md](CONTRIBUTING.md)에 있다.
 

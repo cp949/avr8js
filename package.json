@@ -16,6 +16,7 @@
     "verify": "pnpm lint && pnpm format:check && turbo run check-types test build",
     "clean": "turbo run clean",
     "benchmark:prepare": "pnpm --filter @cp949/avr8js benchmark:prepare",
+    "benchmark:check": "pnpm --filter @cp949/avr8js benchmark:check",
     "benchmark": "pnpm --filter @cp949/avr8js benchmark",
     "check:package": "node scripts/check-package.mjs",
     "changeset": "changeset",
