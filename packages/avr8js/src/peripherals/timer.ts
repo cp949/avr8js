@@ -257,6 +257,8 @@ export class AVRTimer implements InputCaptureAnalogSink {
   private tcntWritten = false;
   private tcntOverride = false;
   private tcntPrev: u16 = 0;
+  // TCNTn에 0을 쓰면 다음 클록의 OCRnx=0 스파이크 clear를 막는다(15.5.2).
+  private spikeBlocked = false;
   private countingUp = true;
   // 핀 덮어쓰기의 소유자. 채널마다 다른 객체다.
   private readonly ownerA = {};
@@ -548,6 +550,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
     this.tcntWritten = false;
     this.tcntOverride = false;
     this.tcntPrev = 0;
+    this.spikeBlocked = false;
     this.countingUp = true;
     this.compA = 0;
     this.compB = 0;
@@ -763,7 +766,8 @@ export class AVRTimer implements InputCaptureAnalogSink {
           const end = val + counterDelta;
           if (end <= this.TOP) {
             this.tcnt = end;
-            left = this.compareMatch(val, end, 1);
+            // 0에서 세지 않으면 스파이크가 끝나는 TCNTn=1을 지나지 않는다. 스파이크 검사를 건너뛴다.
+            left = val ? this.matchRange(val, end, 1) : this.compareMatch(val, end, 1);
           } else if (counterDelta > 1 && this.hasEventObserver()) {
             left = this.countEvents(val, counterDelta);
           } else {
@@ -815,6 +819,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
   // TCNTn에 쓴 값을 바로 반영한다. 쓴 사이클에 오는 타이머 클록은 세지 않는다(15.4).
   // - 15.5.2는 쓰기 다음 타이머 클록의 비교 일치를 막는다. 실물의 그 일치는 쓴 값과 OCRnx의 일치다.
   // - 모델은 TCNTn이 OCRnx에 닿는 클록에 일치를 내므로 쓴 값의 일치를 내지 않는다. 따로 막지 않는다.
+  // - 예외는 BOTTOM 다음 클록에 끝나는 OCRnx=0 스파이크다. 0을 쓰면 `spikeBlocked`로 막는다.
   // - 쓴 사이클은 쓰기 훅이 불린 `cpu.cycles`다. 2사이클 저장 명령은 첫 사이클이다.
   private writeCounter(value: u16) {
     this.tcntPrev = this.tcnt;
@@ -830,6 +835,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
     }
     this.tcntWritten = true;
     this.tcntOverride = this.clock.ticksAt(this.cpu.cycles + 1);
+    this.spikeBlocked = value === 0;
   }
 
   // 쓴 사이클의 타이머 클록이다. CPU 쓰기가 카운트와 비교 일치를 덮어쓴다(15.4, 15.5.2).
@@ -847,7 +853,10 @@ export class AVRTimer implements InputCaptureAnalogSink {
       return;
     }
     if (prev >= TOP) {
+      // 쓴 0에서 세는 다음 클록의 스파이크 clear는 계속 막는다.
+      const blocked = this.spikeBlocked;
       this.reachBottom(prev);
+      this.spikeBlocked = blocked;
     }
   }
 
@@ -1029,6 +1038,10 @@ export class AVRTimer implements InputCaptureAnalogSink {
         if (this.hasOCRC && ocrC > value && ocrC - value < step) {
           step = ocrC - value;
         }
+        // 고속 PWM의 OCRnx=0 스파이크가 끝나는 TCNTn=1도 사건이다.
+        if (!value && step > 1 && this.timerMode === FastPWM && this.hasSpike()) {
+          step = 1;
+        }
         if (step > delta) {
           this.tcnt = value + delta;
           return 0;
@@ -1120,10 +1133,36 @@ export class AVRTimer implements InputCaptureAnalogSink {
   }
 
   // TCNTn이 `after`보다 크고 `upTo` 이하인 값을 `times`번씩 지났을 때의 비교 일치다.
+  // 리스너가 TCNTn을 쓰면 그 값의 사건까지만 내고 `upTo`까지 남은 클록 수를 돌려준다. 아니면 0이다.
+  // 명령마다 지나는 경로라 V8이 인라인하도록 작게 둔다. 스파이크는 `compareMatchSpike`가 처리한다.
+  private compareMatch(after: number, upTo: number, times: number) {
+    return after < 1 && upTo >= 1 && this.timerMode === FastPWM && this.hasSpike()
+      ? this.compareMatchSpike(after, upTo, times)
+      : this.matchRange(after, upTo, times);
+  }
+
+  // 고속 PWM의 OCRnx=0 스파이크를 TCNTn이 1이 되는 클록의 일치 뒤에 끝낸다.
+  private compareMatchSpike(after: number, upTo: number, times: number) {
+    const tcnt = this.tcnt;
+    const left = this.matchRange(after, 1, times);
+    if (this.tcntWritten) {
+      return left + upTo - 1;
+    }
+    if (times === 1) {
+      this.tcnt = 1;
+    }
+    this.endSpike();
+    if (this.tcntWritten) {
+      return upTo - 1;
+    }
+    this.tcnt = tcnt;
+    return this.matchRange(1, upTo, times);
+  }
+
+  // `compareMatch`의 일치 처리다. 스파이크는 보지 않는다.
   // 토글은 횟수의 홀짝만 남는다. set·clear는 몇 번이든 한 번과 같다.
   // 일치는 OCRnx 값이 작은 채널부터 낸다. 값이 같으면 A, B, C 순서다. 한 클록씩 셀 때의 순서다.
-  // 리스너가 TCNTn을 쓰면 그 값의 사건까지만 내고 `upTo`까지 남은 클록 수를 돌려준다. 아니면 0이다.
-  private compareMatch(after: number, upTo: number, times: number) {
+  private matchRange(after: number, upTo: number, times: number) {
     const { ocrA, ocrB, ocrC } = this;
     let a = ocrA > after && ocrA <= upTo;
     let b = ocrB > after && ocrB <= upTo;
@@ -1160,6 +1199,34 @@ export class AVRTimer implements InputCaptureAnalogSink {
     return 0;
   }
 
+  // 고속 PWM에서 COMnx가 set·clear이고 OCRnx가 0인 채널이 있으면 true다.
+  private hasSpike() {
+    return (
+      (this.compA > 1 && !this.ocrA) ||
+      (this.compB > 1 && !this.ocrB) ||
+      (this.compC > 1 && !this.ocrC)
+    );
+  }
+
+  // OCRnx=0의 좁은 스파이크를 끝낸다(15.7.3, 16.9.3). 비반전 출력은 BOTTOM 클록에 set한 핀을 clear한다.
+  // 모델의 일치는 TCNTn이 OCRnx에 닿는 클록이라 BOTTOM 클록의 set과 겹친다. 그래서 다음 클록에 처리한다.
+  private endSpike() {
+    if (this.spikeBlocked) {
+      this.spikeBlocked = false;
+      return;
+    }
+    const { compA, compB, compC } = this;
+    if (compA > 1 && !this.ocrA) {
+      this.updateCompA(compA === 3 ? PinOverrideMode.Set : PinOverrideMode.Clear);
+    }
+    if (compB > 1 && !this.ocrB) {
+      this.updateCompB(compB === 3 ? PinOverrideMode.Set : PinOverrideMode.Clear);
+    }
+    if (compC > 1 && !this.ocrC) {
+      this.updateCompC(compC === 3 ? PinOverrideMode.Set : PinOverrideMode.Clear);
+    }
+  }
+
   private matchChannel(
     flag: AVRInterruptConfig,
     comp: CompBitsValue,
@@ -1178,6 +1245,10 @@ export class AVRTimer implements InputCaptureAnalogSink {
   // TCNTn이 0으로 감기는 클록의 사건이다. `prev`는 감기기 전의 TCNTn이다.
   private reachBottom(prev: number) {
     const { TOP } = this;
+    // 감겨서 닿은 0이라 다음 클록의 스파이크 clear를 막지 않는다. 같은 클록의 리스너 쓰기는 남긴다.
+    if (!this.tcntWritten) {
+      this.spikeBlocked = false;
+    }
     if (this.timerMode === FastPWM) {
       const { compA, compB, compC } = this;
       if (compA) {
@@ -1248,8 +1319,15 @@ export class AVRTimer implements InputCaptureAnalogSink {
       case FastPWM:
         if (compValue === 1) {
           newValue = bottom ? PinOverrideMode.None : PinOverrideMode.Toggle;
+        } else if (bottom) {
+          newValue = invertingMode ? PinOverrideMode.Clear : PinOverrideMode.Set;
         } else {
-          newValue = invertingMode !== bottom ? PinOverrideMode.Set : PinOverrideMode.Clear;
+          // OCRnx=TOP이면 일치를 무시하고 BOTTOM의 set·clear만 한다(Table 15-3 주석, 16.9.3).
+          // OCRnx=0은 `endSpike`가 BOTTOM 다음 클록에 바꾼다.
+          const ocr = pinName === 'A' ? this.ocrA : pinName === 'B' ? this.ocrB : this.ocrC;
+          if (ocr && ocr !== this.TOP) {
+            newValue = invertingMode ? PinOverrideMode.Set : PinOverrideMode.Clear;
+          }
         }
         break;
 
