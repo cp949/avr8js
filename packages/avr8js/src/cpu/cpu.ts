@@ -11,6 +11,7 @@
 import { AVRIOPort } from '../peripherals/gpio';
 import type { PowerReductionBit } from '../peripherals/power-reduction';
 import { i16, u16, u32, u8 } from '../types';
+import { ClockEventQueue } from './clock-event-queue';
 import { avrInterrupt } from './interrupt';
 
 /** PRR 레지스터마다 8비트씩 두는 정지 마스크의 자리 수. 3개면 비트 31을 써서 부호가 생긴다. */
@@ -234,14 +235,6 @@ function findBootStart(
   return flashWords - bootWords;
 }
 
-interface AVRClockEventEntry {
-  // 멈춘 목록에 있는 동안은 남은 사이클이다.
-  cycles: number;
-  callback: AVRClockEventCallback;
-  domain: number;
-  next: AVRClockEventEntry | null;
-}
-
 export class CPU {
   readonly data: Uint8Array = new Uint8Array(checkOptions(this.progMem, this.options));
   readonly data16: Uint16Array = new Uint16Array(this.data.buffer);
@@ -263,8 +256,7 @@ export class CPU {
   private readonly watchedRegisters = new Uint8Array(this.data.length);
   // oxlint-disable-next-line unicorn/no-new-array -- 인터럽트 인덱스용 길이를 확보한다.
   private readonly pendingInterrupts: (AVRInterruptConfig | null)[] = new Array(MAX_INTERRUPTS);
-  private nextClockEvent: AVRClockEventEntry | null = null;
-  private readonly clockEventPool: AVRClockEventEntry[] = []; // helps avoid garbage collection
+  private readonly clockEvents = new ClockEventQueue();
 
   /**
    * Whether the program counter (PC) can address 22 bits (the default is 16)
@@ -404,9 +396,6 @@ export class CPU {
    */
   clockPrescaler = 1;
 
-  // 멈춘 영역의 이벤트다. 배열 순서가 실행 순서다.
-  private readonly stoppedEvents: AVRClockEventEntry[] = [];
-
   // 이번 슬립에서 CPU를 깨우는 벡터다. 없으면 모든 인터럽트가 깨운다.
   private wakeUpVectors: ReadonlyArray<u8> | undefined;
   // 이번 슬립의 기동 시간(발진기 클록)과 기동 중인지 여부
@@ -498,7 +487,7 @@ export class CPU {
     this.interruptDelay = false;
     this.nextInterrupt = -1;
     this.maxInterrupt = 0;
-    this.nextClockEvent = null;
+    this.clockEvents.discardScheduled();
     // 포트는 리셋과 동시에 입력이 된다. 다른 주변장치가 출력 덮어쓰기를 풀기 전에 초기화한다.
     for (const port of this.gpioPorts) {
       port.reset();
@@ -555,21 +544,7 @@ export class CPU {
   // 되돌리지 않는다. 명령 경로에 비교를 더하지 않으려고 tick()의 클록 이벤트를 쓴다.
   private restoreResetVectorOnTick() {
     this.interruptDelay = true;
-    if (this.nextClockEvent?.callback === this.restoreResetVector) {
-      return;
-    }
-    // tick()은 이벤트를 하나씩 처리한다. 다음 tick()에서 실행하도록 맨 앞에 둔다.
-    const entry = this.clockEventPool.pop() ?? {
-      cycles: 0,
-      callback: this.restoreResetVector,
-      domain: ClockDomain.Always,
-      next: null,
-    };
-    entry.cycles = this.cycles;
-    entry.callback = this.restoreResetVector;
-    entry.domain = ClockDomain.Always;
-    entry.next = this.nextClockEvent;
-    this.nextClockEvent = entry;
+    this.clockEvents.scheduleImmediate(this.restoreResetVector, this.cycles, ClockDomain.Always);
   }
 
   private readonly restoreResetVector = () => {
@@ -577,14 +552,7 @@ export class CPU {
       this.pc = this.resetVector;
     }
     // 이 이벤트가 같은 tick()에 기한이 된 이벤트를 한 tick 늦추지 않게 하나를 이어서 처리한다.
-    const next = this.nextClockEvent;
-    if (next && next.cycles <= this.cycles) {
-      this.nextClockEvent = next.next;
-      next.callback();
-      if (this.clockEventPool.length < 10) {
-        this.clockEventPool.push(next);
-      }
-    }
+    this.clockEvents.runNextDue(this.cycles);
   };
 
   /**
@@ -776,10 +744,10 @@ export class CPU {
    * @internal
    */
   skipStall() {
-    const { nextClockEvent } = this;
+    const nextCycle = this.clockEvents.nextCycle;
     let target = Math.min(this.stallUntil, this.cycles + this.stallSkipLimit);
-    if (nextClockEvent && nextClockEvent.cycles < target) {
-      target = nextClockEvent.cycles;
+    if (nextCycle !== undefined && nextCycle < target) {
+      target = nextCycle;
     }
     if (target > this.cycles) {
       this.cycles = target;
@@ -897,30 +865,13 @@ export class CPU {
   }
 
   // 게이트는 멈춤과 재개가 바뀌는 전이에서만 부른다.
-  // 기한이 된 이벤트는 남겨 이 사이클의 tick()이 실행하게 한다.
   private transitionClocks(domains: number) {
     const previous = this.stoppedClocks;
     this.stoppedClocks = domains;
     const stopping = domains & ~previous;
-    const { stoppedEvents, clockGates } = this;
+    const { clockGates } = this;
     if (stopping) {
-      let before: AVRClockEventEntry | null = null;
-      let entry = this.nextClockEvent;
-      while (entry) {
-        const next: AVRClockEventEntry | null = entry.next;
-        if (entry.domain & stopping && !(entry.domain & previous) && entry.cycles > this.cycles) {
-          if (before) {
-            before.next = next;
-          } else {
-            this.nextClockEvent = next;
-          }
-          entry.cycles -= this.cycles;
-          stoppedEvents.push(entry);
-        } else {
-          before = entry;
-        }
-        entry = next;
-      }
+      this.clockEvents.pauseDomains(stopping, previous, this.cycles);
       for (const gate of clockGates) {
         if (gate.domain & stopping && !(gate.domain & previous)) {
           gate.stop();
@@ -933,19 +884,7 @@ export class CPU {
           gate.resume();
         }
       }
-      // 같은 사이클에서는 나중에 넣은 이벤트가 앞서므로 뒤에서부터 넣어 순서를 지킨다.
-      // 계속 멈추는 항목은 순서를 지켜 남긴다.
-      let kept = stoppedEvents.length;
-      for (let i = stoppedEvents.length - 1; i >= 0; i--) {
-        const entry = stoppedEvents[i];
-        if (entry.domain & domains) {
-          stoppedEvents[--kept] = entry;
-        } else {
-          entry.cycles += this.cycles;
-          this.insertClockEvent(entry);
-        }
-      }
-      stoppedEvents.splice(0, kept);
+      this.clockEvents.resumeDomains(domains, this.cycles);
     }
   }
 
@@ -1143,89 +1082,20 @@ export class CPU {
    * @internal
    */
   addDomainClockEvent(callback: AVRClockEventCallback, cycles: number, domain: number) {
-    const delay = Math.max(1, cycles);
-    cycles = this.cycles + delay;
-    const maybeEntry = this.clockEventPool.pop();
-    const entry: AVRClockEventEntry = maybeEntry ?? { cycles, callback, domain, next: null };
-    entry.cycles = cycles;
-    entry.callback = callback;
-    entry.domain = domain;
-    if (domain & this.stoppedClocks) {
-      entry.cycles = delay;
-      this.stoppedEvents.unshift(entry);
-    } else {
-      this.insertClockEvent(entry);
-    }
-    return callback;
-  }
-
-  private insertClockEvent(entry: AVRClockEventEntry) {
-    const { cycles } = entry;
-    let { nextClockEvent: clockEvent } = this;
-    let lastItem = null;
-    while (clockEvent && clockEvent.cycles < cycles) {
-      lastItem = clockEvent;
-      clockEvent = clockEvent.next;
-    }
-    if (lastItem) {
-      lastItem.next = entry;
-      entry.next = clockEvent;
-    } else {
-      this.nextClockEvent = entry;
-      entry.next = clockEvent;
-    }
+    return this.clockEvents.schedule(callback, cycles, domain, this.cycles, this.stoppedClocks);
   }
 
   updateClockEvent(callback: AVRClockEventCallback, cycles: number) {
-    const entry = this.removeClockEvent(callback);
-    if (entry) {
-      this.addDomainClockEvent(callback, cycles, entry.domain);
+    const domain = this.clockEvents.cancel(callback, this.stoppedClocks);
+    if (domain !== null) {
+      this.addDomainClockEvent(callback, cycles, domain);
       return true;
     }
     return false;
   }
 
   clearClockEvent(callback: AVRClockEventCallback) {
-    return !!this.removeClockEvent(callback);
-  }
-
-  // 뺀 항목을 돌려준다. 풀에 넣은 항목이라 다음 예약 전에 값을 읽어야 한다.
-  private removeClockEvent(callback: AVRClockEventCallback) {
-    let { nextClockEvent: clockEvent } = this;
-    let lastItem = null;
-    while (clockEvent) {
-      if (clockEvent.callback === callback) {
-        if (lastItem) {
-          lastItem.next = clockEvent.next;
-        } else {
-          this.nextClockEvent = clockEvent.next;
-        }
-        this.releaseClockEvent(clockEvent);
-        return clockEvent;
-      }
-      lastItem = clockEvent;
-      clockEvent = clockEvent.next;
-    }
-    return this.stoppedClocks ? this.removeStoppedEvent(callback) : null;
-  }
-
-  private removeStoppedEvent(callback: AVRClockEventCallback) {
-    const { stoppedEvents } = this;
-    for (let i = 0; i < stoppedEvents.length; i++) {
-      const entry = stoppedEvents[i];
-      if (entry.callback === callback) {
-        stoppedEvents.splice(i, 1);
-        this.releaseClockEvent(entry);
-        return entry;
-      }
-    }
-    return null;
-  }
-
-  private releaseClockEvent(entry: AVRClockEventEntry) {
-    if (this.clockEventPool.length < 10) {
-      this.clockEventPool.push(entry);
-    }
+    return this.clockEvents.cancel(callback, this.stoppedClocks) !== null;
   }
 
   tick() {
@@ -1234,14 +1104,7 @@ export class CPU {
       this.endSleep();
     }
 
-    const { nextClockEvent } = this;
-    if (nextClockEvent && nextClockEvent.cycles <= this.cycles) {
-      this.nextClockEvent = nextClockEvent.next;
-      nextClockEvent.callback();
-      if (this.clockEventPool.length < 10) {
-        this.clockEventPool.push(nextClockEvent);
-      }
-    }
+    this.clockEvents.runNextDue(this.cycles);
 
     const { nextInterrupt } = this;
     if (

@@ -1457,8 +1457,13 @@ describe('명령 실행 중 콜백 안의 리셋', () => {
     expect([cpu.pc, cpu.cycles]).toEqual([0, 2]);
   });
 
-  it('2워드 STS의 쓰기 훅이 리셋하면 다음 명령은 리셋 벡터에서 실행한다', () => {
+  it('STS 쓰기 훅의 리셋 뒤 첫 tick에서 PC를 복구하고 기한이 된 이벤트 하나를 실행한다', () => {
     const cpu = createCPU();
+    const eventPCs: [number, number][] = [];
+    cpu.addResetListener(() => {
+      cpu.addClockEvent(() => eventPCs.push([1, cpu.pc]), 1);
+      cpu.addClockEvent(() => eventPCs.push([2, cpu.pc]), 1);
+    });
     cpu.addWriteHook(0x3e, 0xff, () => cpu.reset());
     place(cpu, START, 'STS 0x3e, r16');
     cpu.pc = START;
@@ -1466,6 +1471,13 @@ describe('명령 실행 중 콜백 안의 리셋', () => {
     step(cpu);
 
     expect([cpu.pc, cpu.cycles]).toEqual([0, 2]);
+    expect(eventPCs).toEqual([[2, 0]]);
+
+    cpu.tick();
+    expect(eventPCs).toEqual([
+      [2, 0],
+      [1, 0],
+    ]);
   });
 
   it('2워드 LDS의 읽기 훅이 리셋하면 다음 명령은 리셋 벡터에서 실행한다', () => {
