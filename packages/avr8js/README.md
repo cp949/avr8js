@@ -91,6 +91,8 @@ while (cpu.cycles < 1_600_000) {
 
 - 잠든 CPU도 같은 루프로 실행한다. 반복 한 번이 `cpu.cycles`를 여러 사이클 옮긴다([슬립](#슬립)).
 
+IN·OUT은 I/O 주소 `0x00`~`0x3F`(데이터 주소 `0x20`~`0x5F`)만 접근한다. SBI·CBI·SBIC·SBIS는 그 아래쪽 `0x00`~`0x1F`만 접근한다. 확장 I/O(데이터 주소 `0x60` 이상)는 LDS·STS나 LD·ST로 접근한다.
+
 `SEI`·`RETI` 뒤의 인터럽트 지연, 인터럽트 진입 사이클, PC 감김 규칙은 [명령 실행과 tick의 호출 순서](https://github.com/cp949/avr8js/blob/main/docs/design/01-instruction-step.md)에 있다.
 
 ## 주변장치
@@ -619,6 +621,7 @@ console.log('9ms 이상:', cpu.cycles > 144_000);
 - `AVRPortConfig.overrideRules`는 한 핀을 둘 이상이 덮어쓸 때의 합성 규칙이다. 값은 핀의 비트 마스크다.
   - `modulatorPins`: PORT 비트가 0이면 AND, 1이면 OR이다. `atmega2560`의 PB7(OC0A·OC1C)이 해당한다.
   - `orPins`: PORT 비트와 상관없이 OR이다.
+- DDR 비트가 0이면 덮어쓰기가 핀에 나타나지 않는다. `pinState()`는 PORT 비트에 따라 `PinState.Input`이나 `PinState.InputPullUp`이다. 타이머의 출력 비교를 핀에서 보려면 펌웨어가 DDR 비트를 1로 쓴다.
 - `AVRUSI`의 3선 모드는 DO(PB1)에 USIDR bit 7을 낸다. 2선 모드의 SDA(PB0)는 USIDR bit 7이나 PORT 비트가 0이면 low이고, SCL(PB2)은 홀드 동안 low다.
 
 합성 규칙은 [핀 출력 덮어쓰기](https://github.com/cp949/avr8js/blob/main/docs/design/05-pin-override.md)에 있다.
