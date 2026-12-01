@@ -217,11 +217,14 @@ const FOCA = 1 << 7;
 const FOCB = 1 << 6;
 const FOCC = 1 << 5;
 
-/**
- * TCNTn이 `value`에서 `delta` 클록 동안 주기 `period`로 돌 때 `ocr`에 닿는 횟수.
- * `value`와 `ocr`은 주기보다 작다.
- */
+// 첫 일치까지의 거리와 그 뒤의 온전한 주기로 채널의 일치 횟수를 구한다.
 function matchCount(ocr: number, value: number, delta: number, period: number) {
+  if (ocr >= period) {
+    return 0;
+  }
+  if (period === 1) {
+    return delta;
+  }
   const first = ((ocr - value - 1 + period) % period) + 1;
   return first > delta ? 0 : Math.floor((delta - first) / period) + 1;
 }
@@ -752,28 +755,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
       if (this.tcntWritten) {
         this.countAfterWrite(counterDelta, adjacent);
       } else {
-        const val = this.tcnt;
-        const { timerMode } = this;
-        let left = 0;
-        if (timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect) {
-          left = this.phasePwmCount(val, counterDelta);
-        } else {
-          // 분주 1에서 명령마다 지나는 경로라 BOTTOM에 닿지 않는 경우를 먼저 처리한다.
-          // 이 구간은 채널마다 많아야 한 번 일치하므로 한 클록씩 셀 때와 사건이 같다.
-          // BOTTOM을 지나고 사건을 관찰하는 쪽이 있으면 사건마다 멈추며 센다.
-          // 리스너는 사건 클록의 TCNTn을 읽는다. 예외를 던지면 TCNTn은 그 사건 클록의 값으로 남고
-          // 남은 클록은 버린다. 관찰하는 쪽이 없는 산술 경로는 센 클록을 모두 반영한 값을 남긴다.
-          const end = val + counterDelta;
-          if (end <= this.TOP) {
-            this.tcnt = end;
-            // 0에서 세지 않으면 스파이크가 끝나는 TCNTn=1을 지나지 않는다. 스파이크 검사를 건너뛴다.
-            left = val ? this.matchRange(val, end, 1) : this.compareMatch(val, end, 1);
-          } else if (counterDelta > 1 && this.hasEventObserver()) {
-            left = this.countEvents(val, counterDelta);
-          } else {
-            this.countUp(val, counterDelta);
-          }
-        }
+        const left = this.countTicks(counterDelta);
         if (this.tcntWritten) {
           this.tcntOverride = adjacent;
           this.countAfterWrite(left, adjacent);
@@ -796,24 +778,29 @@ export class AVRTimer implements InputCaptureAnalogSink {
           this.overrideClock();
         }
       } else {
-        const val = this.tcnt;
-        const { timerMode } = this;
-        if (timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect) {
-          delta = this.phasePwmCount(val, delta);
-        } else if (val + delta <= this.TOP) {
-          this.tcnt = val + delta;
-          delta = this.compareMatch(val, val + delta, 1);
-        } else if (delta > 1 && this.hasEventObserver()) {
-          delta = this.countEvents(val, delta);
-        } else {
-          this.countUp(val, delta);
-          delta = 0;
-        }
+        delta = this.countTicks(delta);
       }
       if (this.tcntWritten) {
         this.tcntOverride = adjacent;
       }
     }
+  }
+
+  // 리스너가 TCNTn을 쓰면 그 클록 뒤에 남은 클록 수를 돌려준다.
+  private countTicks(delta: number) {
+    const value = this.tcnt;
+    const { timerMode } = this;
+    if (timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect) {
+      return this.phasePwmCount(value, delta);
+    }
+    // 분주 1에서 명령마다 지나는 경로에서는 BOTTOM에 닿지 않는 구간을 먼저 처리한다.
+    const end = value + delta;
+    if (end <= this.TOP) {
+      this.tcnt = end;
+      // 0에서 세지 않으면 스파이크가 끝나는 TCNTn=1을 지나지 않는다.
+      return value ? this.matchRange(value, end, 1) : this.compareMatch(value, end, 1);
+    }
+    return this.countIncreasingAcrossBottom(value, delta);
   }
 
   // TCNTn에 쓴 값을 바로 반영한다. 쓴 사이클에 오는 타이머 클록은 세지 않는다(15.4).
@@ -1011,46 +998,55 @@ export class AVRTimer implements InputCaptureAnalogSink {
     );
   }
 
-  // Normal, CTC, 고속 PWM에서 일치와 BOTTOM 사건마다 멈추며 타이머 클록 `delta`개를 센다.
-  // 사건은 한 클록씩 셀 때와 같은 횟수와 순서로 낸다. 토글과 플래그를 줄이지 않는다.
-  // TCNTn은 사건마다 그 클록의 값으로 먼저 쓴다.
-  // 리스너가 TCNTn을 쓰면 그 클록 뒤에 남은 클록 수를 돌려준다. 다 세면 0이다.
-  private countEvents(value: number, delta: number) {
+  // Normal, CTC, 고속 PWM에서 BOTTOM을 포함한 구간을 센다.
+  // 관찰자는 사건 클록의 TCNTn을 보고 같은 클록의 사건을 받은 뒤 카운트를 다시 시작할 수 있다.
+  // 관찰자가 없으면 BOTTOM에서 OCRnx 버퍼를 반영한 뒤 온전한 주기를 한꺼번에 센다.
+  private countIncreasingAcrossBottom(value: number, delta: number) {
+    const observed = delta > 1 && this.hasEventObserver();
+    const top = this.TOP;
+    if (!observed && this.timerMode !== FastPWM && value <= top) {
+      this.countImmediateWrap(value, delta, top);
+      return 0;
+    }
     while (delta > 0) {
-      const { TOP, ocrA, ocrB, ocrC } = this;
+      const { TOP } = this;
+      const untilBottom = TOP - value + 1;
       if (value > TOP) {
-        // countAcrossBottom과 같은 정책으로 첫 클록에 감긴다.
+        // 에뮬레이터 정책: TOP보다 큰 TCNTn은 첫 클록에 감기고 0부터 그 값까지를 지난다.
+        // 실물은 MAX까지 센 뒤 0으로 감긴다(16.9.2).
         const prev = value;
         value = this.tcnt = (value + 1) % (TOP + 1);
         this.compareMatch(-1, value, 1);
         this.reachBottom(prev);
         delta--;
       } else {
-        // 다음 사건까지의 클록 수. TOP에서 0으로 감기는 클록이 BOTTOM 사건이다.
-        // TOP보다 큰 OCRnx는 감기는 클록보다 멀어 고르지 않는다.
-        let step = TOP - value + 1;
-        if (ocrA > value && ocrA - value < step) {
-          step = ocrA - value;
-        }
-        if (ocrB > value && ocrB - value < step) {
-          step = ocrB - value;
-        }
-        if (this.hasOCRC && ocrC > value && ocrC - value < step) {
-          step = ocrC - value;
-        }
-        // 고속 PWM의 OCRnx=0 스파이크가 끝나는 TCNTn=1도 사건이다.
-        if (!value && step > 1 && this.timerMode === FastPWM && this.hasSpike()) {
-          step = 1;
-        }
+        const step = observed ? this.nextObservedEvent(value, untilBottom) : untilBottom;
         if (step > delta) {
           this.tcnt = value + delta;
+          if (!observed) {
+            this.compareMatch(value, this.tcnt, 1);
+          }
           return 0;
         }
         delta -= step;
-        if (value + step > TOP) {
-          value = this.tcnt = 0;
+        if (step === untilBottom) {
+          this.tcnt = 0;
+          if (!observed && value < TOP) {
+            this.compareMatch(value, TOP, 1);
+          }
           this.compareMatch(-1, 0, 1);
           this.reachBottom(TOP);
+          value = 0;
+          // TOP을 정상적으로 지난 뒤에만 온전한 주기를 묶는다.
+          if (!observed && delta && !this.tcntWritten) {
+            const period = this.TOP + 1;
+            if (delta >= period) {
+              const periods = Math.floor(delta / period);
+              delta -= periods * period;
+              this.compareMatch(-1, period - 1, periods);
+              this.reachBottom(period - 1);
+            }
+          }
         } else {
           value = this.tcnt = value + step;
           this.compareMatch(value - 1, value, 1);
@@ -1063,73 +1059,36 @@ export class AVRTimer implements InputCaptureAnalogSink {
     return 0;
   }
 
-  // Normal, CTC, 고속 PWM에서 타이머 클록 `delta`개를 세고 TCNTn을 바꾼다.
-  // 클록마다 돌지 않고 산술로 센다. 최종 상태는 한 클록씩 센 것과 같다.
-  // 사건을 관찰하는 쪽이 없을 때만 쓴다. 토글은 홀짝으로 줄이고 플래그는 한 번만 세운다.
-  // 일치는 TCNTn이 OCRnx 값에 닿을 때만 난다. TOP보다 큰 OCRnx는 일치하지 않는다(16.9.2).
-  // `count()`가 BOTTOM에 닿지 않는 경우를 먼저 처리하고 부른다.
-  private countUp(value: number, delta: number) {
-    const { TOP } = this;
-    if (this.timerMode === FastPWM || value > TOP) {
-      this.countAcrossBottom(value, delta);
-      return;
+  // BOTTOM 이전의 첫 비교 일치나 OCRnx=0 스파이크 종료에서 멈춘다.
+  private nextObservedEvent(value: number, untilBottom: number) {
+    if (!value && untilBottom > 1 && this.timerMode === FastPWM && this.hasSpike()) {
+      return 1;
     }
-    // Normal과 CTC는 OCRnx를 바로 갱신하고 BOTTOM에서 핀을 바꾸지 않는다.
-    // 감길 때마다 같은 일이 되풀이되므로 채널마다 일치 횟수만 센다.
-    const period = TOP + 1;
-    this.tcnt = (value + delta) % period;
     const { ocrA, ocrB, ocrC } = this;
-    if (ocrA <= TOP) {
-      this.matchChannel(this.OCFA, this.compA, 'A', matchCount(ocrA, value, delta, period));
+    let step = untilBottom;
+    if (ocrA > value && ocrA - value < step) {
+      step = ocrA - value;
     }
-    if (ocrB <= TOP) {
-      this.matchChannel(this.OCFB, this.compB, 'B', matchCount(ocrB, value, delta, period));
+    if (ocrB > value && ocrB - value < step) {
+      step = ocrB - value;
     }
-    if (this.hasOCRC && ocrC <= TOP) {
-      this.matchChannel(this.OCFC, this.compC, 'C', matchCount(ocrC, value, delta, period));
+    if (this.hasOCRC && ocrC > value && ocrC - value < step) {
+      step = ocrC - value;
     }
-    this.reachBottom(TOP);
+    return step;
   }
 
-  // 고속 PWM이나 TOP보다 큰 TCNTn에서 BOTTOM을 지나는 구간을 센다.
-  // - 첫 BOTTOM 전: 지나는 값에서 한 번씩 일치한다.
-  // - 첫 BOTTOM: OCRnx 버퍼를 반영한다. TOP이 OCRnA이면 주기가 바뀐다.
-  // - 그 뒤의 온전한 주기: 버퍼가 더 바뀌지 않는다. 주기 수만큼 한꺼번에 일치시킨다.
-  // TCNTn은 구간마다 사건보다 먼저 쓴다.
-  private countAcrossBottom(value: number, delta: number) {
-    while (delta > 0) {
-      const { TOP } = this;
-      if (value > TOP) {
-        // 에뮬레이터 정책: TOP보다 큰 TCNTn은 첫 클록에 (TCNTn+1) mod (TOP+1)로 감긴다.
-        // 0부터 그 값까지를 지난 것으로 본다. 실물은 MAX까지 센 뒤 0으로 감긴다(16.9.2).
-        const prev = value;
-        value = this.tcnt = (value + 1) % (TOP + 1);
-        this.compareMatch(-1, value, 1);
-        this.reachBottom(prev);
-        delta--;
-      } else if (value + delta <= TOP) {
-        this.tcnt = value + delta;
-        this.compareMatch(value, value + delta, 1);
-        return;
-      } else {
-        // OCRnx=0은 TOP에서 0으로 감기는 클록에 일치한다.
-        delta -= TOP - value + 1;
-        this.tcnt = 0;
-        this.compareMatch(value, TOP, 1);
-        this.compareMatch(-1, 0, 1);
-        this.reachBottom(TOP);
-        value = 0;
-        const period = this.TOP + 1;
-        if (delta >= period) {
-          // 주기마다 일치 뒤에 BOTTOM 사건이 온다. BOTTOM 사건은 되풀이해도 결과가 같다.
-          // 그래서 일치를 주기 수만큼 처리한 뒤 BOTTOM 사건을 한 번 처리한다.
-          const periods = Math.floor(delta / period);
-          delta -= periods * period;
-          this.compareMatch(-1, this.TOP, periods);
-          this.reachBottom(this.TOP);
-        }
-      }
+  // Normal과 CTC는 OCRnx를 즉시 반영한다. 공유 핀 설정에서도 채널 A, B, C 갱신 순서를 유지한다.
+  private countImmediateWrap(value: number, delta: number, top: number) {
+    const period = top + 1;
+    this.tcnt = top === 0 ? 0 : (value + delta) % period;
+    const { ocrA, ocrB, ocrC } = this;
+    this.matchChannel(this.OCFA, this.compA, 'A', matchCount(ocrA, value, delta, period));
+    this.matchChannel(this.OCFB, this.compB, 'B', matchCount(ocrB, value, delta, period));
+    if (this.hasOCRC) {
+      this.matchChannel(this.OCFC, this.compC, 'C', matchCount(ocrC, value, delta, period));
     }
+    this.reachBottom(top);
   }
 
   // TCNTn이 `after`보다 크고 `upTo` 이하인 값을 `times`번씩 지났을 때의 비교 일치다.

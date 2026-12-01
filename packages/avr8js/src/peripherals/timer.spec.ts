@@ -2072,6 +2072,66 @@ describe('timer', () => {
         expect(levels).toEqual([true, false, true, false, true, false]);
       });
 
+      it.each([
+        ['Normal', 0, 1],
+        ['고속 PWM', WGM00 | WGM01, 0],
+      ])(
+        '%s에서 BOTTOM 감시자가 T0 에지를 다시 만들 때 TCNT0을 유지한다',
+        (_mode, tccra, expected) => {
+          const { cpu, ports } = start({
+            timer: 0,
+            tccra,
+            wgm: 0,
+            cs: CS02 | CS01 | CS00,
+            ocra: 0,
+            tcnt: 0xff,
+          });
+          const portD = ports[1];
+          cpu.writeData(portDConfig.DDR, 0xff & ~(1 << 4));
+          const seen: number[] = [];
+          cpu.watchInterruptFlag(TIFR0, OCF0A, () => {
+            seen.push(cpu.readData(TCNT0));
+            portD.setPin(4, false);
+            portD.setPin(4, true);
+          });
+          cpu.watchInterruptFlag(TIFR0, TOV0, () => {
+            seen.push(cpu.readData(TCNT0));
+          });
+
+          portD.setPin(4, true);
+
+          expect(seen).toEqual([0, expected]);
+          expect(cpu.readData(TCNT0)).toBe(expected);
+        },
+      );
+
+      it.each([1, 2])(
+        '%i클록씩 셀 때 BOTTOM의 OCF0A 감시자가 TCNT0을 써도 같은 클록의 OCF0B와 TOV0을 알린다',
+        (step) => {
+          const { cpu } = start({ timer: 0, tccra: 0, wgm: 0, ocra: 0, tcnt: 0xff });
+          const trace: [string, number][] = [];
+          cpu.watchInterruptFlagSet(TIFR0, OCF0A, () => {
+            trace.push(['OCF0A', cpu.readData(TCNT0)]);
+            cpu.writeData(TCNT0, 4);
+          });
+          cpu.watchInterruptFlagSet(TIFR0, OCF0B, () => {
+            trace.push(['OCF0B', cpu.readData(TCNT0)]);
+          });
+          cpu.watchInterruptFlagSet(TIFR0, TOV0, () => {
+            trace.push(['TOV0', cpu.readData(TCNT0)]);
+          });
+
+          advance(cpu, 2, step);
+
+          expect(trace).toEqual([
+            ['OCF0A', 0],
+            ['OCF0B', 4],
+            ['TOV0', 4],
+          ]);
+          expect(cpu.readData(TCNT0)).toBe(4);
+        },
+      );
+
       // OC0A 리스너가 TCNT0을 읽으면 일치한 클록의 값 5를 본다. 4클록을 한 번에 세면 끝 값은 7이다.
       // 위상 정정 PWM의 COM0A1|COM0A0은 위로 셀 때의 일치에서 OC0A를 set한다.
       it.each([
@@ -2089,6 +2149,49 @@ describe('timer', () => {
           expect(seen).toEqual([5]);
         },
       );
+    });
+
+    it('관찰자 없는 CTC 일괄 계산은 공유 출력 핀을 채널 A, B 순서로 갱신한다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const portD = new AVRIOPort(cpu, portDConfig);
+      const pin = timer0Config.compPinA;
+      new AVRTimer(cpu, { ...timer0Config, compPortB: timer0Config.compPortA, compPinB: pin });
+      cpu.writeData(portDConfig.DDR, 1 << pin);
+      cpu.writeData(OCR0A, 4);
+      cpu.writeData(OCR0B, 2);
+      cpu.writeData(TCCR0A, WGM01 | COM0A1 | COM0A0 | COM0B1);
+      cpu.writeData(TCCR0B, CS00);
+      cpu.cycles = 1;
+      cpu.tick();
+
+      advance(cpu, 5, 5);
+
+      expect(cpu.readData(TIFR0)).toBe(OCF0A | OCF0B);
+      expect(portD.pinState(pin)).toBe(PinState.Low);
+    });
+
+    it('고속 PWM은 TCNT0이 TOP보다 큰 값에서 감긴 뒤 첫 정상 BOTTOM까지 따로 센다', () => {
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const portD = new AVRIOPort(cpu, portDConfig);
+      const pin = timer0Config.compPinA;
+      new AVRTimer(cpu, timer0Config);
+      new AVRTimer(cpu, { ...timer2Config, compPortA: timer0Config.compPortA, compPinA: pin });
+      cpu.writeData(portDConfig.DDR, 1 << pin);
+      cpu.writeData(OCR0A, 3);
+      cpu.writeData(TCCR0A, COM0A0 | WGM00 | WGM01);
+      cpu.writeData(TCNT0, 7);
+      cpu.writeData(TCCR0B, WGM02 | CS00);
+      cpu.writeData(timer2Config.TCCRA, COM0A1 | COM0A0);
+      cpu.writeData(TCCR2B, 0x80); // FOC2A로 공유 핀을 high로 바꾼다.
+      cpu.cycles = 1;
+      cpu.tick();
+      cpu.readData(TCNT0);
+      expect(portD.pinState(pin)).toBe(PinState.High);
+
+      cpu.cycles += 9;
+      expect(cpu.readData(TCNT0)).toBe(0);
+
+      expect(portD.pinState(pin)).toBe(PinState.Low);
     });
 
     it('Timer0 CTC에서 OCR0A=0이면 두 클록씩 세어도 클록마다 OC0A를 토글한다', () => {
