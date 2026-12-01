@@ -217,6 +217,15 @@ const FOCA = 1 << 7;
 const FOCB = 1 << 6;
 const FOCC = 1 << 5;
 
+/**
+ * TCNTn이 `value`에서 `delta` 클록 동안 주기 `period`로 돌 때 `ocr`에 닿는 횟수.
+ * `value`와 `ocr`은 주기보다 작다.
+ */
+function matchCount(ocr: number, value: number, delta: number, period: number) {
+  const first = ((ocr - value - 1 + period) % period) + 1;
+  return first > delta ? 0 : Math.floor((delta - first) / period) + 1;
+}
+
 export class AVRTimer implements InputCaptureAnalogSink {
   private readonly MAX = this.config.bits === 16 ? 0xffff : 0xff;
   private readonly powerDomain = this.cpu.powerReductionDomain(this.config.powerReduction);
@@ -341,9 +350,6 @@ export class AVRTimer implements InputCaptureAnalogSink {
       this.countingUp = true;
       this.tcntUpdated = true;
       this.clock.expediteCount();
-      if (this.clock.currentDivider) {
-        this.timerUpdated(this.tcntNext, this.tcntNext);
-      }
     });
     this.cpu.addWriteHook(config.OCRA, 0xff, (value: u8) => {
       if (this.isStopped()) {
@@ -733,48 +739,26 @@ export class AVRTimer implements InputCaptureAnalogSink {
     const counterDelta = clock.consumeElapsedTicks(external);
     if (counterDelta) {
       const val = this.tcnt;
-      const { timerMode, TOP } = this;
-      const phasePwm = timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect;
-      const newVal = phasePwm
-        ? this.phasePwmCount(val, counterDelta)
-        : (val + counterDelta) % (TOP + 1);
-      const overflow = val + counterDelta > TOP;
-      // A CPU write overrides (has priority over) all counter clear or count operations.
-      if (!this.tcntUpdated) {
-        this.tcnt = newVal;
-        if (!phasePwm) {
-          this.timerUpdated(newVal, val, overflow);
+      const { timerMode } = this;
+      if (timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect) {
+        const newVal = this.phasePwmCount(val, counterDelta);
+        if (!this.tcntUpdated) {
+          this.tcnt = newVal;
         }
-      }
-
-      if (!phasePwm) {
-        if (timerMode === FastPWM && overflow) {
-          const { compA, compB } = this;
-          if (compA) {
-            this.updateCompPin(compA, 'A', true);
-          }
-          if (compB) {
-            this.updateCompPin(compB, 'B', true);
-          }
+      } else if (!this.tcntUpdated) {
+        // 분주 1에서 명령마다 지나는 경로라 BOTTOM에 닿지 않는 경우를 먼저 처리한다.
+        // TCNTn은 핀을 바꾸기 전에 쓴다. 호스트의 GPIO 리스너가 예외를 던져도 센 클록이 남는다.
+        const end = val + counterDelta;
+        if (end <= this.TOP) {
+          this.tcnt = end;
+          this.compareMatch(val, end, 1);
+        } else {
+          this.countUp(val, counterDelta);
         }
-
-        if (this.ocrUpdateMode == OCRUpdateMode.Bottom && overflow) {
-          // OCRUpdateMode.Top only occurs in Phase Correct modes, handled by phasePwmCount()
-          this.ocrA = this.nextOcrA;
-          this.ocrB = this.nextOcrB;
-          this.ocrC = this.nextOcrC;
-        }
-
-        // OCRUpdateMode.Bottom only occurs in Phase Correct modes, handled by phasePwmCount().
-        // Thus we only handle TOVUpdateMode.Top or TOVUpdateMode.Max here.
-        if (overflow && (this.tovUpdateMode == TOVUpdateMode.Top || TOP === this.MAX)) {
-          cpu.setInterruptFlag(this.OVF);
-        }
-
-        // TOP에서 감기는 클럭이다(Figure 16-12). TOP보다 큰 값에서 감긴 것은 TOP을 지나지 않았다.
-        if (overflow && this.topValue === TopICR && val <= TOP) {
-          this.setTopCaptureFlag();
-        }
+      } else if (val + counterDelta > this.TOP) {
+        // A CPU write overrides (has priority over) all counter clear or count operations.
+        // 비교 일치는 막지만 BOTTOM 사건은 한 번 처리한다.
+        this.reachBottom(val);
       }
     }
     if (this.tcntUpdated) {
@@ -839,7 +823,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
     }
   };
 
-  private phasePwmCount(value: u16, delta: u8) {
+  private phasePwmCount(value: u16, delta: number) {
     let { ocrA, ocrB, ocrC, TOP } = this;
     const { hasOCRC, MAX, tcntUpdated } = this;
     if (!value && !TOP) {
@@ -861,6 +845,8 @@ export class AVRTimer implements InputCaptureAnalogSink {
             this.ocrA = this.nextOcrA;
             this.ocrB = this.nextOcrB;
             this.ocrC = this.nextOcrC;
+            // 남은 클록은 반영한 값으로 비교한다. 한 클록씩 셀 때와 같다.
+            ({ ocrA, ocrB, ocrC, TOP } = this);
           }
         }
       } else {
@@ -876,6 +862,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
             this.ocrA = this.nextOcrA;
             this.ocrB = this.nextOcrB;
             this.ocrC = this.nextOcrC;
+            ({ ocrA, ocrB, ocrC, TOP } = this);
           }
         }
       }
@@ -904,33 +891,133 @@ export class AVRTimer implements InputCaptureAnalogSink {
     return value & MAX;
   }
 
-  // `wrapped`는 카운터가 TOP을 지나 0으로 감겼는지다. 감겼으면 0부터 `value`까지를 모두 지났다.
-  // TOP이 0이면 감겨도 값이 그대로라 값 비교만으로는 감김을 알 수 없다.
-  // 그래서 OCRnA=0인 CTC의 클록마다 일어나는 비교 일치(16.9.2)를 놓치지 않게 따로 받는다.
-  private timerUpdated(value: number, prevValue: number, wrapped = false) {
-    const { ocrA, ocrB, ocrC, hasOCRC } = this;
-    const overflow = prevValue > value;
-    const fromBottom = overflow || wrapped;
-    if (((prevValue < ocrA || fromBottom) && value >= ocrA) || (prevValue < ocrA && overflow)) {
-      this.cpu.setInterruptFlag(this.OCFA);
-      if (this.compA) {
-        this.updateCompPin(this.compA, 'A');
+  // Normal, CTC, 고속 PWM에서 타이머 클록 `delta`개를 세고 TCNTn을 바꾼다.
+  // 클록마다 돌지 않고 산술로 센다. 최종 상태는 한 클록씩 센 것과 같다.
+  // 일치는 TCNTn이 OCRnx 값에 닿을 때만 난다. TOP보다 큰 OCRnx는 일치하지 않는다(16.9.2).
+  // `count()`가 BOTTOM에 닿지 않는 경우를 먼저 처리하고 부른다.
+  private countUp(value: number, delta: number) {
+    const { TOP } = this;
+    if (this.timerMode === FastPWM || value > TOP) {
+      this.countAcrossBottom(value, delta);
+      return;
+    }
+    // Normal과 CTC는 OCRnx를 바로 갱신하고 BOTTOM에서 핀을 바꾸지 않는다.
+    // 감길 때마다 같은 일이 되풀이되므로 채널마다 일치 횟수만 센다.
+    const period = TOP + 1;
+    this.tcnt = (value + delta) % period;
+    const { ocrA, ocrB, ocrC } = this;
+    if (ocrA <= TOP) {
+      this.matchChannel(this.OCFA, this.compA, 'A', matchCount(ocrA, value, delta, period));
+    }
+    if (ocrB <= TOP) {
+      this.matchChannel(this.OCFB, this.compB, 'B', matchCount(ocrB, value, delta, period));
+    }
+    if (this.hasOCRC && ocrC <= TOP) {
+      this.matchChannel(this.OCFC, this.compC, 'C', matchCount(ocrC, value, delta, period));
+    }
+    this.reachBottom(TOP);
+  }
+
+  // 고속 PWM이나 TOP보다 큰 TCNTn에서 BOTTOM을 지나는 구간을 센다.
+  // - 첫 BOTTOM 전: 지나는 값에서 한 번씩 일치한다.
+  // - 첫 BOTTOM: OCRnx 버퍼를 반영한다. TOP이 OCRnA이면 주기가 바뀐다.
+  // - 그 뒤의 온전한 주기: 버퍼가 더 바뀌지 않는다. 주기 수만큼 한꺼번에 일치시킨다.
+  // TCNTn은 구간마다 사건보다 먼저 쓴다.
+  private countAcrossBottom(value: number, delta: number) {
+    while (delta > 0) {
+      const { TOP } = this;
+      if (value > TOP) {
+        // 에뮬레이터 정책: TOP보다 큰 TCNTn은 첫 클록에 (TCNTn+1) mod (TOP+1)로 감긴다.
+        // 0부터 그 값까지를 지난 것으로 본다. 실물은 MAX까지 센 뒤 0으로 감긴다(16.9.2).
+        const prev = value;
+        value = this.tcnt = (value + 1) % (TOP + 1);
+        this.compareMatch(-1, value, 1);
+        this.reachBottom(prev);
+        delta--;
+      } else if (value + delta <= TOP) {
+        this.tcnt = value + delta;
+        this.compareMatch(value, value + delta, 1);
+        return;
+      } else {
+        // OCRnx=0은 TOP에서 0으로 감기는 클록에 일치한다.
+        delta -= TOP - value + 1;
+        this.tcnt = 0;
+        this.compareMatch(value, TOP, 1);
+        this.compareMatch(-1, 0, 1);
+        this.reachBottom(TOP);
+        value = 0;
+        const period = this.TOP + 1;
+        if (delta >= period) {
+          // 주기마다 일치 뒤에 BOTTOM 사건이 온다. BOTTOM 사건은 되풀이해도 결과가 같다.
+          // 그래서 일치를 주기 수만큼 처리한 뒤 BOTTOM 사건을 한 번 처리한다.
+          const periods = Math.floor(delta / period);
+          delta -= periods * period;
+          this.compareMatch(-1, this.TOP, periods);
+          this.reachBottom(this.TOP);
+        }
       }
     }
-    if (((prevValue < ocrB || fromBottom) && value >= ocrB) || (prevValue < ocrB && overflow)) {
-      this.cpu.setInterruptFlag(this.OCFB);
-      if (this.compB) {
-        this.updateCompPin(this.compB, 'B');
+  }
+
+  // TCNTn이 `after`보다 크고 `upTo` 이하인 값을 `times`번씩 지났을 때의 비교 일치다.
+  // 토글은 횟수의 홀짝만 남는다. set·clear는 몇 번이든 한 번과 같다.
+  private compareMatch(after: number, upTo: number, times: number) {
+    const { ocrA, ocrB, ocrC } = this;
+    if (ocrA > after && ocrA <= upTo) {
+      this.matchChannel(this.OCFA, this.compA, 'A', times);
+    }
+    if (ocrB > after && ocrB <= upTo) {
+      this.matchChannel(this.OCFB, this.compB, 'B', times);
+    }
+    if (this.hasOCRC && ocrC > after && ocrC <= upTo) {
+      this.matchChannel(this.OCFC, this.compC, 'C', times);
+    }
+  }
+
+  private matchChannel(
+    flag: AVRInterruptConfig,
+    comp: CompBitsValue,
+    pinName: 'A' | 'B' | 'C',
+    times: number,
+  ) {
+    if (!times) {
+      return;
+    }
+    this.cpu.setInterruptFlag(flag);
+    if (comp && (comp !== 1 || times % 2)) {
+      this.updateCompPin(comp, pinName);
+    }
+  }
+
+  // TCNTn이 0으로 감기는 클록의 사건이다. `prev`는 감기기 전의 TCNTn이다.
+  private reachBottom(prev: number) {
+    const { TOP } = this;
+    if (this.timerMode === FastPWM) {
+      const { compA, compB } = this;
+      if (compA) {
+        this.updateCompPin(compA, 'A', true);
+      }
+      if (compB) {
+        this.updateCompPin(compB, 'B', true);
       }
     }
-    if (
-      hasOCRC &&
-      (((prevValue < ocrC || fromBottom) && value >= ocrC) || (prevValue < ocrC && overflow))
-    ) {
-      this.cpu.setInterruptFlag(this.OCFC);
-      if (this.compC) {
-        this.updateCompPin(this.compC, 'C');
-      }
+
+    if (this.ocrUpdateMode == OCRUpdateMode.Bottom) {
+      // OCRUpdateMode.Top only occurs in Phase Correct modes, handled by phasePwmCount()
+      this.ocrA = this.nextOcrA;
+      this.ocrB = this.nextOcrB;
+      this.ocrC = this.nextOcrC;
+    }
+
+    // OCRUpdateMode.Bottom only occurs in Phase Correct modes, handled by phasePwmCount().
+    // Thus we only handle TOVUpdateMode.Top or TOVUpdateMode.Max here.
+    if (this.tovUpdateMode == TOVUpdateMode.Top || TOP === this.MAX) {
+      this.cpu.setInterruptFlag(this.OVF);
+    }
+
+    // TOP에서 감기는 클럭이다(Figure 16-12). TOP보다 큰 값에서 감긴 것은 TOP을 지나지 않았다.
+    if (this.topValue === TopICR && prev <= TOP) {
+      this.setTopCaptureFlag();
     }
   }
 

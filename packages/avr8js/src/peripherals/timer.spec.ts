@@ -69,6 +69,7 @@ const ICF1 = 1 << 5;
 const WGM00 = 1;
 const WGM10 = 1;
 const WGM01 = 2;
+const WGM02 = 8;
 const WGM11 = 2;
 const WGM12 = 8;
 const WGM13 = 16;
@@ -78,8 +79,14 @@ const CS02 = 4;
 const CS10 = 1;
 const CS21 = 2;
 const CS22 = 4;
+const COM0A0 = 1 << 6;
+const COM0A1 = 1 << 7;
+const COM0B0 = 1 << 4;
 const COM0B1 = 1 << 5;
 const COM1A0 = 1 << 6;
+const COM1A1 = 1 << 7;
+const COM1B0 = 1 << 4;
+const COM1B1 = 1 << 5;
 const COM1C0 = 1 << 2;
 const FOC0B = 1 << 6;
 const FOC1C = 1 << 5;
@@ -1727,6 +1734,402 @@ describe('timer', () => {
       cpu.cycles = 16;
       cpu.tick();
       expect(cpu.readData(TCNT1)).toBe(10);
+    });
+  });
+
+  /**
+   * 카운터는 지연 계산이라 `count()` 한 번이 여러 타이머 클록을 센다.
+   * 그 사이의 비교 일치, BOTTOM 사건, OCRnx 버퍼 반영은 한 클록씩 센 것과 같은 최종 상태를 만든다.
+   * - 토글은 일치 횟수의 홀짝으로 정한다. set·clear는 마지막 사건으로 정한다.
+   * - 플래그는 구간 안에 한 번 이상 일이 나면 선다.
+   * 테스트는 cpu.cycles를 직접 옮겨 한 번에 셀 클록 수를 정한다.
+   */
+  describe('여러 타이머 클록을 한 번에 셀 때', () => {
+    const timerConfigs = [timer0Config, timer1Config, timer2Config];
+
+    interface TimerSetup {
+      timer: 0 | 1 | 2;
+      tccra: number;
+      // TCCRnB의 WGM 비트. 분주 선택은 `cs`로 따로 준다. 없으면 분주 1이다.
+      wgm: number;
+      cs?: number;
+      ocra: number;
+      ocrb?: number;
+      icr?: number;
+      tcnt?: number;
+    }
+
+    // 타이머 하나와 포트 B·D를 만들고 OCnA·OCnB 핀을 출력으로 둔 뒤 타이머를 켠다.
+    // 돌려주는 시점부터 타이머 클록을 센다.
+    function start(setup: TimerSetup) {
+      const config = timerConfigs[setup.timer];
+      const cpu = new CPU(new Uint16Array(0x1000));
+      const timer = new AVRTimer(cpu, config);
+      const ports = [new AVRIOPort(cpu, portBConfig), new AVRIOPort(cpu, portDConfig)];
+      cpu.writeData(portBConfig.DDR, 0xff);
+      cpu.writeData(portDConfig.DDR, 0xff);
+      const write = (addr: number, value: number) => {
+        if (config.bits === 16) {
+          cpu.writeData(addr + 1, value >> 8);
+        }
+        cpu.writeData(addr, value & 0xff);
+      };
+      // OCRnx는 Normal 모드(즉시 갱신)에서 써서 버퍼를 거치지 않게 한다. ICRn은 TOP 모드에서만 쓸 수 있다.
+      write(config.OCRA, setup.ocra);
+      write(config.OCRB, setup.ocrb ?? 0);
+      if (setup.tcnt !== undefined) {
+        write(config.TCNT, setup.tcnt);
+      }
+      cpu.writeData(config.TCCRA, setup.tccra);
+      cpu.writeData(config.TCCRB, setup.wgm);
+      if (setup.icr !== undefined) {
+        write(config.ICR, setup.icr);
+      }
+      cpu.writeData(config.TCCRB, setup.wgm | (setup.cs ?? 1));
+      cpu.cycles = 1;
+      cpu.tick();
+      const pin = (port: number, index: number) =>
+        ports.find(({ portConfig }) => portConfig.PORT === port)!.pinState(index);
+      const outputs = () => [
+        pin(config.compPortA, config.compPinA),
+        pin(config.compPortB, config.compPinB),
+      ];
+      return { cpu, config, timer, write, outputs };
+    }
+
+    it('Timer0 CTC에서 OCR0A=0이면 두 클록씩 세어도 클록마다 OC0A를 토글한다', () => {
+      const { cpu, outputs } = start({ timer: 0, tccra: WGM01 | COM0A0, wgm: 0, ocra: 0 });
+      const levels = [];
+      for (let i = 0; i < 5; i++) {
+        cpu.cycles += 2;
+        cpu.tick();
+        levels.push(outputs()[0]);
+      }
+      expect(levels).toEqual(Array(5).fill(PinState.Low));
+      cpu.cycles += 1;
+      cpu.tick();
+      expect(outputs()[0]).toBe(PinState.High);
+    });
+
+    // 16.9.2: f_OCnA = f_clk/(2·N·(1+OCRnA))이므로 OCR0A=1이면 두 클록마다 토글한다.
+    it.each([
+      [1, [PinState.High, PinState.High, PinState.Low, PinState.Low, PinState.High]],
+      [2, [PinState.High, PinState.Low, PinState.High]],
+    ])(
+      'Timer0 CTC에서 OCR0A=1이면 %i클록씩 세어도 두 클록마다 OC0A를 토글한다',
+      (step, expected) => {
+        const { cpu, outputs } = start({ timer: 0, tccra: WGM01 | COM0A0, wgm: 0, ocra: 1 });
+        const levels = [];
+        for (let i = 0; i < expected.length; i++) {
+          cpu.cycles += step;
+          cpu.tick();
+          levels.push(outputs()[0]);
+        }
+        expect(levels).toEqual(expected);
+      },
+    );
+
+    // 16.9.2: 일치는 TCNT1이 OCR1x 값에 닿을 때 난다. CTC의 TCNT1은 TOP을 넘지 않는다.
+    it.each([
+      [1, 10, 20, 30],
+      [30, 10, 20, 30],
+      [1, 3, 10, 19],
+    ])(
+      'CTC에서 %i클록씩 세면 TOP(OCR1A=%i)보다 큰 OCR1B=%i는 %i클록 동안 일치하지 않는다',
+      (step, ocra, ocrb, cycles) => {
+        const { cpu } = start({ timer: 1, tccra: 0, wgm: WGM12, ocra, ocrb });
+        for (let i = 0; i < cycles; i += step) {
+          cpu.cycles += step;
+          cpu.tick();
+        }
+        expect(cpu.data[TIFR1] & (OCF1A | OCF1B)).toBe(OCF1A);
+      },
+    );
+
+    // 비반전 고속 PWM(COM0A1)은 BOTTOM에서 OC0A를 set하고 OCR0A=0x80 일치에서 clear한다.
+    it.each([
+      [0x17f, 0x7f, PinState.High],
+      [0x180, 0x80, PinState.Low],
+    ])(
+      'Timer0 고속 PWM에서 한 번에 %i클록을 세면 TCNT0=%i이고 마지막 사건으로 OC0A를 정한다',
+      (cycles, tcnt, level) => {
+        const { cpu, timer, outputs } = start({
+          timer: 0,
+          tccra: WGM01 | WGM00 | COM0A1,
+          wgm: 0,
+          ocra: 0x80,
+        });
+        cpu.cycles += cycles;
+        cpu.tick();
+        expect(timer.debugTCNT).toBe(tcnt);
+        expect(outputs()[0]).toBe(level);
+        expect(cpu.data[TIFR0] & (OCF0A | TOV0)).toBe(OCF0A | TOV0);
+      },
+    );
+
+    it('고속 PWM(TOP=OCR0A)은 BOTTOM에서 반영한 새 TOP으로 남은 클록을 센다', () => {
+      const { cpu, timer } = start({ timer: 0, tccra: WGM01 | WGM00, wgm: WGM02, ocra: 20 });
+      cpu.cycles += 5;
+      cpu.tick();
+      cpu.writeData(OCR0A, 8);
+      // 16클록 뒤 BOTTOM에서 TOP이 8이 된다. 이어서 9클록 주기 두 번과 3클록을 센다.
+      cpu.cycles += 16 + 9 * 2 + 3;
+      cpu.tick();
+      expect(timer.debugTCNT).toBe(3);
+    });
+
+    interface DifferentialCase extends TimerSetup {
+      name: string;
+      // 센 CPU 사이클 수
+      cycles: number;
+      // `at` 사이클 뒤 첫 경계에서 쓰는 레지스터
+      write?: { at: number; ocra?: number; ocrb?: number; icr?: number };
+    }
+
+    // Timer2의 TCCR2A·TCCR2B 비트 배치는 Timer0과 같다.
+    const differentialCases: DifferentialCase[] = [
+      {
+        name: 'Timer0 Normal',
+        timer: 0,
+        tccra: COM0A0 | COM0B0,
+        wgm: 0,
+        ocra: 0,
+        ocrb: 0x80,
+        cycles: 600,
+      },
+      {
+        name: 'Timer0 CTC, TOP=0',
+        timer: 0,
+        tccra: WGM01 | COM0A0 | COM0B0,
+        wgm: 0,
+        ocra: 0,
+        ocrb: 0,
+        cycles: 40,
+      },
+      {
+        name: 'Timer0 CTC, TOP=1, OCR0B>TOP',
+        timer: 0,
+        tccra: WGM01 | COM0A0 | COM0B0,
+        wgm: 0,
+        ocra: 1,
+        ocrb: 5,
+        cycles: 40,
+      },
+      {
+        name: 'Timer0 CTC, OCR0B=TOP set, OCR0A 쓰기',
+        timer: 0,
+        tccra: WGM01 | COM0A0 | COM0B1 | COM0B0,
+        wgm: 0,
+        ocra: 10,
+        ocrb: 10,
+        cycles: 120,
+        write: { at: 50, ocra: 6, ocrb: 3 },
+      },
+      {
+        name: 'Timer0 고속 PWM, 비반전 A·반전 B, OCR 버퍼',
+        timer: 0,
+        tccra: WGM01 | WGM00 | COM0A1 | COM0B1 | COM0B0,
+        wgm: 0,
+        ocra: 0x80,
+        ocrb: 0x10,
+        cycles: 800,
+        write: { at: 300, ocra: 0x20, ocrb: 0xff },
+      },
+      {
+        name: 'Timer0 고속 PWM(TOP=OCR0A), A 토글, TOP 버퍼',
+        timer: 0,
+        tccra: WGM01 | WGM00 | COM0A0 | COM0B1,
+        wgm: WGM02,
+        ocra: 20,
+        ocrb: 5,
+        cycles: 200,
+        write: { at: 30, ocra: 8, ocrb: 30 },
+      },
+      {
+        name: 'Timer0 고속 PWM, OCR0B=0 비반전',
+        timer: 0,
+        tccra: WGM01 | WGM00 | COM0B1,
+        wgm: 0,
+        ocra: 0x40,
+        ocrb: 0,
+        cycles: 600,
+      },
+      {
+        name: 'Timer0 위상 정정 PWM',
+        timer: 0,
+        tccra: WGM00 | COM0A1 | COM0B1 | COM0B0,
+        wgm: 0,
+        ocra: 0x40,
+        ocrb: 0xff,
+        cycles: 1100,
+        write: { at: 600, ocra: 0x10 },
+      },
+      {
+        name: 'Timer0 위상 정정 PWM(TOP=OCR0A), A 토글',
+        timer: 0,
+        tccra: WGM00 | COM0A0 | COM0B1,
+        wgm: WGM02,
+        ocra: 30,
+        ocrb: 10,
+        cycles: 300,
+        write: { at: 100, ocra: 12, ocrb: 40 },
+      },
+      {
+        name: 'Timer1 CTC(TOP=OCR1A), OCR1B>TOP',
+        timer: 1,
+        tccra: COM1A0 | COM1B0,
+        wgm: WGM12,
+        ocra: 10,
+        ocrb: 20,
+        cycles: 100,
+      },
+      {
+        name: 'Timer1 CTC(TOP=OCR1A), 분주 8',
+        timer: 1,
+        tccra: COM1A0 | COM1B0,
+        wgm: WGM12,
+        cs: 2,
+        ocra: 3,
+        ocrb: 10,
+        cycles: 400,
+      },
+      {
+        name: 'Timer1 CTC(TOP=ICR1), OCR1A=0 set',
+        timer: 1,
+        tccra: COM1A1 | COM1A0 | COM1B0,
+        wgm: WGM13 | WGM12,
+        icr: 15,
+        ocra: 0,
+        ocrb: 15,
+        cycles: 100,
+        write: { at: 40, icr: 25 },
+      },
+      {
+        name: 'Timer1 고속 PWM(TOP=ICR1), OCR1B>TOP',
+        timer: 1,
+        tccra: WGM11 | COM1A1 | COM1B1,
+        wgm: WGM13 | WGM12,
+        icr: 50,
+        ocra: 25,
+        ocrb: 60,
+        cycles: 300,
+        write: { at: 120, icr: 70 },
+      },
+      {
+        name: 'Timer1 고속 PWM(TOP=OCR1A), A 토글, TOP 버퍼',
+        timer: 1,
+        tccra: WGM11 | WGM10 | COM1A0 | COM1B1,
+        wgm: WGM13 | WGM12,
+        ocra: 40,
+        ocrb: 1,
+        cycles: 300,
+        write: { at: 60, ocra: 10 },
+      },
+      {
+        name: 'Timer1 8비트 고속 PWM, OCR1A=TOP',
+        timer: 1,
+        tccra: WGM10 | COM1A1 | COM1B1,
+        wgm: WGM12,
+        ocra: 0xff,
+        ocrb: 0,
+        cycles: 700,
+      },
+      {
+        name: 'Timer1 위상·주파수 정정 PWM(TOP=ICR1)',
+        timer: 1,
+        tccra: COM1A1 | COM1B1 | COM1B0,
+        wgm: WGM13,
+        icr: 20,
+        ocra: 5,
+        ocrb: 20,
+        cycles: 200,
+        write: { at: 50, ocra: 15 },
+      },
+      {
+        name: 'Timer1 위상·주파수 정정 PWM(TOP=OCR1A), A 토글',
+        timer: 1,
+        tccra: WGM10 | COM1A0 | COM1B1,
+        wgm: WGM13,
+        ocra: 25,
+        ocrb: 0,
+        cycles: 200,
+      },
+      {
+        name: 'Timer1 위상 정정 PWM(TOP=ICR1)',
+        timer: 1,
+        tccra: WGM11 | COM1A1 | COM1B1,
+        wgm: WGM13,
+        icr: 30,
+        ocra: 30,
+        ocrb: 1,
+        cycles: 200,
+      },
+      {
+        name: 'Timer1 Normal, 0xFFFF에서 감김',
+        timer: 1,
+        tccra: COM1A0 | COM1B1 | COM1B0,
+        wgm: 0,
+        tcnt: 0xffe0,
+        ocra: 0,
+        ocrb: 0xffff,
+        cycles: 100,
+      },
+      {
+        name: 'Timer2 CTC, TOP=0',
+        timer: 2,
+        tccra: WGM01 | COM0A0 | COM0B0,
+        wgm: 0,
+        ocra: 0,
+        ocrb: 0,
+        cycles: 40,
+      },
+      {
+        name: 'Timer2 고속 PWM(TOP=OCR2A)',
+        timer: 2,
+        tccra: WGM01 | WGM00 | COM0A0 | COM0B1,
+        wgm: WGM02,
+        ocra: 3,
+        ocrb: 2,
+        cycles: 60,
+      },
+    ];
+
+    // 경계(`boundary` 사이클의 배수)마다 TCNT, 플래그, OC 핀을 기록하고 플래그를 지운다.
+    // 경계 사이는 `step` 사이클씩 tick한다.
+    function trace(c: DifferentialCase, boundary: number, step: number) {
+      const { cpu, config, timer, write, outputs } = start(c);
+      const origin = cpu.cycles;
+      const writeAt = c.write ? Math.ceil(c.write.at / boundary) * boundary : -1;
+      const snapshots = [];
+      for (let done = 0; done < c.cycles;) {
+        done = Math.min(done + boundary, c.cycles);
+        while (cpu.cycles < origin + done) {
+          cpu.cycles = Math.min(cpu.cycles + step, origin + done);
+          cpu.tick();
+        }
+        const flags = cpu.data[config.TIFR];
+        snapshots.push({ done, tcnt: timer.debugTCNT, flags, outputs: outputs() });
+        cpu.writeData(config.TIFR, flags);
+        if (c.write && done === writeAt) {
+          const { ocra, ocrb, icr } = c.write;
+          if (icr !== undefined) {
+            write(config.ICR, icr);
+          }
+          if (ocra !== undefined) {
+            write(config.OCRA, ocra);
+          }
+          if (ocrb !== undefined) {
+            write(config.OCRB, ocrb);
+          }
+        }
+      }
+      return snapshots;
+    }
+
+    describe.each(differentialCases)('$name', (c) => {
+      it.each([2, 3, 7, 64, 1000])('%i사이클씩 세어도 경계마다 한 사이클씩 센 상태와 같다', (k) => {
+        expect(trace(c, k, k)).toEqual(trace(c, k, 1));
+      });
     });
   });
 });
