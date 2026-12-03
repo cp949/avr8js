@@ -2359,12 +2359,13 @@ describe('timer', () => {
       });
 
       it.each([
-        [253, 1, 0, TOV0],
-        [254, 1, OCF0A | TOV0, OCF0A | TOV0],
-        [253, 2, TOV0, TOV0],
+        [253, 255, 1, 0, TOV0],
+        [254, 255, 1, OCF0A | TOV0, OCF0A | TOV0],
+        [253, 255, 2, TOV0, TOV0],
+        [254, 0, 1, OCF0A | TOV0, OCF0A | TOV0],
       ])(
-        'TCNT0=%i를 읽고 TOP을 %i회 이어 쓰면 TCNT0=255와 0의 플래그가 실측과 같다',
-        (beforeWrite, writes, atTop, atBottom) => {
+        'TCNT0 판독값 %i, 쓰기 값 %i, 연속 쓰기 %i회에서 직후 두 판독의 플래그가 실측과 같다',
+        (beforeWrite, value, writes, firstFlags, secondFlags) => {
           const { cpu } = start({ timer: 0, tccra: WGM01 | WGM00, wgm: 0, ocra: 0xff });
           const { program } = asmProgram(`
             IN r17, 0x26
@@ -2373,19 +2374,19 @@ describe('timer', () => {
             IN r19, 0x15
           `);
           cpu.progMem.set(program);
-          cpu.data[16] = 0xff;
+          cpu.data[16] = value;
           advance(cpu, beforeWrite, beforeWrite);
           const runner = new TestProgramRunner(cpu);
           runner.runInstructions(1 + writes);
-          expect(cpu.readData(TCNT0)).toBe(255);
+          expect(cpu.readData(TCNT0)).toBe(value);
           runner.runInstructions(1);
-          expect(cpu.readData(TCNT0)).toBe(0);
+          expect(cpu.readData(TCNT0)).toBe((value + 1) & 0xff);
           runner.runInstructions(1);
 
           expect(cpu.data[R17]).toBe(beforeWrite);
           const flags = OCF0A | TOV0;
-          expect(cpu.data[R18] & flags).toBe(atTop);
-          expect(cpu.data[R19] & flags).toBe(atBottom);
+          expect(cpu.data[R18] & flags).toBe(firstFlags);
+          expect(cpu.data[R19] & flags).toBe(secondFlags);
 
           cpu.writeData(TIFR0, OCF0A);
           advance(cpu, 256, 256);

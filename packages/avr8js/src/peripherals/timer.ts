@@ -852,7 +852,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
 
   // 쓴 사이클의 타이머 클록이다. CPU 쓰기가 카운트와 비교 일치를 덮어쓴다(15.4, 15.5.2).
   // - 감기는 클록이었으면 BOTTOM 사건은 처리한다.
-  // - 모드 3에서 이미 TOP에 닿은 카운터에 TOP을 다시 쓰면 막히지 않은 이전 TOP 비교도 처리한다.
+  // - 모드 3에서 이미 TOP에 닿은 카운터에 0 또는 TOP을 쓰면 막히지 않은 이전 TOP 비교도 처리한다.
   // - 위상 정정 계열은 TOP=BOTTOM=0인 클록의 OCRnx 갱신만 한다.
   private overrideClock(compareWasBlocked: boolean) {
     const prev = this.tcntPrev;
@@ -868,7 +868,12 @@ export class AVRTimer implements InputCaptureAnalogSink {
     if (prev >= TOP) {
       // 쓴 0에서 세는 다음 클록의 스파이크 clear는 계속 막는다.
       const blocked = this.spikeBlocked;
-      if (this.compareDelay && !compareWasBlocked && prev === TOP && this.tcnt === TOP) {
+      if (
+        this.compareDelay &&
+        !compareWasBlocked &&
+        prev === TOP &&
+        (this.tcnt === 0 || this.tcnt === TOP)
+      ) {
         this.matchTopAtBottom();
       }
       this.reachBottom(prev);
