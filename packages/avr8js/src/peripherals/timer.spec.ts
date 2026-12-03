@@ -2358,18 +2358,40 @@ describe('timer', () => {
         expect(cpu.readData(TIFR0) & flagC).toBe(flagC);
       });
 
-      it('TCNT0에 TOP을 쓰면 다음 래핑에서 OCF0A를 막고 TOV0을 세운다', () => {
-        const { cpu } = start({ timer: 0, tccra: WGM01 | WGM00, wgm: 0, ocra: 0xff });
-        advance(cpu, 254, 254);
-        cpu.writeData(TCNT0, 0xff);
+      it.each([
+        [253, 1, 0, TOV0],
+        [254, 1, OCF0A | TOV0, OCF0A | TOV0],
+        [253, 2, TOV0, TOV0],
+      ])(
+        'TCNT0=%i를 읽고 TOP을 %i회 이어 쓰면 TCNT0=255와 0의 플래그가 실측과 같다',
+        (beforeWrite, writes, atTop, atBottom) => {
+          const { cpu } = start({ timer: 0, tccra: WGM01 | WGM00, wgm: 0, ocra: 0xff });
+          const { program } = asmProgram(`
+            IN r17, 0x26
+            ${'OUT 0x26, r16\n'.repeat(writes)}
+            IN r18, 0x15
+            IN r19, 0x15
+          `);
+          cpu.progMem.set(program);
+          cpu.data[16] = 0xff;
+          advance(cpu, beforeWrite, beforeWrite);
+          const runner = new TestProgramRunner(cpu);
+          runner.runInstructions(1 + writes);
+          expect(cpu.readData(TCNT0)).toBe(255);
+          runner.runInstructions(1);
+          expect(cpu.readData(TCNT0)).toBe(0);
+          runner.runInstructions(1);
 
-        advance(cpu, 2, 2);
-        expect(cpu.readData(TCNT0)).toBe(0);
-        expect(cpu.readData(TIFR0) & (OCF0A | TOV0)).toBe(TOV0);
+          expect(cpu.data[R17]).toBe(beforeWrite);
+          const flags = OCF0A | TOV0;
+          expect(cpu.data[R18] & flags).toBe(atTop);
+          expect(cpu.data[R19] & flags).toBe(atBottom);
 
-        advance(cpu, 256, 256);
-        expect(cpu.readData(TIFR0) & OCF0A).toBe(OCF0A);
-      });
+          cpu.writeData(TIFR0, OCF0A);
+          advance(cpu, 256, 256);
+          expect(cpu.readData(TIFR0) & OCF0A).toBe(OCF0A);
+        },
+      );
     });
 
     // 비반전 고속 PWM(COM0A1)은 BOTTOM에서 OC0A를 set하고 OCR0A=0x80 비교 다음 클록에 clear한다.
