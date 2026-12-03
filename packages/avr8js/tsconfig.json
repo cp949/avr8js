@@ -19,6 +19,7 @@
     "src/peripherals/power-reduction-test-utils.ts",
     "src/peripherals/self-programming-test-utils.ts",
     "src/peripherals/sleep-test-utils.ts",
+    "src/peripherals/timer-input-capture-test-utils.ts",
     "src/peripherals/usi-test-utils.ts",
     "src/utils/assembler.ts",
     "src/utils/assembler-opcodes.ts",
