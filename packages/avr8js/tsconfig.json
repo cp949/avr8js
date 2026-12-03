@@ -18,6 +18,7 @@
     "src/peripherals/adc-test-utils.ts",
     "src/peripherals/self-programming-test-utils.ts",
     "src/peripherals/sleep-test-utils.ts",
+    "src/peripherals/usi-test-utils.ts",
     "src/utils/assembler.ts",
     "src/utils/assembler-opcodes.ts",
     "src/utils/test-utils.ts"
