@@ -51,6 +51,14 @@ const COM1B0 = 1 << 4;
 const COM1B1 = 1 << 5;
 
 describe('timer', () => {
+  /**
+   * 카운터는 지연 계산이라 `count()` 한 번이 여러 타이머 클록을 센다.
+   * 그 사이의 비교 일치, BOTTOM 사건, OCRnx 버퍼 반영은 한 클록씩 센 것과 같은 최종 상태를 만든다.
+   * - 사건을 관찰하는 쪽이 없으면 토글은 일치 횟수의 홀짝으로, set·clear는 마지막 사건으로 정한다.
+   *   플래그는 구간 안에 한 번 이상 일이 나면 선다.
+   * - 플래그 감시자, 핀 리스너, 핀 인터럽트가 있으면 한 클록씩 셀 때와 같은 횟수와 순서로 사건을 낸다.
+   * 테스트는 cpu.cycles를 직접 옮겨 한 번에 셀 클록 수를 정한다.
+   */
   describe('여러 타이머 클록을 한 번에 셀 때', () => {
     const timerConfigs = [timer0Config, timer1Config, timer2Config];
 
