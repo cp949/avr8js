@@ -17,6 +17,17 @@ import { clearRegisters } from './reset';
 import { TimerClock } from './timer-clock';
 import { type InputCaptureAnalogSink, InputCaptureUnit } from './timer-input-capture';
 import { registerTimerInterrupts } from './timer-interrupts';
+import {
+  OCRUpdateMode,
+  OCToggle,
+  TimerMode,
+  type TimerTopValue,
+  TopICR,
+  TopOCRA,
+  TOVUpdateMode,
+  wgmModes16Bit,
+  wgmModes8Bit,
+} from './timer-waveform';
 
 enum ExternalClockMode {
   FallingEdge = 6,
@@ -128,69 +139,7 @@ export interface AVRTimerConfig {
   clockDomain?: ClockDomain;
 }
 
-/* All the following types and constants are related to WGM (Waveform Generation Mode) bits: */
-enum TimerMode {
-  Normal,
-  PWMPhaseCorrect,
-  CTC,
-  FastPWM,
-  PWMPhaseFrequencyCorrect,
-  Reserved,
-}
-
-enum TOVUpdateMode {
-  Max,
-  Top,
-  Bottom,
-}
-
-enum OCRUpdateMode {
-  Immediate,
-  Top,
-  Bottom,
-}
-
-const TopOCRA = 1;
-const TopICR = 2;
-type TimerTopValue = 0xff | 0x1ff | 0x3ff | 0xffff | typeof TopOCRA | typeof TopICR;
-
-type WGMConfig = [TimerMode, TimerTopValue, OCRUpdateMode, TOVUpdateMode, number];
-
-// Enable Toggle mode for OCxA in PWM Wave Generation mode
-const OCToggle = 1;
-
-const { Normal, PWMPhaseCorrect, CTC, FastPWM, Reserved, PWMPhaseFrequencyCorrect } = TimerMode;
-
-const wgmModes8Bit: WGMConfig[] = [
-  /*0*/ [Normal, 0xff, OCRUpdateMode.Immediate, TOVUpdateMode.Max, 0],
-  /*1*/ [PWMPhaseCorrect, 0xff, OCRUpdateMode.Top, TOVUpdateMode.Bottom, 0],
-  /*2*/ [CTC, TopOCRA, OCRUpdateMode.Immediate, TOVUpdateMode.Max, 0],
-  /*3*/ [FastPWM, 0xff, OCRUpdateMode.Bottom, TOVUpdateMode.Max, 0],
-  /*4*/ [Reserved, 0xff, OCRUpdateMode.Immediate, TOVUpdateMode.Max, 0],
-  /*5*/ [PWMPhaseCorrect, TopOCRA, OCRUpdateMode.Top, TOVUpdateMode.Bottom, OCToggle],
-  /*6*/ [Reserved, 0xff, OCRUpdateMode.Immediate, TOVUpdateMode.Max, 0],
-  /*7*/ [FastPWM, TopOCRA, OCRUpdateMode.Bottom, TOVUpdateMode.Top, OCToggle],
-];
-
-// Table 16-4 in the datasheet
-const wgmModes16Bit: WGMConfig[] = [
-  /*0 */ [Normal, 0xffff, OCRUpdateMode.Immediate, TOVUpdateMode.Max, 0],
-  /*1 */ [PWMPhaseCorrect, 0x00ff, OCRUpdateMode.Top, TOVUpdateMode.Bottom, 0],
-  /*2 */ [PWMPhaseCorrect, 0x01ff, OCRUpdateMode.Top, TOVUpdateMode.Bottom, 0],
-  /*3 */ [PWMPhaseCorrect, 0x03ff, OCRUpdateMode.Top, TOVUpdateMode.Bottom, 0],
-  /*4 */ [CTC, TopOCRA, OCRUpdateMode.Immediate, TOVUpdateMode.Max, 0],
-  /*5 */ [FastPWM, 0x00ff, OCRUpdateMode.Bottom, TOVUpdateMode.Top, 0],
-  /*6 */ [FastPWM, 0x01ff, OCRUpdateMode.Bottom, TOVUpdateMode.Top, 0],
-  /*7 */ [FastPWM, 0x03ff, OCRUpdateMode.Bottom, TOVUpdateMode.Top, 0],
-  /*8 */ [PWMPhaseFrequencyCorrect, TopICR, OCRUpdateMode.Bottom, TOVUpdateMode.Bottom, 0],
-  /*9 */ [PWMPhaseFrequencyCorrect, TopOCRA, OCRUpdateMode.Bottom, TOVUpdateMode.Bottom, OCToggle],
-  /*10*/ [PWMPhaseCorrect, TopICR, OCRUpdateMode.Top, TOVUpdateMode.Bottom, 0],
-  /*11*/ [PWMPhaseCorrect, TopOCRA, OCRUpdateMode.Top, TOVUpdateMode.Bottom, OCToggle],
-  /*12*/ [CTC, TopICR, OCRUpdateMode.Immediate, TOVUpdateMode.Max, 0],
-  /*13*/ [Reserved, 0xffff, OCRUpdateMode.Immediate, TOVUpdateMode.Max, 0],
-  /*14*/ [FastPWM, TopICR, OCRUpdateMode.Bottom, TOVUpdateMode.Top, OCToggle],
-  /*15*/ [FastPWM, TopOCRA, OCRUpdateMode.Bottom, TOVUpdateMode.Top, OCToggle],
-];
+const { Normal, PWMPhaseCorrect, CTC, FastPWM, PWMPhaseFrequencyCorrect } = TimerMode;
 
 type CompBitsValue = 0 | 1 | 2 | 3;
 
