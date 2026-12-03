@@ -7,6 +7,15 @@ import { assemble } from './assembler';
 
 const BREAK_OPCODE = 0x9598;
 
+/** `clocks` 사이클을 `step` 사이클씩 나눠 tick한다. 분주 1이면 타이머 클록 수와 같다. */
+export function advance(cpu: CPU, clocks: number, step: number) {
+  const end = cpu.cycles + clocks;
+  while (cpu.cycles < end) {
+    cpu.cycles = Math.min(cpu.cycles + step, end);
+    cpu.tick();
+  }
+}
+
 export function asmProgram(source: string) {
   const { bytes, errors, lines, labels } = assemble(source);
   if (errors.length) {
