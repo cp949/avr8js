@@ -10,6 +10,10 @@ import {
   readMixedState,
   runMixedInstructions,
 } from './mixed-workload';
+import { createTimer0CPU, readTimer0State, runTimer0Instructions } from './timer0-workload';
+
+const warmupCount = 10_000 * mixedInstructionsPerRound;
+const instructionCount = 250_000 * mixedInstructionsPerRound;
 
 function createCPU() {
   const cpu = new CPU(new Uint16Array(0x1000));
@@ -44,18 +48,20 @@ function runLdyBenchmark() {
   benchmark.report();
 }
 
-/** 같은 명령 수를 실행하고 상태 대조를 통과한 측정값을 보고한다. */
-function runMixedBenchmark() {
-  const warmupCount = 10_000 * mixedInstructionsPerRound;
-  const instructionCount = 250_000 * mixedInstructionsPerRound;
+/** 같은 명령 수를 실행하고 상태 대조를 통과한 측정값을 반환한다. */
+function measureFixedWorkload<State>(
+  create: () => CPU,
+  runInstructions: (cpu: CPU, dispatch: (cpu: CPU) => void, count: number) => void,
+  readState: (cpu: CPU) => State,
+) {
   const results = [avrInstruction, avrInstructionObjMap, avrInstructionUintArray].map(
     (dispatch) => {
-      runMixedInstructions(createMixedCPU(), dispatch, warmupCount);
-      const cpu = createMixedCPU();
+      runInstructions(create(), dispatch, warmupCount);
+      const cpu = create();
       const start = performance.now();
-      runMixedInstructions(cpu, dispatch, instructionCount);
-      const nsPerInstruction = ((performance.now() - start) * 1_000_000) / instructionCount;
-      return { name: dispatch.name, nsPerInstruction, state: readMixedState(cpu) };
+      runInstructions(cpu, dispatch, instructionCount);
+      const elapsedMs = performance.now() - start;
+      return { name: dispatch.name, elapsedMs, state: readState(cpu) };
     },
   );
 
@@ -63,12 +69,27 @@ function runMixedBenchmark() {
   for (const { name, state } of alternatives) {
     assert.deepEqual(state, reference.state, name);
   }
+  return results;
+}
 
+function runMixedBenchmark() {
+  const results = measureFixedWorkload(createMixedCPU, runMixedInstructions, readMixedState);
   console.log(`Benchmark: mixed-instructions (${instructionCount} instructions)`);
-  for (const { name, nsPerInstruction } of results) {
+  for (const { name, elapsedMs } of results) {
+    const nsPerInstruction = (elapsedMs * 1_000_000) / instructionCount;
     console.log(`  ${name}: ${nsPerInstruction.toFixed(3)} ns/instruction`);
+  }
+}
+
+function runTimer0Benchmark() {
+  const results = measureFixedWorkload(createTimer0CPU, runTimer0Instructions, readTimer0State);
+  console.log(`Benchmark: mixed-instructions-with-timer0 (${instructionCount} instructions)`);
+  for (const { name, elapsedMs, state } of results) {
+    const cyclesPerSecond = (state.cycles * 1000) / elapsedMs;
+    console.log(`  ${name}: ${cyclesPerSecond.toFixed(0)} cycles/s`);
   }
 }
 
 runLdyBenchmark();
 runMixedBenchmark();
+runTimer0Benchmark();

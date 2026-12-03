@@ -18,6 +18,7 @@ import {
   readMixedState,
   runMixedInstructions,
 } from './mixed-workload';
+import { createTimer0CPU, readTimer0State, runTimer0Instructions } from './timer0-workload';
 
 it('65,536개 opcode의 디스패치 항목이 라이브러리 디코드 표와 일치한다', () => {
   assert.equal(referenceDecodeTable.length, 0x10000);
@@ -39,6 +40,27 @@ it('혼합 명령 루프의 분기와 SRAM 읽기·쓰기 결과가 세 경로�
     assert.deepEqual(readMixedState(cpu), expected, dispatch.name);
     runMixedInstructions(cpu, dispatch, mixedInstructionsPerRound);
     assert.deepEqual(readMixedState(cpu), { ...expected, cycles: 70 }, dispatch.name);
+  }
+});
+
+it('혼합 명령과 Timer0 오버플로를 실행하면 세 경로의 상태가 일치한다', () => {
+  for (const dispatch of [avrInstruction, avrInstructionObjMap, avrInstructionUintArray]) {
+    const cpu = createTimer0CPU();
+    const expected = { pc: 0, registers: [0, 16, 8], sreg: 0x22, sram: 8 };
+
+    runTimer0Instructions(cpu, dispatch, 7 * mixedInstructionsPerRound);
+    assert.deepEqual(
+      readTimer0State(cpu),
+      { ...expected, cycles: 245, tcnt0: 244, tifr0: 0 },
+      dispatch.name,
+    );
+
+    runTimer0Instructions(cpu, dispatch, mixedInstructionsPerRound);
+    assert.deepEqual(
+      readTimer0State(cpu),
+      { ...expected, cycles: 280, tcnt0: 23, tifr0: 0x07 },
+      dispatch.name,
+    );
   }
 });
 
