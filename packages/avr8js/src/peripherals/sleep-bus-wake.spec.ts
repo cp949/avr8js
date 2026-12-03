@@ -29,6 +29,8 @@ const TWAR = 0xba;
 const TWDR = 0xbb;
 const TWCR = 0xbc;
 
+// 데이터시트 22.7.3 슬립 문단: Idle 밖 슬립에서도 TWEA=1이면 자기 주소에 ACK하고 CPU를 깨운다.
+// 깨는 동안과 TWINT를 지울 때까지 SCL을 잡는다. 규칙은 docs/design/10-sleep.md "깨움 원인"에 있다.
 describe('TWI 주소 일치 깨움', () => {
   const TWI_VECTOR = 0x30;
   const TWIE = 0x01;
