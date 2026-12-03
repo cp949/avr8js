@@ -8,6 +8,7 @@ import ts from 'typescript-parser';
 
 const inputPath = 'src/cpu/instruction.ts';
 const outputPath = 'benchmark/instruction-fn.ts';
+const decoderPath = 'src/cpu/instruction-decode.ts';
 const input = readFileSync(inputPath, 'utf8');
 const source = ts.createSourceFile(inputPath, input, ts.ScriptTarget.Latest, true);
 const printer = ts.createPrinter({ removeComments: true });
@@ -20,7 +21,13 @@ const entry = source.statements.find(
   (node): node is ts.FunctionDeclaration =>
     ts.isFunctionDeclaration(node) && node.name?.text === 'avrInstruction',
 );
-const instruction = source.statements.find(
+const decoder = ts.createSourceFile(
+  decoderPath,
+  readFileSync(decoderPath, 'utf8'),
+  ts.ScriptTarget.Latest,
+  true,
+);
+const instruction = decoder.statements.find(
   (node): node is ts.EnumDeclaration =>
     ts.isEnumDeclaration(node) && node.name.text === 'Instruction',
 );
@@ -104,10 +111,14 @@ const mapping = implementations.map(({ name }) => `[Instruction.${name}]: step_$
 const switchCases = implementations
   .filter(({ name }) => name !== 'UNKNOWN')
   .map(({ name }) => `case Instruction.${name}: return step_${name}(cpu, opcode);`);
-const output = `// instruction.ts에서 생성한다. pnpm benchmark:prepare로 갱신한다.
+const decoderImport = relative(dirname(outputPath), decoderPath)
+  .split(sep)
+  .join('/')
+  .replace(/\.ts$/, '');
+const output = `// instruction.ts와 instruction-decode.ts에서 생성한다. pnpm benchmark:prepare로 갱신한다.
 ${common}
 ${handlers.join('\n')}
-export { decode as decodeInstruction, decodeTable as referenceDecodeTable };
+export { decode as decodeInstruction, decodeTable as referenceDecodeTable } from ${JSON.stringify(decoderImport)};
 export const unknownInstructionHandler = step_UNKNOWN;
 export const handlers: Readonly<Record<number, (cpu: CPU, opcode: u16) => void>> = {
   ${mapping.join('\n')}

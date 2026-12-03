@@ -1,6 +1,6 @@
 # 명령 실행과 tick의 호출 순서
 
-`avrInstruction`과 `CPU.tick()`이 한 단계에서 나눠 맡는 일과 호출 순서를 적는다. 소스는 `packages/avr8js/src/cpu/instruction.ts`, `cpu.ts`, `interrupt.ts`다.
+`avrInstruction`과 `CPU.tick()`이 한 단계에서 나눠 맡는 일과 호출 순서를 적는다. 소스는 `packages/avr8js/src/cpu/instruction.ts`, `cpu.ts`, `interrupt.ts`다. opcode 분류와 조회 표는 `packages/avr8js/src/cpu/instruction-decode.ts`에 둔다.
 
 ## 실행 루프
 
