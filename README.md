@@ -59,7 +59,7 @@ pnpm check:package
 ```
 
 - `pnpm verify`: lint, 포맷 검사, 타입 검사, 테스트, 빌드를 실행한다.
-- `pnpm check:package`: 배포 tarball을 설치해 진입점과 공개 타입을 확인한다.
+- `pnpm check:package`: 배포 tarball을 격리 설치해 Node.js의 `require`·`import`, Vite의 ESM 진입점, 공개 타입과 라이선스를 검증한다.
 - `pnpm test`: 라이브러리와 데모 테스트를 실행한다. `pnpm test:watch`는 워치 모드다.
 - `pnpm benchmark:check`는 `instruction.ts`에서 비교 경로를 생성한다. 모든 opcode의 디코드와 대표 명령의 실행 결과를 대조한다.
 - `pnpm benchmark`는 같은 검사를 통과한 뒤 라이브러리의 인라인 switch, 객체의 함수 조회, `Uint16Array`와 switch의 함수 호출을 비교한다. 측정 입력은 `0x8088`(LDY)이다.

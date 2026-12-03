@@ -13,7 +13,15 @@ JavaScript와 TypeScript에서 AVR 8비트 마이크로컨트롤러를 에뮬레
 npm install @cp949/avr8js
 ```
 
-CommonJS `require`와 ESM `import`를 지원한다. 타입 선언이 패키지에 들어 있다. Node.js 버전 조건은 `package.json`의 `engines`를 따른다.
+소비 코드는 공개 패키지 이름 `@cp949/avr8js`를 사용한다.
+
+| 환경                 | 사용 방식                             | 선택되는 진입점     |
+| -------------------- | ------------------------------------- | ------------------- |
+| Node.js CommonJS     | `require('@cp949/avr8js')`            | `dist/cjs/index.js` |
+| Node.js ESM          | `import { CPU } from '@cp949/avr8js'` | `dist/cjs/index.js` |
+| Vite 클라이언트 빌드 | `import { CPU } from '@cp949/avr8js'` | `dist/esm/index.js` |
+
+타입 선언이 패키지에 들어 있다. Node.js 버전 조건은 `package.json`의 `engines`를 따른다.
 
 ## 빠른 시작
 
