@@ -42,7 +42,7 @@
     "prepack": "pnpm build"
   },
   "devDependencies": {
-    "@types/node": "22.19.11",
+    "@types/node": "22.20.7",
     "oxfmt": "0.81.0",
     "rimraf": "6.1.4",
     "tsx": "4.23.15",

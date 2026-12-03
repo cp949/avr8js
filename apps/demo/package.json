@@ -17,11 +17,11 @@
     "@cp949/avr8js": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "22.19.11",
-    "playwright-core": "1.65.1",
+    "@types/node": "22.20.7",
+    "playwright-core": "1.65.2",
     "rimraf": "6.1.4",
     "typescript": "7.0.2",
-    "vite": "8.4.0",
+    "vite": "8.4.1",
     "vitest": "5.1.2"
   },
   "browserslist": [
