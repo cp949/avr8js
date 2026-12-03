@@ -29,4 +29,4 @@
 
 - `packages/avr8js/src/cpu/instruction.spec.ts`의 "%s는 명령의 둘째 사이클에 쓴다"가 저장 명령마다 쓰기 훅이 본 `cpu.cycles`를 고정한다.
 - `packages/avr8js/src/peripherals/timer.spec.ts`의 "분주 %s에서 STS로 쓴 TCNT0은 NOP 다음 OUT으로 쓴 결과와 같다"가 분주 1·8의 분주기 위상마다 두 쓰기를 대조한다.
-- `timer.spec.ts`의 "should update OCR1A when setting TCNT to 0 (issue #111)"이 실물 측정값 1, 3, 5, 3을 고정한다.
+- `timer-16bit.spec.ts`의 "should update OCR1A when setting TCNT to 0 (issue #111)"이 실물 측정값 1, 3, 5, 3을 고정한다.
