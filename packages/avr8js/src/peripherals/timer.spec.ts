@@ -2394,6 +2394,47 @@ describe('timer', () => {
           expect(cpu.readData(TIFR0) & OCF0A).toBe(OCF0A);
         },
       );
+
+      it.each([
+        [0, OCF0A | TOV0],
+        [1, 0],
+      ])(
+        '분주 8에서 자연 래핑 %i CPU 클록 전에 TCNT0=64를 쓰면 직후 TOP 플래그가 실측과 같다',
+        (clocksBeforeWrap, expectedFlags) => {
+          const { cpu } = start({
+            timer: 0,
+            tccra: WGM01 | WGM00,
+            wgm: 0,
+            cs: CS01,
+            ocra: 255,
+            ocrb: 127,
+            tcnt: 250,
+          });
+          const { program } = asmProgram(`
+            OUT 0x26, r16
+            IN r17, 0x15
+            IN r18, 0x15
+          `);
+          cpu.progMem.set(program);
+          cpu.data[16] = 64;
+
+          // 250에서 여섯 번째 타이머 클록에 감긴다. OUT은 CPU 클록 하나를 쓴다.
+          const clocksUntilWrap = 6 * 8;
+          advance(cpu, clocksUntilWrap - 1 - clocksBeforeWrap, 1);
+          const flags = OCF0A | TOV0;
+          expect(cpu.readData(TCNT0)).toBe(255);
+          expect(cpu.readData(TIFR0) & flags).toBe(0);
+
+          const runner = new TestProgramRunner(cpu);
+          runner.runInstructions(1);
+          expect(cpu.readData(TCNT0)).toBe(64);
+          runner.runInstructions(2);
+
+          expect(cpu.data[R17] & flags).toBe(expectedFlags);
+          expect(cpu.data[R18] & flags).toBe(expectedFlags);
+          expect(cpu.readData(TCNT0)).toBe(64 + clocksBeforeWrap);
+        },
+      );
     });
 
     // 비반전 고속 PWM(COM0A1)은 BOTTOM에서 OC0A를 set하고 OCR0A=0x80 비교 다음 클록에 clear한다.
