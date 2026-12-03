@@ -154,6 +154,7 @@ const noCapture = {
 
 const timer0: AVRTimerConfig = {
   bits: 8,
+  fastPWMMode3DelayedCompare: true,
   captureInterrupt: 0, // not available
   compAInterrupt: 0x1c,
   compBInterrupt: 0x1e,

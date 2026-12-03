@@ -730,7 +730,7 @@ describe('timer', () => {
   });
 
   describe('Fast PWM mode', () => {
-    it('should set OC0A on Compare Match, clear on Bottom (issue #78)', () => {
+    it('반전 모드 3은 비교 다음 클록에 OC0A를 set하고 BOTTOM에서 clear한다 (issue #78)', () => {
       const { program, labels } = asmProgram(`
         LDI r16, 0xfc   ; TCNT0 = 0xfc;
         OUT 0x26, r16
@@ -770,13 +770,12 @@ describe('timer', () => {
 
       runner.runToAddress(labels.afterMatch);
       expect(cpu.readData(TCNT0)).toEqual(0xfe);
-      expect(gpioCallback).toHaveBeenCalledTimes(1);
-      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Set); // OC0A: Set
-      gpioCallback.mockClear();
+      expect(gpioCallback).toHaveBeenCalledTimes(0);
 
       runner.runToAddress(labels.beforeBottom);
       expect(cpu.readData(TCNT0)).toEqual(0xff);
-      expect(gpioCallback).toHaveBeenCalledTimes(0);
+      expect(gpioCallback).toHaveBeenCalledTimes(1);
+      expect(gpioCallback).toHaveBeenCalledWith(expect.anything(), 6, PinOverrideMode.Set);
       gpioCallback.mockClear();
 
       runner.runToAddress(labels.afterBottom);
@@ -2073,21 +2072,26 @@ describe('timer', () => {
       });
 
       it.each([
-        ['Normal', 0, 1],
-        ['고속 PWM', WGM00 | WGM01, 0],
+        ['Normal', 0, 0, 0xff, 1],
+        ['고속 PWM', WGM00 | WGM01, 0xff, 0xfe, 0],
       ])(
         '%s에서 BOTTOM 감시자가 T0 에지를 다시 만들 때 TCNT0을 유지한다',
-        (_mode, tccra, expected) => {
+        (_mode, tccra, ocra, tcnt, expected) => {
           const { cpu, ports } = start({
             timer: 0,
             tccra,
             wgm: 0,
             cs: CS02 | CS01 | CS00,
-            ocra: 0,
-            tcnt: 0xff,
+            ocra,
+            tcnt,
           });
           const portD = ports[1];
           cpu.writeData(portDConfig.DDR, 0xff & ~(1 << 4));
+          if (tcnt === 0xfe) {
+            portD.setPin(4, true);
+            portD.setPin(4, false);
+            expect(cpu.readData(TCNT0)).toBe(0xff);
+          }
           const seen: number[] = [];
           cpu.watchInterruptFlag(TIFR0, OCF0A, () => {
             seen.push(cpu.readData(TCNT0));
@@ -2097,11 +2101,19 @@ describe('timer', () => {
           cpu.watchInterruptFlag(TIFR0, TOV0, () => {
             seen.push(cpu.readData(TCNT0));
           });
+          const compareB: number[] = [];
+          cpu.watchInterruptFlagSet(TIFR0, OCF0B, () => compareB.push(cpu.readData(TCNT0)));
 
           portD.setPin(4, true);
 
           expect(seen).toEqual([0, expected]);
           expect(cpu.readData(TCNT0)).toBe(expected);
+          if (!expected) {
+            expect(compareB).toEqual([]);
+            portD.setPin(4, false);
+            portD.setPin(4, true);
+            expect(compareB).toEqual([1]);
+          }
         },
       );
 
@@ -2243,10 +2255,127 @@ describe('timer', () => {
       },
     );
 
-    // 비반전 고속 PWM(COM0A1)은 BOTTOM에서 OC0A를 set하고 OCR0A=0x80 일치에서 clear한다.
+    describe('ATmega328P Timer0 모드 3의 비교 시점', () => {
+      for (const step of [1, 8]) {
+        it.each([
+          [0, 1],
+          [1, 2],
+          [2, 3],
+          [0xff, 0],
+        ])(
+          `OCR0A=%i이면 ${step}클록씩 세어도 TCNT0=%i에서 OCF0A를 세우고 OC0A 에지를 실측과 같은 클록에 낸다`,
+          (ocra, flagCount) => {
+            const { cpu, ports } = start({ timer: 0, tccra: WGM01 | WGM00 | COM0A1, wgm: 0, ocra });
+            advance(cpu, 510, 510);
+            cpu.writeData(TIFR0, OCF0A);
+            const events: [string, number][] = [];
+            ports[1].addPinEdgeListener(6, (level) => {
+              events.push([level ? '상승' : '하강', cpu.readData(TCNT0)]);
+            });
+            cpu.watchInterruptFlagSet(TIFR0, OCF0A, () => {
+              events.push(['OCF0A', cpu.readData(TCNT0)]);
+            });
+
+            advance(cpu, 8, step);
+
+            expect(events).toEqual(
+              ocra === 0xff
+                ? [['OCF0A', 0]]
+                : [
+                    ['상승', 0],
+                    ['OCF0A', flagCount],
+                    ['하강', flagCount],
+                  ],
+            );
+          },
+        );
+
+        it.each([1, 2])(
+          `TCNT0에 값 %i 쓰기 뒤 ${step}클록씩 세면 쓴 값과의 비교만 건너뛴다`,
+          (value) => {
+            const { cpu, outputs } = start({
+              timer: 0,
+              tccra: WGM01 | WGM00 | COM0A1,
+              wgm: 0,
+              ocra: 2,
+              ocrb: 3,
+            });
+            advance(cpu, 256, 256);
+            cpu.writeData(TIFR0, OCF0A | OCF0B);
+            const events: [string, number][] = [];
+            for (const [mask, name] of [
+              [OCF0A, 'OCF0A'],
+              [OCF0B, 'OCF0B'],
+            ] as const) {
+              cpu.watchInterruptFlagSet(TIFR0, mask, () =>
+                events.push([name, cpu.readData(TCNT0)]),
+              );
+            }
+
+            cpu.writeData(TCNT0, value);
+            advance(cpu, 6, step);
+
+            expect(events).toEqual(
+              value === 1
+                ? [
+                    ['OCF0A', 3],
+                    ['OCF0B', 4],
+                  ]
+                : [['OCF0B', 4]],
+            );
+            expect(outputs()[0]).toBe(value === 1 ? PinState.Low : PinState.High);
+            expect(cpu.readData(TCNT0)).toBe(value + 5);
+          },
+        );
+      }
+
+      it.each([1, 520])('%i클록씩 세어도 TOP 비교를 BOTTOM의 버퍼 반영 전에 처리한다', (step) => {
+        const { cpu } = start({ timer: 0, tccra: WGM01 | WGM00, wgm: 0, ocra: 0xff });
+        advance(cpu, 255, 255);
+        cpu.writeData(OCR0A, 0);
+        const counts: number[] = [];
+        cpu.watchInterruptFlagSet(TIFR0, OCF0A, () => counts.push(cpu.readData(TCNT0)));
+
+        advance(cpu, 520, step);
+
+        expect(counts).toEqual([0, 1, 1, 1]);
+      });
+
+      it('지연 비교를 켠 8비트 사용자 설정도 TOP에서 채널 C 플래그를 세운다', () => {
+        const cpu = new CPU(new Uint16Array(0x1000));
+        const ocrC = 0x49;
+        const flagC = 0x08;
+        new AVRTimer(cpu, { ...timer0Config, OCRC: ocrC, OCFC: flagC, compCInterrupt: 0x22 });
+        cpu.writeData(ocrC, 0xff);
+        cpu.writeData(TCCR0A, WGM01 | WGM00);
+        cpu.writeData(TCCR0B, CS00);
+        cpu.cycles = 1;
+        cpu.tick();
+
+        advance(cpu, 255, 255);
+        expect(cpu.readData(TIFR0) & flagC).toBe(0);
+        advance(cpu, 1, 1);
+        expect(cpu.readData(TIFR0) & flagC).toBe(flagC);
+      });
+
+      it('TCNT0에 TOP을 쓰면 다음 래핑에서 OCF0A를 막고 TOV0을 세운다', () => {
+        const { cpu } = start({ timer: 0, tccra: WGM01 | WGM00, wgm: 0, ocra: 0xff });
+        advance(cpu, 254, 254);
+        cpu.writeData(TCNT0, 0xff);
+
+        advance(cpu, 2, 2);
+        expect(cpu.readData(TCNT0)).toBe(0);
+        expect(cpu.readData(TIFR0) & (OCF0A | TOV0)).toBe(TOV0);
+
+        advance(cpu, 256, 256);
+        expect(cpu.readData(TIFR0) & OCF0A).toBe(OCF0A);
+      });
+    });
+
+    // 비반전 고속 PWM(COM0A1)은 BOTTOM에서 OC0A를 set하고 OCR0A=0x80 비교 다음 클록에 clear한다.
     it.each([
-      [0x17f, 0x7f, PinState.High],
-      [0x180, 0x80, PinState.Low],
+      [0x380, 0x80, PinState.High],
+      [0x381, 0x81, PinState.Low],
     ])(
       'Timer0 고속 PWM에서 한 번에 %i클록을 세면 TCNT0=%i이고 마지막 사건으로 OC0A를 정한다',
       (cycles, tcnt, level) => {

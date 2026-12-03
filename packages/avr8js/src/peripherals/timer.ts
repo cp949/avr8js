@@ -56,6 +56,8 @@ export interface TimerDividers {
 export interface AVRTimerConfig {
   bits: 8 | 16;
   dividers: TimerDividers;
+  /** 8비트 타이머 모드 3의 OCFnx 설정과 OCnx 비교 출력을 일치 다음 클록에 처리한다. */
+  fastPWMMode3DelayedCompare?: boolean;
 
   // Interrupt vectors
   captureInterrupt: u8;
@@ -247,6 +249,10 @@ export class AVRTimer implements InputCaptureAnalogSink {
   private tovUpdateMode = TOVUpdateMode.Max;
   private icr: u16 = 0; // only for 16-bit timers
   private timerMode!: TimerMode;
+  private compareDelay = 0;
+  // 모드 3에서 TCNTn에 쓴 값은 다음 카운트 클록의 비교에 쓰지 않는다.
+  private compareBlocked = false;
+  private notifyingTopCompare = false;
   private topValue!: TimerTopValue;
   private tcnt: u16 = 0;
   private compA!: CompBitsValue;
@@ -554,6 +560,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
     this.tcntOverride = false;
     this.tcntPrev = 0;
     this.spikeBlocked = false;
+    this.compareBlocked = false;
     this.countingUp = true;
     this.compA = 0;
     this.compB = 0;
@@ -695,6 +702,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
     const TCCRA = this.cpu.data[config.TCCRA];
     const [timerMode, topValue, ocrUpdateMode, tovUpdateMode, flags] = wgmModes[WGM];
     this.timerMode = timerMode;
+    this.compareDelay = config.fastPWMMode3DelayedCompare && config.bits === 8 && WGM === 3 ? 1 : 0;
     this.topValue = topValue;
     this.ocrUpdateMode = ocrUpdateMode;
     this.tovUpdateMode = tovUpdateMode;
@@ -773,6 +781,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
     while (delta) {
       if (this.tcntWritten) {
         this.tcntWritten = false;
+        this.compareBlocked = !!this.compareDelay;
         if (this.tcntOverride) {
           delta--;
           this.overrideClock();
@@ -788,9 +797,23 @@ export class AVRTimer implements InputCaptureAnalogSink {
 
   // 리스너가 TCNTn을 쓰면 그 클록 뒤에 남은 클록 수를 돌려준다.
   private countTicks(delta: number) {
-    const value = this.tcnt;
-    const { timerMode } = this;
-    if (timerMode === PWMPhaseCorrect || timerMode === PWMPhaseFrequencyCorrect) {
+    let value = this.tcnt;
+    if (this.compareBlocked) {
+      this.compareBlocked = false;
+      if (this.compareDelay) {
+        delta--;
+        if (value === this.MAX) {
+          value = this.tcnt = 0;
+          this.reachBottom(this.MAX);
+        } else {
+          this.tcnt = ++value;
+        }
+        if (!delta || this.tcntWritten) {
+          return delta;
+        }
+      }
+    }
+    if (this.timerMode === PWMPhaseCorrect || this.timerMode === PWMPhaseFrequencyCorrect) {
       return this.phasePwmCount(value, delta);
     }
     // 분주 1에서 명령마다 지나는 경로에서는 BOTTOM에 닿지 않는 구간을 먼저 처리한다.
@@ -805,7 +828,8 @@ export class AVRTimer implements InputCaptureAnalogSink {
 
   // TCNTn에 쓴 값을 바로 반영한다. 쓴 사이클에 오는 타이머 클록은 세지 않는다(15.4).
   // - 15.5.2는 쓰기 다음 타이머 클록의 비교 일치를 막는다. 실물의 그 일치는 쓴 값과 OCRnx의 일치다.
-  // - 모델은 TCNTn이 OCRnx에 닿는 클록에 일치를 내므로 쓴 값의 일치를 내지 않는다. 따로 막지 않는다.
+  // - 비교를 다음 클록에 처리하는 모드 3에서는 countAfterWrite()에서 쓴 값의 일치를 막는다.
+  // - 나머지 모드의 일치는 TCNTn이 OCRnx에 닿을 때 처리한다. 쓴 값의 일치는 따로 막지 않는다.
   // - 예외는 BOTTOM 다음 클록에 끝나는 OCRnx=0 스파이크다. 0을 쓰면 `spikeBlocked`로 막는다.
   // - 쓴 사이클은 쓰기 훅이 불린 `cpu.cycles`다. 2사이클 저장 명령은 둘째 사이클이다.
   private writeCounter(value: u16) {
@@ -889,7 +913,11 @@ export class AVRTimer implements InputCaptureAnalogSink {
 
   private externalClockCallback = (value: boolean) => {
     // 에뮬레이터 정책: T0·T1 입력은 I/O 클록으로 동기화한다. 멈춘 동안의 에지는 세지 않는다.
-    if (value === this.externalClockRisingEdge && !this.clock.stopped) {
+    if (
+      value === this.externalClockRisingEdge &&
+      !this.clock.stopped &&
+      !this.notifyingTopCompare
+    ) {
       this.count(false, true);
     }
   };
@@ -1034,7 +1062,11 @@ export class AVRTimer implements InputCaptureAnalogSink {
           if (!observed && value < TOP) {
             this.compareMatch(value, TOP, 1);
           }
-          this.compareMatch(-1, 0, 1);
+          if (this.compareDelay) {
+            this.matchTopAtBottom();
+          } else {
+            this.compareMatch(-1, 0, 1);
+          }
           this.reachBottom(TOP);
           value = 0;
           // TOP을 정상적으로 지난 뒤에만 온전한 주기를 묶는다.
@@ -1044,6 +1076,9 @@ export class AVRTimer implements InputCaptureAnalogSink {
               const periods = Math.floor(delta / period);
               delta -= periods * period;
               this.compareMatch(-1, period - 1, periods);
+              if (this.compareDelay) {
+                this.matchTopAtBottom();
+              }
               this.reachBottom(period - 1);
             }
           }
@@ -1061,19 +1096,27 @@ export class AVRTimer implements InputCaptureAnalogSink {
 
   // BOTTOM 이전의 첫 비교 일치나 OCRnx=0 스파이크 종료에서 멈춘다.
   private nextObservedEvent(value: number, untilBottom: number) {
-    if (!value && untilBottom > 1 && this.timerMode === FastPWM && this.hasSpike()) {
+    const { compareDelay } = this;
+    if (
+      !compareDelay &&
+      !value &&
+      untilBottom > 1 &&
+      this.timerMode === FastPWM &&
+      this.hasSpike()
+    ) {
       return 1;
     }
     const { ocrA, ocrB, ocrC } = this;
+    const compareValue = value - compareDelay;
     let step = untilBottom;
-    if (ocrA > value && ocrA - value < step) {
-      step = ocrA - value;
+    if (ocrA > compareValue && ocrA - compareValue < step) {
+      step = ocrA - compareValue;
     }
-    if (ocrB > value && ocrB - value < step) {
-      step = ocrB - value;
+    if (ocrB > compareValue && ocrB - compareValue < step) {
+      step = ocrB - compareValue;
     }
-    if (this.hasOCRC && ocrC > value && ocrC - value < step) {
-      step = ocrC - value;
+    if (this.hasOCRC && ocrC > compareValue && ocrC - compareValue < step) {
+      step = ocrC - compareValue;
     }
     return step;
   }
@@ -1095,7 +1138,11 @@ export class AVRTimer implements InputCaptureAnalogSink {
   // 리스너가 TCNTn을 쓰면 그 값의 사건까지만 내고 `upTo`까지 남은 클록 수를 돌려준다. 아니면 0이다.
   // 명령마다 지나는 경로라 V8이 인라인하도록 작게 둔다. 스파이크는 `compareMatchSpike`가 처리한다.
   private compareMatch(after: number, upTo: number, times: number) {
-    return after < 1 && upTo >= 1 && this.timerMode === FastPWM && this.hasSpike()
+    return !this.compareDelay &&
+      after < 1 &&
+      upTo >= 1 &&
+      this.timerMode === FastPWM &&
+      this.hasSpike()
       ? this.compareMatchSpike(after, upTo, times)
       : this.matchRange(after, upTo, times);
   }
@@ -1122,7 +1169,9 @@ export class AVRTimer implements InputCaptureAnalogSink {
   // 토글은 횟수의 홀짝만 남는다. set·clear는 몇 번이든 한 번과 같다.
   // 일치는 OCRnx 값이 작은 채널부터 낸다. 값이 같으면 A, B, C 순서다. 한 클록씩 셀 때의 순서다.
   private matchRange(after: number, upTo: number, times: number) {
-    const { ocrA, ocrB, ocrC } = this;
+    const { ocrA, ocrB, ocrC, compareDelay } = this;
+    after -= compareDelay;
+    upTo -= compareDelay;
     let a = ocrA > after && ocrA <= upTo;
     let b = ocrB > after && ocrB <= upTo;
     let c = this.hasOCRC && ocrC > after && ocrC <= upTo;
@@ -1136,7 +1185,7 @@ export class AVRTimer implements InputCaptureAnalogSink {
     while (a || b || c) {
       const next = Math.min(a ? ocrA : upTo, b ? ocrB : upTo, c ? ocrC : upTo);
       if (times === 1) {
-        this.tcnt = next;
+        this.tcnt = next + compareDelay;
       }
       if (a && ocrA === next) {
         a = false;
@@ -1198,6 +1247,31 @@ export class AVRTimer implements InputCaptureAnalogSink {
     this.cpu.setInterruptFlag(flag);
     if (comp && (comp !== 1 || times % 2)) {
       this.updateCompPin(comp, pinName);
+    }
+  }
+
+  // TOP과 일치한 플래그는 BOTTOM에서 OCRnx 버퍼를 반영하기 전에 세운다. 비교 출력은 바꾸지 않는다.
+  private matchTopAtBottom() {
+    const a = this.ocrA === this.MAX;
+    const b = this.ocrB === this.MAX;
+    const c = this.hasOCRC && this.ocrC === this.MAX;
+    if (!(a || b || c)) {
+      return;
+    }
+    // BOTTOM의 TOP 비교 감시자가 만든 T0 에지는 같은 클록 안에서 다시 세지 않는다.
+    this.notifyingTopCompare = true;
+    try {
+      if (a) {
+        this.cpu.setInterruptFlag(this.OCFA);
+      }
+      if (b) {
+        this.cpu.setInterruptFlag(this.OCFB);
+      }
+      if (c) {
+        this.cpu.setInterruptFlag(this.OCFC);
+      }
+    } finally {
+      this.notifyingTopCompare = false;
     }
   }
 
@@ -1282,9 +1356,9 @@ export class AVRTimer implements InputCaptureAnalogSink {
           newValue = invertingMode ? PinOverrideMode.Clear : PinOverrideMode.Set;
         } else {
           // OCRnx=TOP이면 일치를 무시하고 BOTTOM의 set·clear만 한다(Table 15-3 주석, 16.9.3).
-          // OCRnx=0은 `endSpike`가 BOTTOM 다음 클록에 바꾼다.
+          // 비교를 즉시 처리하는 모드는 OCRnx=0 출력을 `endSpike`에서 바꾼다.
           const ocr = pinName === 'A' ? this.ocrA : pinName === 'B' ? this.ocrB : this.ocrC;
-          if (ocr && ocr !== this.TOP) {
+          if ((ocr || this.compareDelay) && ocr !== this.TOP) {
             newValue = invertingMode ? PinOverrideMode.Set : PinOverrideMode.Clear;
           }
         }
