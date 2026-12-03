@@ -91,3 +91,18 @@ export function fallAsleep(cpu: CPU) {
   step(cpu);
   expect(cpu.sleeping).toBe(true);
 }
+
+/** 잠든 CPU가 깬 뒤에 다시 잠들지 않게 SE를 끈다. */
+export function stayAwake(cpu: CPU) {
+  cpu.data[SMCR] = 0;
+}
+
+/** `delay`사이클 뒤에 시험용 인터럽트를 거는 이벤트를 예약하고 그 이벤트가 실행된 사이클을 알린다. */
+export function scheduleWake(cpu: CPU, delay: number) {
+  const wake = { cycle: -1 };
+  cpu.addClockEvent(() => {
+    wake.cycle = cpu.cycles;
+    cpu.setInterruptFlag(WAKE_IRQ);
+  }, delay);
+  return wake;
+}
