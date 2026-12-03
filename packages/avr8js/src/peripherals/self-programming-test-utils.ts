@@ -43,9 +43,11 @@ export function load(cpu: CPU, source: string, at = cpu.pc) {
   return instructionCount;
 }
 
-// 328P SPMCSR 주소와 페이지 버퍼 채우기 명령.
+/** 328P, 2560, ATtiny85가 사용하는 SPMCSR 주소. */
 export const SPMCSR = 0x57;
+/** 페이지 버퍼에 워드 하나를 채우는 SPMCSR 값. */
 export const FILL = 0x01;
+/** 테스트 플래시에 직접 넣는 SPM 명령 워드. */
 export const SPM_OPCODE = 0x95e8;
 
 /** SPM이 접근할 바이트 주소를 Z에 둔다. */
