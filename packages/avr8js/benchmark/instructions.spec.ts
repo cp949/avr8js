@@ -12,6 +12,12 @@ import {
   instructionMap,
 } from './dispatch';
 import { handlers, referenceDecodeTable } from './instruction-fn';
+import {
+  createMixedCPU,
+  mixedInstructionsPerRound,
+  readMixedState,
+  runMixedInstructions,
+} from './mixed-workload';
 
 it('65,536개 opcode의 디스패치 항목이 라이브러리 디코드 표와 일치한다', () => {
   assert.equal(referenceDecodeTable.length, 0x10000);
@@ -22,6 +28,17 @@ it('65,536개 opcode의 디스패치 항목이 라이브러리 디코드 표와 
     assert.equal(instructionArray[opcode], expected, `Uint16Array ${label}`);
     assert.equal(typeof handlers[expected], 'function', label);
     assert.equal(instructionMap[opcode], handlers[expected], `object ${label}`);
+  }
+});
+
+it('혼합 명령 루프의 분기와 SRAM 읽기·쓰기 결과가 세 경로에서 일치한다', () => {
+  for (const dispatch of [avrInstruction, avrInstructionObjMap, avrInstructionUintArray]) {
+    const cpu = createMixedCPU();
+    const expected = { pc: 0, cycles: 35, registers: [0, 16, 8], sreg: 0x22, sram: 8 };
+    runMixedInstructions(cpu, dispatch, mixedInstructionsPerRound);
+    assert.deepEqual(readMixedState(cpu), expected, dispatch.name);
+    runMixedInstructions(cpu, dispatch, mixedInstructionsPerRound);
+    assert.deepEqual(readMixedState(cpu), { ...expected, cycles: 70 }, dispatch.name);
   }
 });
 
