@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const packageDir = fileURLToPath(new URL('../packages/avr8js/', import.meta.url));
-const temporaryDir = mkdtempSync(join(tmpdir(), 'avr8js-package-'));
+const temporaryDir = realpathSync(mkdtempSync(join(tmpdir(), 'avr8js-package-')));
 
 try {
   const [npm, ...npmArgs] =
@@ -64,7 +71,8 @@ try {
     { cwd: temporaryDir, stdio: 'pipe' },
   );
   const require = createRequire(manifestPath);
-  const manifest = require('@cp949/avr8js/package.json');
+  const installedManifestPath = require.resolve('@cp949/avr8js/package.json');
+  const manifest = require(installedManifestPath);
   assert.equal(manifest.main, 'dist/cjs/index.js');
   assert.equal(manifest.module, './dist/esm/index.js');
   assert.equal(manifest.types, './dist/esm/index.d.ts');
@@ -77,7 +85,51 @@ try {
   const { CPU, avrInstruction } = require('@cp949/avr8js');
   const cpu = new CPU(new Uint16Array([0]));
   avrInstruction(cpu);
-  assert.equal(cpu.cycles, 1);
+  assert.equal(cpu.cycles, 1, 'Node require에서 NOP가 1사이클을 사용해야 함');
+
+  const runtimeConsumer = join(temporaryDir, 'consumer.mjs');
+  writeFileSync(
+    runtimeConsumer,
+    `import { CPU, avrInstruction } from '@cp949/avr8js';
+const cpu = new CPU(new Uint16Array([0]));
+avrInstruction(cpu);
+export const cycles = cpu.cycles;
+`,
+  );
+  const nodeConsumer = await import(pathToFileURL(runtimeConsumer).href);
+  assert.equal(nodeConsumer.cycles, 1, 'Node import에서 NOP가 1사이클을 사용해야 함');
+
+  // 데모와 같은 Vite로 격리한 소비자의 클라이언트 번들을 빌드한다.
+  const demoRequire = createRequire(new URL('../apps/demo/package.json', import.meta.url));
+  const { build, normalizePath } = await import(pathToFileURL(demoRequire.resolve('vite')).href);
+  const esmEntry = normalizePath(join(dirname(installedManifestPath), manifest.module));
+  await build({
+    root: temporaryDir,
+    configFile: false,
+    logLevel: 'warn',
+    build: {
+      lib: { entry: runtimeConsumer, formats: ['es'], fileName: () => 'consumer.mjs' },
+    },
+    plugins: [
+      {
+        name: 'check-tarball-esm-entry',
+        generateBundle(_options, bundle) {
+          assert.deepEqual(
+            this.getModuleInfo(normalizePath(runtimeConsumer))?.importedIds,
+            [esmEntry],
+            'Vite가 설치된 tarball의 ESM 진입점을 선택해야 함',
+          );
+          assert.deepEqual(
+            bundle['consumer.mjs']?.imports,
+            [],
+            'Vite 번들은 외부 import 없이 실행되어야 함',
+          );
+        },
+      },
+    ],
+  });
+  const viteConsumer = await import(pathToFileURL(join(temporaryDir, 'dist/consumer.mjs')).href);
+  assert.equal(viteConsumer.cycles, 1, 'Vite 번들에서 NOP가 1사이클을 사용해야 함');
 
   // 게시되는 선언 파일을 검사하려고 설치한 패키지를 기준으로 컴파일한다.
   copyFileSync(
@@ -110,7 +162,7 @@ try {
   } catch (error) {
     assert.fail(`공개 진입점 타입 검사 실패:\n${error.stdout}${error.stderr}`);
   }
-  console.log('avr8js tarball 설치, 진입점, 라이선스, CJS 실행과 공개 타입 확인');
+  console.log('avr8js tarball: Node require·import와 Vite ESM 실행, 라이선스, 공개 타입 확인');
 } finally {
   rmSync(temporaryDir, { recursive: true, force: true });
 }
