@@ -69,8 +69,10 @@ const execution = new ExecutionSession({
     const idle = state === 'idle';
     runButton.disabled = !idle;
     revertButton.disabled = !idle;
-    stopButton.disabled = state !== 'running';
-    if (state === 'compiling') {
+    stopButton.disabled = idle;
+    if (idle) {
+      statusLabel.textContent = '';
+    } else if (state === 'compiling') {
       statusLabel.textContent = 'Compiling...';
     }
   },
@@ -113,8 +115,6 @@ async function compileAndRun() {
     await execution.run(editor.getModel().getValue());
   } catch (err) {
     alert('Failed: ' + err);
-  } finally {
-    statusLabel.textContent = '';
   }
 }
 

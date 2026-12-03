@@ -2,11 +2,12 @@
 // Copyright (c) Uri Shaked and contributors
 
 import { expect, it, vi } from 'vitest';
-import type { buildHex } from './src/compile';
+import type { buildHex, HexiResult } from './src/compile';
 import { ExecutionSession, type ExecutionState } from './src/execution-session';
 
 const hex = ':00000001FF';
 
+/** 컴파일러와 실행기의 호출을 기록하는 실행 세션을 구성한다. */
 function setup() {
   const compile = vi
     .fn<typeof buildHex>()
@@ -32,7 +33,8 @@ it('컴파일 중에는 재실행을 막고 실행기를 한 번만 중지한다
   await session.run('second sketch');
   await running;
 
-  expect(compile).toHaveBeenCalledExactlyOnceWith('sketch');
+  expect(compile).toHaveBeenCalledOnce();
+  expect(compile.mock.calls[0][0]).toBe('sketch');
   expect(createRunner).toHaveBeenCalledOnce();
   expect(runner.start).toHaveBeenCalledOnce();
   expect(showCompilerOutput).toHaveBeenLastCalledWith('컴파일 출력\nProgram running...');
@@ -43,6 +45,46 @@ it('컴파일 중에는 재실행을 막고 실행기를 한 번만 중지한다
   expect(states).toEqual(['compiling', 'running', 'idle']);
   expect(runner.stop).toHaveBeenCalledOnce();
 });
+
+it.each(['성공', '실패'] as const)(
+  '취소한 컴파일이 늦게 %s해도 새 실행을 유지한다',
+  async (outcome) => {
+    const { session, compile, runner, createRunner, states, showCompilerOutput } = setup();
+    let resolveFirst: (result: HexiResult) => void;
+    let rejectFirst: (error: Error) => void;
+    const first = new Promise<HexiResult>((resolve, reject) => {
+      resolveFirst = resolve;
+      rejectFirst = reject;
+    });
+    compile.mockReturnValueOnce(first);
+
+    const cancelled = session.run('first sketch');
+    session.stop();
+    expect(states).toEqual(['compiling', 'idle']);
+
+    await session.run('second sketch');
+    const [, firstSignal] = compile.mock.calls[0];
+    const [, secondSignal] = compile.mock.calls[1];
+    expect(firstSignal?.aborted).toBe(true);
+    expect(secondSignal?.aborted).toBe(false);
+
+    if (outcome === '성공') {
+      resolveFirst({ stdout: '취소한 컴파일 출력', stderr: '', hex });
+    } else {
+      rejectFirst(new Error('취소한 컴파일 오류'));
+    }
+    await cancelled;
+
+    expect(states).toEqual(['compiling', 'idle', 'compiling', 'running']);
+    expect(showCompilerOutput.mock.calls).toEqual([
+      ['컴파일 출력'],
+      ['컴파일 출력\nProgram running...'],
+    ]);
+    expect(createRunner).toHaveBeenCalledOnce();
+    expect(runner.start).toHaveBeenCalledOnce();
+    expect(runner.stop).not.toHaveBeenCalled();
+  },
+);
 
 it('HEX가 없으면 컴파일 오류를 표시하고 대기 상태로 복귀한다', async () => {
   const { session, compile, createRunner, states, showCompilerOutput } = setup();

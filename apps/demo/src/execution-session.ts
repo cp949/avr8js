@@ -12,7 +12,7 @@ interface ExecutionRunner {
 }
 
 interface ExecutionSessionOptions {
-  compile(source: string): Promise<HexiResult>;
+  compile(source: string, signal: AbortSignal): Promise<HexiResult>;
   createRunner(program: Uint16Array): ExecutionRunner;
   onStateChange(state: ExecutionState): void;
   showCompilerOutput(output: string): void;
@@ -20,6 +20,7 @@ interface ExecutionSessionOptions {
 
 export class ExecutionSession {
   private state: ExecutionState = 'idle';
+  private compilation?: AbortController;
   private runner?: ExecutionRunner;
 
   constructor(private readonly options: ExecutionSessionOptions) {}
@@ -28,11 +29,17 @@ export class ExecutionSession {
     if (this.state !== 'idle') {
       return;
     }
+    const compilation = new AbortController();
+    this.compilation = compilation;
     this.setState('compiling');
 
     try {
       const { compile, createRunner, showCompilerOutput } = this.options;
-      const { hex, stderr, stdout } = await compile(source);
+      const { hex, stderr, stdout } = await compile(source, compilation.signal);
+      if (compilation.signal.aborted) {
+        return;
+      }
+
       const output = stderr || stdout;
       if (!hex) {
         showCompilerOutput(output);
@@ -54,13 +61,25 @@ export class ExecutionSession {
       showCompilerOutput(output + '\nProgram running...');
       this.setState('running');
     } catch (error) {
+      if (compilation.signal.aborted) {
+        return;
+      }
       this.reset();
       throw error;
+    } finally {
+      if (this.compilation === compilation) {
+        this.compilation = undefined;
+      }
     }
   }
 
   stop() {
-    if (this.state === 'running') {
+    if (this.state === 'compiling') {
+      const compilation = this.compilation;
+      this.compilation = undefined;
+      compilation?.abort();
+      this.setState('idle');
+    } else if (this.state === 'running') {
       this.reset();
     }
   }
