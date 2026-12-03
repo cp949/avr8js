@@ -49,7 +49,7 @@ try {
   assert.deepEqual(
     archive.files
       .map(({ path }) => path)
-      .filter((path) => /\/utils\/(assembler|test-utils)\./.test(path)),
+      .filter((path) => /\/utils\/(assembler(?:-opcodes)?|test-utils)\./.test(path)),
     [],
     '테스트 전용 파일이 패키지에 포함됨',
   );
