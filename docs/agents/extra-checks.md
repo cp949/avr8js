@@ -4,7 +4,7 @@ Node 단위 테스트 밖의 빌드, 브라우저, 소비자 경계를 다룬다
 
 ## 브라우저 검사
 
-`pnpm check:browser`는 Vite 프로덕션 번들을 Chromium에서 연다. Monaco 로더와 컴파일 API 응답은 로컬에서 대체한다. 컴파일 실패 후 다시 실행하고, 번들이 실제 AVR8js 실행기를 시작하고 중지하는지 확인한다.
+`pnpm check:browser`는 Vite 프로덕션 번들을 Chromium에서 연다. Monaco 로더와 컴파일 API 응답은 로컬에서 대체한다. 컴파일 실패 후 다시 실행하고, 번들이 실제 AVR8js 실행기를 시작하고 중지하는지 확인한다. 컴파일을 중지하고 다시 실행한 뒤 이전 응답을 전달한다. 버튼, 상태 문구, 컴파일 출력이 새 요청을 따르는지 확인한다.
 
 ```sh
 pnpm --filter @avr8js/demo exec playwright-core install --only-shell chromium

@@ -33,21 +33,26 @@ try {
       `,
     }),
   );
+  const cancelledCompile = Promise.withResolvers();
+  const restartedCompile = Promise.withResolvers();
   const compileResponses = [
     { stderr: 'Compilation failed', stdout: '', hex: '' },
     { stderr: '', stdout: 'Compile diagnostics', hex: ':02000000FFCF31\n:00000001FF' },
     { stderr: '', stdout: '', hex: ':02000000FFCF30\n:00000001FF' },
+    cancelledCompile.promise,
+    restartedCompile.promise,
   ];
   let attempts = 0;
-  await page.route('https://hexi.wokwi.com/build', (route) => {
+  const compileUrl = 'https://hexi.wokwi.com/build';
+  await page.route(compileUrl, async (route) => {
     const request = route.request();
     assert.equal(request.method(), 'POST');
     assert.match(request.postDataJSON().sketch, /void setup\(\)/);
-    const response = compileResponses[attempts++];
-    assert(response);
+    const pendingResponse = compileResponses[attempts++];
+    assert(pendingResponse);
     return route.fulfill({
       headers: { 'access-control-allow-origin': '*' },
-      json: response,
+      json: await pendingResponse,
     });
   });
 
@@ -85,8 +90,70 @@ try {
   assert(await run.isEnabled());
   assert(await stop.isDisabled());
   assert.equal(attempts, 3);
-  assert.deepEqual(errors, []);
   console.log('Chromium: 컴파일 실패, HEX 로딩 실패, 정상 재실행·중지 확인');
+
+  await page.evaluate((buildUrl) => {
+    const fetch = window.fetch.bind(window);
+    const cancelled = { aborted: false, bodyRead: false };
+    window.cancelledCompile = cancelled;
+    window.fetch = async (url, options) => {
+      if (url !== buildUrl) {
+        return fetch(url, options);
+      }
+      window.fetch = fetch;
+
+      // 첫 요청의 취소 신호를 기록하고 늦은 응답을 브라우저에 전달한다.
+      options.signal?.addEventListener('abort', () => (cancelled.aborted = true), { once: true });
+      const response = await fetch(url, { ...options, signal: undefined });
+      const readJson = response.json.bind(response);
+      response.json = async () => {
+        const body = await readJson();
+        // 앱이 응답을 처리한 뒤 다음 태스크에서 검사할 수 있게 한다.
+        setTimeout(() => (cancelled.bodyRead = true), 0);
+        return body;
+      };
+      return response;
+    };
+  }, compileUrl);
+
+  const status = page.locator('#status-label');
+  const previousOutput = await compilerOutput.textContent();
+  await Promise.all([page.waitForRequest(compileUrl), run.click()]);
+  assert(await run.isDisabled());
+  assert(await stop.isEnabled());
+  assert.equal(await status.textContent(), 'Compiling...');
+  await stop.click();
+  assert(await run.isEnabled());
+  assert(await stop.isDisabled());
+  assert.equal(await status.textContent(), '');
+  assert(await page.evaluate(() => window.cancelledCompile.aborted));
+
+  await Promise.all([page.waitForRequest(compileUrl), run.click()]);
+  cancelledCompile.resolve({
+    stderr: '',
+    stdout: 'Cancelled compile output',
+    hex: ':02000000FFCF30\n:00000001FF',
+  });
+  await page.waitForFunction(() => window.cancelledCompile.bodyRead);
+  assert.equal(await status.textContent(), 'Compiling...');
+  assert.equal(await compilerOutput.textContent(), previousOutput);
+  assert(await run.isDisabled());
+  assert(await stop.isEnabled());
+
+  restartedCompile.resolve({
+    stderr: '',
+    stdout: 'Restarted compile output',
+    hex: ':02000000FFCF30\n:00000001FF',
+  });
+  await page.getByText(/^Simulation time:/).waitFor();
+  assert.equal(await compilerOutput.textContent(), 'Restarted compile output\nProgram running...');
+  await stop.click();
+  assert(await run.isEnabled());
+  assert(await stop.isDisabled());
+  assert.equal(await status.textContent(), '');
+  assert.equal(attempts, 5);
+  assert.deepEqual(errors, []);
+  console.log('Chromium: 컴파일 취소, 이전 응답 도착 후 재실행·중지 확인');
 } finally {
   await browser?.close();
   await new Promise((resolve, reject) =>
