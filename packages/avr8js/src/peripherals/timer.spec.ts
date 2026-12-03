@@ -2363,6 +2363,7 @@ describe('timer', () => {
         [254, 255, 1, OCF0A | TOV0, OCF0A | TOV0],
         [253, 255, 2, TOV0, TOV0],
         [254, 0, 1, OCF0A | TOV0, OCF0A | TOV0],
+        [254, 64, 1, OCF0A | TOV0, OCF0A | TOV0],
       ])(
         'TCNT0 판독값 %i, 쓰기 값 %i, 연속 쓰기 %i회에서 직후 두 판독의 플래그가 실측과 같다',
         (beforeWrite, value, writes, firstFlags, secondFlags) => {

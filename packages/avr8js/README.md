@@ -133,7 +133,7 @@ IN·OUT은 I/O 주소 `0x00`~`0x3F`(데이터 주소 `0x20`~`0x5F`)만 접근한
 타이머의 TCNTn 쓰기는 쓴 사이클의 타이머 클록 하나만 덮어쓰고 그 뒤 클록은 쓴 값에서 센다.
 
 - 고속 PWM에서 OCRnx=0이면 비반전 출력은 주기마다 TCNTn=0인 타이머 클록 하나만 high다. OCRnx=TOP이면 계속 high다.
-- `atmega328p.timers.timer0`의 고속 PWM 모드 3은 TCNT0와 OCR0x가 일치한 다음 타이머 클록에 OCF0x를 세우고 비교 출력을 바꾼다. OCR0x=TOP의 플래그는 자연 래핑에서 TCNT0가 0으로 돌아올 때 선다. 이전 TOP 비교가 억제되지 않았다면 감기는 클록에 TCNT0에 0 또는 TOP을 써도 플래그가 선다. 이때 TCNT0는 쓴 값으로 읽힌다.
+- `atmega328p.timers.timer0`의 고속 PWM 모드 3은 TCNT0와 OCR0x가 일치한 다음 타이머 클록에 OCF0x를 세우고 비교 출력을 바꾼다. OCR0x=TOP의 플래그는 자연 래핑에서 TCNT0가 0으로 돌아올 때 선다. 이전 TOP 비교가 억제되지 않았다면 감기는 클록에 TCNT0에 쓴 값과 관계없이 플래그가 선다. 이때 TCNT0는 쓴 값으로 읽힌다.
 - 2사이클 저장 명령(STS, ST, STD)은 명령의 둘째 사이클에 쓴다(ATmega328P Figure 8-4). `STS`로 쓴 TCNTn은 `NOP` 다음 `OUT`으로 쓴 것과 같은 타이머 클록을 덮어쓴다.
 - 규칙과 데이터시트 근거는 [타이머 카운트](https://github.com/cp949/avr8js/blob/main/docs/design/13-timer-count.md)에 있다.
 
