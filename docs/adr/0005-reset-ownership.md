@@ -33,5 +33,5 @@
 
 ## 검증
 
-- `packages/avr8js/src/peripherals/reset.spec.ts`가 순서, 컨트롤러, 주변장치별 결과를 고정한다.
+- `packages/avr8js/src/peripherals/reset.spec.ts`가 순서와 컨트롤러를 검증하고, 같은 디렉터리의 `reset-peripherals.spec.ts`가 주변장치별 결과를 검증한다.
 - `watchdog.spec.ts`, `adc.spec.ts`, `timer.spec.ts`의 리셋 테스트가 리셋 뒤 다시 동작하지 않던 증상을 재현한다.
