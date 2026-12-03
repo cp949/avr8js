@@ -15,6 +15,7 @@
   "include": ["src/**/*.ts"],
   "exclude": [
     "src/**/*.spec.ts",
+    "src/chips/attiny85-test-utils.ts",
     "src/peripherals/adc-test-utils.ts",
     "src/peripherals/power-reduction-test-utils.ts",
     "src/peripherals/self-programming-test-utils.ts",
