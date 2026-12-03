@@ -77,3 +77,8 @@ export function fillWord(cpu: CPU, z: number, value: number) {
   setR1R0(cpu, value);
   executeSPM(cpu, FILL, z);
 }
+
+/** 지우기·쓰기·잠금 쓰기가 끝날 때까지 NOP를 실행한다. */
+export function waitSPM(cpu: CPU) {
+  runUntil(cpu, () => !(cpu.data[SPMCSR] & 0x01));
+}
