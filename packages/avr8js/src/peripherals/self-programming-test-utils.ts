@@ -42,3 +42,36 @@ export function load(cpu: CPU, source: string, at = cpu.pc) {
   cpu.progMem.set(program, at);
   return instructionCount;
 }
+
+// 328P SPMCSR 주소와 페이지 버퍼 채우기 명령.
+export const SPMCSR = 0x57;
+export const FILL = 0x01;
+export const SPM_OPCODE = 0x95e8;
+
+/** SPM이 접근할 바이트 주소를 Z에 둔다. */
+export function setZ(cpu: CPU, z: number) {
+  cpu.dataView.setUint16(30, z, true);
+}
+
+/** SPM 페이지 버퍼에 쓸 워드를 R1:R0에 둔다. */
+export function setR1R0(cpu: CPU, value: number) {
+  cpu.dataView.setUint16(0, value, true);
+}
+
+/**
+ * 부트 섹션의 `at`에 `spm`을 두고 SPMCSR에 `command`를 쓴 직후 실행한다.
+ * SPM이 CPU를 멈추면 PC가 SPM을 지날 때까지 실행한다.
+ */
+export function executeSPM(cpu: CPU, command: number, z = 0, at = cpu.bootStartWord) {
+  setZ(cpu, z);
+  cpu.progMem[at] = SPM_OPCODE;
+  cpu.pc = at;
+  cpu.writeData(SPMCSR, command);
+  runUntil(cpu, () => cpu.pc !== at);
+}
+
+/** SPM 명령으로 바이트 주소 z의 페이지 버퍼에 워드를 넣는다. */
+export function fillWord(cpu: CPU, z: number, value: number) {
+  setR1R0(cpu, value);
+  executeSPM(cpu, FILL, z);
+}
