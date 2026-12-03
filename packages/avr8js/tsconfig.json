@@ -16,6 +16,7 @@
   "exclude": [
     "src/**/*.spec.ts",
     "src/peripherals/adc-test-utils.ts",
+    "src/peripherals/power-reduction-test-utils.ts",
     "src/peripherals/self-programming-test-utils.ts",
     "src/peripherals/sleep-test-utils.ts",
     "src/peripherals/usi-test-utils.ts",
